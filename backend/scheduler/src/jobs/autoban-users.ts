@@ -25,6 +25,7 @@ type CandidateUserRow = {
     bio?: string
     website?: string
     referredByUserId?: string
+    signupBonusPaid?: number
   }
   privateData: {
     initialIpAddress?: string
@@ -219,7 +220,12 @@ export async function autobanUsers({ lastEndTime }: JobContext) {
 
   for (const candidate of candidates) {
     const hasBets = usersWithBets.has(candidate.id)
-    if (candidate.balance > STARTING_BALANCE || hasBets) continue
+    // The amount this account was given at signup: an account created before
+    // STARTING_BALANCE changed still holds the old amount untouched.
+    const paid = Number(candidate.userData.signupBonusPaid)
+    const startingBalance =
+      Number.isFinite(paid) && paid > 0 ? paid : STARTING_BALANCE
+    if (candidate.balance > startingBalance || hasBets) continue
 
     const referrerId = candidate.userData.referredByUserId
     if (referrerId && safeReferrerIds.has(referrerId)) continue

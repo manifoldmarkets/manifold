@@ -103,6 +103,7 @@ import { internalWriteOraclePrice } from './internal-write-oracle-price'
 import { getPerpPositions } from './get-perp-positions'
 import { getPerpQuote } from './get-perp-quote'
 import { internalPerpBroadcast } from './internal-perp-broadcast'
+import { internalMembershipBroadcast } from './internal-membership-broadcast'
 import { internalSportsBroadcast } from './internal-sports-broadcast'
 import { internalSportsCorrection } from './internal-sports-correction'
 import { getPerpFundingEvents } from './get-perp-funding-events'
@@ -334,6 +335,10 @@ import { getSiteActivity } from './get-site-activity'
 import { getSportsGames } from './get-sports-games'
 import { getSuspectedSpamComments } from './get-suspected-spam-comments'
 import { getUserAchievements } from './get-user-achievements'
+import { setShowcasePins } from './set-showcase-pins'
+import { claimTrophy } from './claim-trophy'
+import { unclaimTrophy } from './unclaim-trophy'
+import { getUserTrophies } from './get-user-trophies'
 import { getUserCalibration } from './get-user-calibration'
 import { getUserContractMetricsWithContracts } from './get-user-contract-metrics-with-contracts'
 import { getUserLastActiveTime } from './get-user-last-active-time'
@@ -361,6 +366,8 @@ import { getMerchOrders } from './get-merch-orders'
 import { getMerchStockStatus } from './get-merch-stock-status'
 import { getUserMerchOrders } from './get-user-merch-orders'
 import { toggleMerchStock } from './toggle-merch-stock'
+import { getMembershipGrants } from './get-membership-grants'
+import { adminGrantMembershipDays } from './admin-grant-membership-days'
 import { shopCancelSubscription } from './shop-cancel-subscription'
 import { shopPurchase } from './shop-purchase'
 import { shopPurchaseMerch } from './shop-purchase-merch'
@@ -535,6 +542,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'get-perp-positions': getPerpPositions,
   'get-perp-quote': getPerpQuote,
   'internal-perp-broadcast': internalPerpBroadcast,
+  'internal-membership-broadcast': internalMembershipBroadcast,
   'internal-sports-broadcast': internalSportsBroadcast,
   'internal-sports-correction': internalSportsCorrection,
   'get-perp-funding-events': getPerpFundingEvents,
@@ -646,6 +654,10 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'user-comments': getUserComments,
   'get-user-last-active-time': getUserLastActiveTime,
   'get-user-achievements': getUserAchievements,
+  'set-showcase-pins': setShowcasePins,
+  'claim-trophy': claimTrophy,
+  'unclaim-trophy': unclaimTrophy,
+  'get-user-trophies': getUserTrophies,
   'get-user-calibration': getUserCalibration,
   'get-monthly-bets-2025': getmonthlybets2025,
   'get-max-min-profit-2025': getmaxminprofit2025,
@@ -725,6 +737,8 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'shop-shipping-rates': shopShippingRates,
   'shop-reset-all': shopResetAll,
   'shop-toggle': shopToggle,
+  'get-membership-grants': getMembershipGrants,
+  'admin-grant-membership-days': adminGrantMembershipDays,
   'shop-cancel-subscription': shopCancelSubscription,
   'shop-update-metadata': shopUpdateMetadata,
   'claim-charity-champion': claimCharityChampion,
