@@ -15,6 +15,7 @@ import { MarketRowSkeleton } from 'web/components/browse-v2/market-card'
 import { useLiveContract } from 'web/hooks/use-contract'
 import { api, followTopic, followUser } from 'web/lib/api/api'
 import { track } from 'web/lib/service/analytics'
+import { GuideBack, GuideHeader } from './welcome-guide'
 
 const topics = keyBy(WELCOME_FLOW_TOPICS, 'name')
 const chipNames = [
@@ -57,12 +58,14 @@ export async function loadWelcomeMarkets(topic: string) {
 
 export default function WelcomeFirstBet({
   user,
+  navigation,
   marketsByTopic,
   saveMarkets,
   followedTopics,
   finish,
 }: {
-  user: User
+  user?: User
+  navigation?: { onBack: () => void; onSkip: () => void }
   marketsByTopic: Partial<Record<string, BinaryContract[]>>
   saveMarkets: (topic: string, markets: BinaryContract[]) => void
   followedTopics: Set<string>
@@ -114,7 +117,7 @@ export default function WelcomeFirstBet({
       outcome,
       token: contract.token,
       contractId: contract.id,
-      signedOut: false,
+      signedOut: !user,
     })
     setTicket({ contractId: contract.id, outcome })
   }
@@ -125,14 +128,22 @@ export default function WelcomeFirstBet({
     : markets
   return (
     <>
+      {navigation && (
+        <GuideHeader
+          title={choosingAmount ? 'Review your prediction' : 'Live markets'}
+          onSkip={navigation.onSkip}
+        />
+      )}
       {choosingAmount ? (
-        <button
-          type="button"
-          className="text-primary-700 min-h-10 self-start pr-8 text-sm font-semibold hover:underline"
-          onClick={() => setTicket(undefined)}
-        >
-          ← Other questions
-        </button>
+        navigation ? null : (
+          <button
+            type="button"
+            className="text-primary-700 min-h-10 self-start pr-8 text-sm font-semibold hover:underline"
+            onClick={() => setTicket(undefined)}
+          >
+            ← Other questions
+          </button>
+        )
       ) : (
         <div className="motion-safe:animate-slide-up-and-fade shrink-0 space-y-2">
           <h2 className="pr-5 text-2xl font-semibold">
@@ -143,8 +154,8 @@ export default function WelcomeFirstBet({
               <>Pick a side to check the payout before you buy.</>
             ) : (
               <>
-                You have {formatMoney(user.balance)} to start. Pick Yes or No
-                and win mana if you're right. The percentage is the crowd's
+                You have {formatMoney(user?.balance ?? 0)} to start. Pick Yes or
+                No and win mana if you're right. The percentage is the crowd's
                 current forecast.
               </>
             )}
@@ -263,6 +274,15 @@ export default function WelcomeFirstBet({
           ))
         )}
       </div>
+      {navigation && (
+        <div className="border-ink-100 flex shrink-0 border-t pt-1">
+          <GuideBack
+            onBack={
+              choosingAmount ? () => setTicket(undefined) : navigation.onBack
+            }
+          />
+        </div>
+      )}
     </>
   )
 }

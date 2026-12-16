@@ -1,10 +1,10 @@
 import Image from 'next/image'
+import { useRouter } from 'next/router'
 import { FormEvent, useRef, useState } from 'react'
 
 import { TRADE_TERM } from 'common/envs/constants'
 import { WELCOME_V3_ENABLED } from 'common/onboarding'
 import type { User } from 'common/user'
-import { formatMoney, formatMoneyShort } from 'common/util/format'
 import { cleanDisplayName, cleanUsername } from 'common/util/clean-username'
 import { randomString } from 'common/util/random'
 import {
@@ -23,6 +23,8 @@ import {
   writeReferralInfo,
 } from 'web/lib/firebase/users'
 import { track } from 'web/lib/service/analytics'
+import { WelcomePitch } from './welcome-social'
+import { WelcomeReview, welcomeNumber } from './welcome-review'
 
 export function WelcomeIntro({
   user,
@@ -30,23 +32,30 @@ export function WelcomeIntro({
   nextLabel,
   onSkip,
   replay,
+  active = true,
 }: {
-  user: User
+  active?: boolean
   onNext: () => void | Promise<void>
   nextLabel: string
   onSkip?: () => void
-  replay?: boolean
-}) {
+} & ({ user: User; replay?: boolean } | { replay: 'preview'; user?: never })) {
+  const router = useRouter()
+  const comparing =
+    WELCOME_V3_ENABLED && !!replay && router.pathname === '/browse'
+  const reviewing = comparing && router.query.review === '1'
+  const version = welcomeNumber(comparing ? router.query.welcome : undefined)
   const savedIdentity = useRef<{ name: string; username?: string }>({
-    name: user.name,
-    username: user.username,
+    name: user?.name ?? '',
+    username: user?.username,
   })
   const nameSave = useRef<Promise<string | undefined>>(
     Promise.resolve(undefined)
   )
-  const [name, setName] = useState(user.name)
-  const [cached] = useState(getCachedReferralInfo)
-  const savedReferrer = useDisplayUserById(user.referredByUserId)
+  const [name, setName] = useState(user?.name ?? '')
+  const [cached] = useState(() =>
+    replay === 'preview' ? undefined : getCachedReferralInfo()
+  )
+  const savedReferrer = useDisplayUserById(user?.referredByUserId)
   // An inferred creator isn't an invitation. Preserve the original
   // attribution window unless the user explicitly edits or clears it.
   const prefilled = !!cached?.explicit
@@ -56,7 +65,6 @@ export function WelcomeIntro({
   const [referralSent, setReferralSent] = useState(false)
   const [referralError, setReferralError] = useState('')
   const [nameError, setNameError] = useState('')
-  const skipRequested = useRef(false)
   const [busy, setBusy] = useState(false)
 
   const persistName = async (newName: string) => {
@@ -94,7 +102,7 @@ export function WelcomeIntro({
   }
 
   const saveReferral = async (ownUsername: string) => {
-    if (referralSent || !canSetReferrer(user)) return true
+    if (!user || referralSent || !canSetReferrer(user)) return true
     // Merely displaying a cached creator must never turn it into a paid invite.
     if (!cached?.explicit && !touched) return true
     const username = normalizeReferrerInput(referrer)
@@ -147,10 +155,8 @@ export function WelcomeIntro({
     return true
   }
 
-  const submit = async (event: FormEvent) => {
+  const submit = async (event: FormEvent, skip = false) => {
     event.preventDefault()
-    const skip = skipRequested.current
-    skipRequested.current = false
     if (busy) return
     setBusy(true)
     setNameError('')
@@ -178,40 +184,52 @@ export function WelcomeIntro({
   }
 
   return (
-    <form onSubmit={submit} className="flex min-h-0 flex-col gap-4">
-      <div className="min-h-0 space-y-4 overflow-y-auto">
-        <div className="flex items-center justify-between">
-          <Image
-            src="/logo.svg"
-            alt=""
-            width={44}
-            height={44}
-            className={WELCOME_V3_ENABLED ? 'dark:brightness-150' : undefined}
-          />
-          {WELCOME_V3_ENABLED && Number.isFinite(user.balance) && (
-            <span className="bg-primary-500/10 text-primary-600 rounded-full px-3 py-1.5 text-sm font-semibold">
-              {replay
-                ? formatMoneyShort(user.balance) + ' balance'
-                : formatMoney(user.balance) + ' to start'}
+    <form
+      onSubmit={submit}
+      className="flex min-h-0 flex-col gap-4 [@media(max-height:630px)]:gap-2"
+    >
+      <div
+        className={
+          onSkip
+            ? '-mt-3 flex shrink-0 items-center justify-between sm:-mt-5'
+            : 'flex shrink-0 items-center justify-between'
+        }
+      >
+        <Image
+          src="/logo.svg"
+          alt=""
+          width={44}
+          height={44}
+          className={WELCOME_V3_ENABLED ? 'dark:brightness-150' : undefined}
+        />
+        {onSkip && (
+          <button
+            type="button"
+            onClick={(event) => void submit(event, true)}
+            className="text-ink-700 min-h-[44px] px-2 text-right text-sm font-medium hover:underline"
+            disabled={busy}
+          >
+            Skip guide
+            <span className="text-ink-600 block text-xs font-normal">
+              Show tips on the site
             </span>
-          )}
-        </div>
-        {replay && (
-          <p className="text-ink-600 text-xs">
-            Dev replay · Profile edits won’t save. Trades use your dev balance.
-          </p>
+          </button>
         )}
-        <h2 className="text-2xl font-semibold">Welcome to Manifold!</h2>
-        <p className="text-ink-700">
-          {WELCOME_V3_ENABLED ? (
-            'Turn your hunches into predictions with mana, our play money.'
-          ) : (
-            <>
+      </div>
+      <div className="min-h-0 space-y-4 overflow-y-auto [@media(max-height:630px)]:space-y-2">
+        {WELCOME_V3_ENABLED ? (
+          <WelcomePitch active={active} variant={version} review={reviewing} />
+        ) : (
+          <>
+            <h2 className="text-2xl font-semibold tracking-tight">
+              Welcome to Manifold!
+            </h2>
+            <p className="text-ink-800 [text-wrap:balance]">
               Use play money to {TRADE_TERM} on politics, tech, sports, and more
               for a chance to win real cash prizes.
-            </>
-          )}
-        </p>
+            </p>
+          </>
+        )}
         <div>
           <label htmlFor="display-name" className="mb-1 block font-semibold">
             What should we call you?
@@ -235,7 +253,7 @@ export function WelcomeIntro({
             </p>
           )}
         </div>
-        {WELCOME_V3_ENABLED && (user.referredByUserId || referralSent) && (
+        {WELCOME_V3_ENABLED && (user?.referredByUserId || referralSent) && (
           <p className="text-ink-600 text-sm">
             Referred by{' '}
             {savedReferrer?.name ??
@@ -244,7 +262,7 @@ export function WelcomeIntro({
                 : 'a member')}
           </p>
         )}
-        {canSetReferrer(user) &&
+        {(!user || canSetReferrer(user)) &&
           !referralSent &&
           (expanded ? (
             <div>
@@ -334,23 +352,19 @@ export function WelcomeIntro({
           ))}
       </div>
       <div className="flex shrink-0 flex-row-reverse items-center justify-between gap-2">
-        <Button type="submit" loading={busy}>
+        <Button
+          type="submit"
+          loading={busy}
+          className={
+            WELCOME_V3_ENABLED
+              ? 'min-h-[44px] w-full !rounded-xl font-semibold'
+              : undefined
+          }
+        >
           {nextLabel}
         </Button>
-        {onSkip && (
-          <button
-            type="submit"
-            onClick={() => {
-              skipRequested.current = true
-            }}
-            className="text-ink-600 min-h-[44px] text-left text-sm hover:underline"
-            disabled={busy}
-          >
-            Skip guide
-            <span className="block text-xs">Show tips on the site</span>
-          </button>
-        )}
       </div>
+      {reviewing && <WelcomeReview variant={version} />}
     </form>
   )
 }

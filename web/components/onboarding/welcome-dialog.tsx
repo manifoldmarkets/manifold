@@ -1,4 +1,3 @@
-import clsx from 'clsx'
 import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -7,7 +6,6 @@ import { WELCOME_V3_ENABLED, chooseGuide } from 'common/onboarding'
 import type { User } from 'common/user'
 import { getWelcomeSteps } from 'common/welcome-flow'
 import { Button } from 'web/components/buttons/button'
-import { Modal } from 'web/components/layout/modal'
 import { api } from 'web/lib/api/api'
 import { track } from 'web/lib/service/analytics'
 import {
@@ -15,6 +13,7 @@ import {
   isInSignedOutBetTest,
   markWelcomeFinished,
 } from 'web/lib/util/signed-out-bet'
+import { WelcomeFrame } from './welcome-frame'
 import { WelcomeGuide } from './welcome-guide'
 import { WelcomeIntro } from './welcome-intro'
 
@@ -39,11 +38,12 @@ export default function WelcomeDialog({
   onContractPage,
   onReplayFinish,
 }: {
-  user: User
   pathname: string
   onContractPage: boolean
-  onReplayFinish?: (tips: boolean) => void
-}) {
+} & (
+  | { user: User; onReplayFinish?: never }
+  | { user?: User; onReplayFinish: (tips: boolean) => void }
+)) {
   const [guide] = useState(() =>
     WELCOME_V3_ENABLED
       ? chooseGuide(new URLSearchParams(window.location.search).get('guide'))
@@ -54,15 +54,16 @@ export default function WelcomeDialog({
   const [step, setStep] = useState<'intro' | 'guide' | 'first-bet'>('intro')
   const [pendingBet] = useState(hasPendingBet)
   const [inSignedOutBetTest] = useState(() =>
-    isInSignedOutBetTest(user.createdTime)
+    user ? isInSignedOutBetTest(user.createdTime) : false
   )
   const firstBetStep =
     guide !== 'b' &&
-    getWelcomeSteps({
-      onContractPage,
-      hasPendingBet: pendingBet,
-      inSignedOutBetTest,
-    }).includes('first-bet')
+    (!!onReplayFinish ||
+      getWelcomeSteps({
+        onContractPage,
+        hasPendingBet: pendingBet,
+        inSignedOutBetTest,
+      }).includes('first-bet'))
   const followedTopics = useRef(new Set<string>())
   const [marketsByTopic, setMarketsByTopic] = useState<
     Partial<Record<string, BinaryContract[]>>
@@ -133,7 +134,7 @@ export default function WelcomeDialog({
         setSaving(false)
       }
     },
-    [user.id, flow, guide, onReplayFinish]
+    [user?.id, flow, guide, onReplayFinish]
   )
 
   const onNext = async () => {
@@ -146,7 +147,9 @@ export default function WelcomeDialog({
       return finish('no-markets')
     }
     if (!onReplayFinish) track('welcome screen: first bet')
-    setStep('first-bet')
+    setStep((previous) =>
+      previous === (guide ? 'guide' : 'intro') ? 'first-bet' : previous
+    )
   }
   const saveMarkets = useCallback(
     (topic: string, markets: BinaryContract[]) =>
@@ -155,16 +158,16 @@ export default function WelcomeDialog({
   )
 
   return (
-    <Modal
+    <WelcomeFrame
       open={open}
-      setOpen={
+      onClose={
         guide && step !== 'intro' && !saving && !retryOutcome
           ? () => void finish('skipped')
           : undefined
       }
-      adaptToKeyboard
-      closeButtonPosition="inside"
-      ariaLabel={
+      guide={!!guide}
+      disabled={saving && !retryOutcome}
+      label={
         step === 'intro'
           ? 'Welcome to Manifold!'
           : step === 'guide'
@@ -172,58 +175,62 @@ export default function WelcomeDialog({
           : 'Make your first prediction'
       }
     >
-      <fieldset
-        disabled={saving && !retryOutcome}
-        className={clsx(
-          'bg-canvas-0 text-ink-1000 flex max-h-[calc(var(--modal-viewport-height,100dvh)-var(--modal-top-spacing))] min-w-0 flex-col gap-4 p-4 sm:p-6',
-          guide
-            ? 'rounded-t-2xl pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl sm:rounded-2xl'
-            : 'rounded-md'
-        )}
-      >
-        {retryOutcome ? (
-          <>
-            <p role="alert">
-              Your signup steps couldn't be saved. Try again to finish.
-            </p>
-            <Button
-              className="self-end"
-              loading={saving}
-              onClick={() => finish(retryOutcome)}
-            >
-              Try again
-            </Button>
-          </>
-        ) : (
-          <>
-            <div
-              className={step === 'intro' ? 'flex min-h-0 flex-col' : 'hidden'}
-            >
-              <WelcomeIntro
-                replay={!!onReplayFinish}
+      {retryOutcome ? (
+        <>
+          <p role="alert">
+            Your signup steps couldn't be saved. Try again to finish.
+          </p>
+          <Button
+            className="self-end"
+            loading={saving}
+            onClick={() => finish(retryOutcome)}
+          >
+            Try again
+          </Button>
+        </>
+      ) : (
+        <>
+          <div
+            className={step === 'intro' ? 'flex min-h-0 flex-col' : 'hidden'}
+          >
+            <WelcomeIntro
+              active={step === 'intro'}
+              {...(user
+                ? { user, replay: !!onReplayFinish }
+                : { replay: 'preview' as const })}
+              onNext={guide ? () => setStep('guide') : onNext}
+              onSkip={guide ? () => void finish('skip-to-tips') : undefined}
+              nextLabel={guide || firstBetStep ? 'Next' : 'Done'}
+            />
+          </div>
+          {guide && step === 'guide' && (
+            <WelcomeGuide
+              guide={guide}
+              variant={onReplayFinish ? 12 : undefined}
+              onBack={() => setStep('intro')}
+              firstBet={firstBetStep}
+              onNext={onNext}
+              onSkip={() => void finish('skipped')}
+            />
+          )}
+          {step === 'first-bet' && (
+            <>
+              <WelcomeFirstBet
                 user={user}
-                onNext={guide ? () => setStep('guide') : onNext}
-                onSkip={guide ? () => void finish('skip-to-tips') : undefined}
-                nextLabel={guide || firstBetStep ? 'Next' : 'Done'}
+                navigation={
+                  guide
+                    ? {
+                        onBack: () => setStep('guide'),
+                        onSkip: () => void finish('skipped'),
+                      }
+                    : undefined
+                }
+                marketsByTopic={marketsByTopic}
+                saveMarkets={saveMarkets}
+                followedTopics={followedTopics.current}
+                finish={finish}
               />
-            </div>
-            {guide && step === 'guide' && (
-              <WelcomeGuide
-                guide={guide}
-                firstBet={firstBetStep}
-                onNext={onNext}
-                onSkip={() => void finish('skipped')}
-              />
-            )}
-            {step === 'first-bet' && (
-              <>
-                <WelcomeFirstBet
-                  user={user}
-                  marketsByTopic={marketsByTopic}
-                  saveMarkets={saveMarkets}
-                  followedTopics={followedTopics.current}
-                  finish={finish}
-                />
+              {!guide && (
                 <div className="border-ink-200 flex shrink-0 justify-end border-t pt-3">
                   <Button
                     color="gray-outline"
@@ -233,11 +240,11 @@ export default function WelcomeDialog({
                     Skip for now
                   </Button>
                 </div>
-              </>
-            )}
-          </>
-        )}
-      </fieldset>
-    </Modal>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </WelcomeFrame>
   )
 }
