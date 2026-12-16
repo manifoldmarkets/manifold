@@ -46,11 +46,14 @@ it('shows a tip to only one tab and never replays it after skipping', async () =
       { path: '/record-welcome-tip' } as Request
     )
   expect(await send('bet')).toEqual({ recorded: false })
+  expect(broadcastUpdatedPrivateUser).not.toHaveBeenCalled()
   await send('start')
   const results = await Promise.all([send('balance'), send('balance')])
   expect(results).toEqual(
     expect.arrayContaining([{ recorded: true }, { recorded: false }])
   )
+  expect(broadcastUpdatedPrivateUser).toHaveBeenCalledTimes(2)
+  expect(broadcastUpdatedPrivateUser).toHaveBeenLastCalledWith('a')
   for (const event of [
     'market',
     'discover',
@@ -66,6 +69,15 @@ it('shows a tip to only one tab and never replays it after skipping', async () =
     expect(await send(event)).toEqual({ recorded: false })
   }
   await send('skip')
+  jest.mocked(broadcastUpdatedPrivateUser).mockClear()
   expect(await send('start')).toEqual({ recorded: false })
   expect(await send('bet')).toEqual({ recorded: false })
+  expect(broadcastUpdatedPrivateUser).not.toHaveBeenCalled()
+  const { rows } = await db.query(
+    'select id, data from private_users order by id'
+  )
+  expect(rows).toEqual([
+    { id: 'a', data: expect.objectContaining({ keep: true }) },
+    { id: 'b', data: {} },
+  ])
 })
