@@ -200,12 +200,14 @@ export function TrophyOnboardingSection(props: {
               {next && hint && (
                 <div className="w-full">
                   <p className="text-ink-600 text-sm">{hint.text}</p>
-                  <progress
-                    aria-label={`${milestone.name} progress`}
-                    value={next.value}
-                    max={milestone.threshold}
-                    className="accent-primary-500 h-1.5 w-full"
-                  />
+                  {!isStarterLesson(definition) && (
+                    <progress
+                      aria-label={`${milestone.name} progress`}
+                      value={next.value}
+                      max={milestone.threshold}
+                      className="accent-primary-500 h-1.5 w-full"
+                    />
+                  )}
                 </div>
               )}
             </li>

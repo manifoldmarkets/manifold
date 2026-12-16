@@ -88,6 +88,7 @@ test('lessons offer an action, then a claim with no prize or progress counter', 
   ]) {
     const card = renderCard(id, { prizeAccount: loaded })
     assert.ok(card.includes(action))
+    assert.doesNotMatch(card, /Next milestone|Previous milestone/)
     assert.doesNotMatch(
       card,
       /Reward:|0\/1 lesson|Getting Started guides|Browse all how-tos/
@@ -157,7 +158,9 @@ test('unclaimed Member months are visible only to the owner', () => {
 test('an owner with no paid month sees progress, not "0 months"', () => {
   const progress = computeTrophyProgress(member, { paidMembership: 0 })
   const owner = renderCard(member.id, { progress })
-  assert.doesNotMatch(owner, /Member · 0 months/)
+  assert.doesNotMatch(owner, /Member · 0 months|month months/)
+  assert.match(owner, /0\/1 month/)
+  assert.match(renderCard('starter-trades'), /Next milestone/)
   assert.match(owner, /Member/)
 })
 
