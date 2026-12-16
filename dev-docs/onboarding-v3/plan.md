@@ -9,18 +9,30 @@ An untouched inferred creator waits until onboarding is over on /, /home,
 
 ## Browser comparison
 
-- [A](https://dev.manifold.markets/home?guide=a&replay=1) is the default.
-  Practice a M10 rain prediction, see the price move, switch the result
-  and compare profit with total payout. Choose from up to three live markets.
-  A market link, pending order or signed-out experiment keeps its own entry.
-- [B](https://dev.manifold.markets/home?guide=b&replay=1) previews two payouts
-  then points at the actual controls. Skip guide on the first page takes
-  either version directly to B tips. Skip tips ends them. Claim each tip
-  privately once per account. Stop after the first week.
-- Replay is for an existing signed-in dev account. It skips welcome writes.
-  Trades still use dev balances. For fresh accounts use
-  `/admin/test-user?guide=a` or `?guide=b` with the existing test setup.
-  No random assignment. Measure crossover by original guide.
+Both guides start with welcome 03. The counters use public Manifold totals.
+While the screen is visible, it asks for an update seven seconds after each
+response. Markets update on receipt. Trades start up to six confirmed trades
+behind and tick up by one or two at a time. Reduced motion shows the latest
+value directly. The form works if the totals are unavailable.
+
+- [A](https://dev.manifold.markets/browse?replay=1&guide=a) is the default.
+  Make a Ṁ10 practice prediction in v12, see the chart move and compare
+  the two possible results. Then preview up to three live markets.
+  Market links, pending orders and the signed-out experiment keep their handoff.
+- [B](https://dev.manifold.markets/browse?replay=1&guide=b) offers the same
+  practice market, then points at the site's controls. Skip guide on page one
+  opens B's tips in either guide. Skip tips ends them. Real signups claim
+  each tip privately once per account. Tips stop after the first week.
+- Replay works on Browse signed in or out. Signed-in users can also replay
+  from Home. Welcome writes are skipped. Confirmed trades use dev balances.
+  For fresh accounts use `/admin/test-user?guide=a` or `?guide=b` with
+  the existing setup. No random assignment. Measure crossover by original guide.
+- [Compare welcome pages](https://dev.manifold.markets/browse?replay=1&guide=b&review=1&welcome=3)
+  to revisit all ten versions. New users do not see the selector.
+- The web route `/api/welcome/activity` is dev-only. It uses anonymous
+  aggregate reads. Production needs a backend rollup and a shared cache
+  sized for signup traffic before the counters can ship there.
+
 - Video archive outside git in `C:\Projects\onboarding-v3-screens`.
   Original signup and `v1` through `v4` each retained. Each version has
   `guide-a.mp4` and `guide-b.mp4`. V1 (91f98eb98) and V2 (18e285e16)
@@ -59,7 +71,10 @@ Got it retaining the open order form, and return to quests on mobile Chrome.
 Checked 1280×800 desktop, 390×760 phone and dark 320×568 on the dev site.
 The payout tip fits at 320px. The balance pointer follows the active nav
 in both directions when resizing. Restored automatic theme after QA.
-The final UI is 734737a7a, merged into trophies-dev at 0178aa471.
+Welcome 03 and v12 are live at 86a7ea99e, merged into trophies-dev at 060a92fda.
+Verified both Browse replays signed in and out, including the first order
+preview and the tips. Checked the trade counter through a thousands rollover
+and tested market changes, quiet periods and reduced motion in a component test.
 The shared dev API is on 51cb38dd7.
 
 Remaining checks before wider release:

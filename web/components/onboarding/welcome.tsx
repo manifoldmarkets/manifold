@@ -101,8 +101,8 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
   )
 }
 
-// Replay on the deployed dev Home with this account's actual feed, tickets
-// and balance. Only the welcome writes are suppressed. A trade still counts.
+// Dev replay works on Browse and on signed-in Home. It skips welcome
+// writes and onboarding analytics. Confirmed trades use the dev balance.
 function DevReplay({ user, pathname }: { user?: User; pathname: string }) {
   const [state, setState] = useState<'welcome' | 'tips' | 'done'>('welcome')
   if (state === 'done') return null

@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { LuActivity, LuBarChart3, LuMessagesSquare } from 'react-icons/lu'
 import {
   WelcomeActivity,
@@ -23,6 +23,7 @@ const date = (day: string) =>
 // malformed response must never block the name field or show imagined activity.
 function useActivity(enabled: boolean) {
   const [activity, setActivity] = useState<WelcomeActivity | null>()
+  const retryAt = useRef(0)
   useEffect(() => {
     if (!enabled) return
     let timeout: number | undefined
@@ -30,7 +31,14 @@ function useActivity(enabled: boolean) {
     let closed = false
     const update = async () => {
       if (closed || document.hidden || request) return
+      if (retryAt.current === Infinity) return
+      const remaining = retryAt.current - Date.now()
+      if (remaining > 0) {
+        timeout = window.setTimeout(update, remaining)
+        return
+      }
       const controller = new AbortController()
+      const deadline = window.setTimeout(() => controller.abort(), 15000)
       request = controller
       try {
         const response = await fetch('/api/welcome/activity', {
@@ -38,19 +46,29 @@ function useActivity(enabled: boolean) {
           credentials: 'omit',
           cache: 'no-store',
         })
+        if (closed) return
+        if (response.status === 404) {
+          retryAt.current = Infinity
+          setActivity(null)
+          return
+        }
         if (!response.ok) throw new Error('Activity unavailable')
         const data: unknown = await response.json()
         if (!isWelcomeActivity(data)) throw new Error('Invalid totals')
         if (!closed) setActivity(data)
       } catch {
-        if (!closed)
-          setActivity((last) =>
-            last && Date.now() - last.asOf < 60000 ? last : null
-          )
+        if (!closed) {
+          retryAt.current = Date.now() + 60_000
+          setActivity(null)
+        }
       } finally {
+        window.clearTimeout(deadline)
         request = undefined
-        if (!closed && !document.hidden)
-          timeout = window.setTimeout(update, 7000)
+        if (!closed && !document.hidden && retryAt.current !== Infinity)
+          timeout = window.setTimeout(
+            update,
+            Math.max(7000, retryAt.current - Date.now())
+          )
       }
     }
     const visibility = () => {

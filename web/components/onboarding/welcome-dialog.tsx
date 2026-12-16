@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { BinaryContract } from 'common/contract'
 import { WELCOME_V3_ENABLED, chooseGuide } from 'common/onboarding'
+import type { PracticeSide } from 'common/practice-market'
 import type { User } from 'common/user'
 import { getWelcomeSteps } from 'common/welcome-flow'
 import { Button } from 'web/components/buttons/button'
@@ -52,6 +53,7 @@ export default function WelcomeDialog({
   const flow = guide ? 'v3-' + guide : 'v2'
   const [open, setOpen] = useState(true)
   const [step, setStep] = useState<'intro' | 'guide' | 'first-bet'>('intro')
+  const [practiceChoice, setPracticeChoice] = useState<PracticeSide>()
   const [pendingBet] = useState(hasPendingBet)
   const [inSignedOutBetTest] = useState(() =>
     user ? isInSignedOutBetTest(user.createdTime) : false
@@ -209,7 +211,11 @@ export default function WelcomeDialog({
               variant={onReplayFinish ? 12 : undefined}
               onBack={() => setStep('intro')}
               firstBet={firstBetStep}
-              onNext={onNext}
+              initialChoice={practiceChoice}
+              onNext={(choice) => {
+                setPracticeChoice(choice)
+                void onNext()
+              }}
               onSkip={() => void finish('skipped')}
             />
           )}
@@ -217,6 +223,7 @@ export default function WelcomeDialog({
             <>
               <WelcomeFirstBet
                 user={user}
+                replay={!!onReplayFinish}
                 navigation={
                   guide
                     ? {
