@@ -13,11 +13,13 @@ import {
   getStarterMilestoneHint,
 } from 'common/trophies'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
-import { Button } from 'web/components/buttons/button'
+import { Button, buttonClass } from 'web/components/buttons/button'
 import { track } from 'web/lib/service/analytics'
 import { FollowTopicsModal } from './follow-topics-modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
 import { TrophyCtaButton } from './trophy-cta-button'
+import { getTrophyHowTo } from './trophy-how-tos'
+import { TrophyInfoModal } from './trophy-info-modal'
 import { TrophyPrizeChip } from './trophy-prize-chip'
 
 export function TrophyOnboardingSection(props: {
@@ -47,6 +49,7 @@ export function TrophyOnboardingSection(props: {
     null,
     `trophies-next-trophy-${userId}`
   )
+  const [howToOpen, setHowToOpen] = useState(false)
   // Kept here, not in the button: the row becomes Claim on the last follow.
   const [topicsOpen, setTopicsOpen] = useState(false)
   const ready = getClaimableOnboardingMilestones(starter, claims)
@@ -133,11 +136,22 @@ export function TrophyOnboardingSection(props: {
               )}
             </div>
             {next ? (
-              <TrophyCtaButton
-                definition={definition}
-                source="next trophy"
-                onFollowTopics={() => setTopicsOpen(true)}
-              />
+              <div className="flex flex-col items-stretch gap-0.5">
+                <TrophyCtaButton
+                  definition={definition}
+                  source="next trophy"
+                  onFollowTopics={() => setTopicsOpen(true)}
+                />
+                {getTrophyHowTo(definition.id) && (
+                  <button
+                    type="button"
+                    className={buttonClass('2xs', 'gray-white')}
+                    onClick={() => setHowToOpen(true)}
+                  >
+                    How?
+                  </button>
+                )}
+              </div>
             ) : (
               <Button
                 size="sm"
@@ -162,6 +176,15 @@ export function TrophyOnboardingSection(props: {
           </li>
         ))}
       </ul>
+      {next && (
+        <TrophyInfoModal
+          definition={next.definition}
+          milestone={next.milestone}
+          open={howToOpen}
+          setOpen={setHowToOpen}
+          focusHowTo
+        />
+      )}
       {topicsOpen && (
         <FollowTopicsModal
           userId={userId}

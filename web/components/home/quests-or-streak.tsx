@@ -29,7 +29,9 @@ import { linkClass } from '../widgets/site-link'
 import { StreakProgressBar } from '../profile/streak-progress-bar'
 import { BonusStandingNotice } from 'web/components/upsell/bonus-standing-notice'
 import { AddWidgetPrompt } from 'web/components/home/add-widget-prompt'
-import { PollsDontCountNotice } from 'web/components/home/polls-dont-count-notice'
+import { buttonClass } from 'web/components/buttons/button'
+import { CreateMarketHowToModal } from 'web/components/home/create-market-how-to-modal'
+import { QuestMembershipNote } from 'web/components/home/quest-membership-note'
 
 const QUEST_STATS_CLICK_EVENT = 'click quest stats button'
 
@@ -105,6 +107,7 @@ export function QuestsModal(props: {
   const { open, setOpen, user, previewFrozen } = props
   const questStatus = useQuestStatus(user)
   const [showStreakModal, setShowStreakModal] = useState(false)
+  const [showCreateHowTo, setShowCreateHowTo] = useState(false)
 
   const { totalQuestsCompleted, totalQuests, questToCompletionStatus } =
     questStatus ?? { questToCompletionStatus: null }
@@ -151,6 +154,7 @@ export function QuestsModal(props: {
             kind="quest"
             className="mx-auto max-w-md"
           />
+          <QuestMembershipNote tier={effectiveTier} />
         </Col>
         <Col className={'mb-4 gap-6'}>
           <Row className={'text-primary-700 '}>Daily</Row>
@@ -182,12 +186,11 @@ export function QuestsModal(props: {
             reward={Math.floor(
               QUEST_DETAILS.SHARES.rewardAmount * questMultiplier
             )}
-            info={'Share a question with a friend!'}
+            info={
+              'Share a question by clicking the "share" button on its page. This copies the URL with your referral tracking info.'
+            }
           />
-          <Col className="gap-2">
-            <Row className={'text-primary-700'}>Weekly</Row>
-            <PollsDontCountNotice />
-          </Col>
+          <Row className={'text-primary-700'}>Weekly</Row>
           <QuestRow
             emoji={'📈'}
             title={`Create a market this week`}
@@ -197,6 +200,7 @@ export function QuestsModal(props: {
               QUEST_DETAILS.MARKETS_CREATED.rewardAmount * questMultiplier
             )}
             href={'/create'}
+            onHowTo={() => setShowCreateHowTo(true)}
           />
           <QuestRow
             emoji={'🏗️'}
@@ -232,6 +236,10 @@ export function QuestsModal(props: {
         currentUser={user}
         previewFrozen={previewFrozen}
       />
+      <CreateMarketHowToModal
+        open={showCreateHowTo}
+        setOpen={setShowCreateHowTo}
+      />
     </Modal>
   )
 }
@@ -245,8 +253,20 @@ const QuestRow = (props: {
   info?: string
   href?: string
   onClick?: () => void
+  // Shows a How? button that opens a picture guide.
+  onHowTo?: () => void
 }) => {
-  const { title, complete, status, reward, emoji, info, href, onClick } = props
+  const {
+    title,
+    complete,
+    status,
+    reward,
+    emoji,
+    info,
+    href,
+    onClick,
+    onHowTo,
+  } = props
   return (
     <Row className={'justify-between'}>
       <Col>
@@ -274,6 +294,18 @@ const QuestRow = (props: {
               )}
               {info && (
                 <InfoTooltip className={'!mb-1 ml-1 !h-4 !w-4'} text={info} />
+              )}
+              {onHowTo && (
+                <button
+                  type="button"
+                  className={clsx(
+                    buttonClass('2xs', 'gray-white'),
+                    'ml-2 align-middle'
+                  )}
+                  onClick={onHowTo}
+                >
+                  How?
+                </button>
               )}
             </span>
             <span
