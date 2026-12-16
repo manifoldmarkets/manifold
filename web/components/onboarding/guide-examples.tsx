@@ -183,18 +183,17 @@ function Breakdown({ example: e }: Props) {
 }
 
 function TenDays({ example: e }: Props) {
+  const rainy = Math.round(10 * STARTING_FORECAST)
   return (
     <>
       <h2 className={title}>Will it rain tomorrow?</h2>
       <div className={clsx(box, 'space-y-3 p-3')}>
         <div
           className="grid grid-cols-5 gap-1.5"
-          aria-label="Six rainy days and four dry days"
+          aria-label={rainy + ' rainy days and ' + (10 - rainy) + ' dry days'}
         >
           {Array.from({ length: 10 }, (_, i) =>
-            i < Math.round(10 * STARTING_FORECAST)
-              ? ('YES' as const)
-              : ('NO' as const)
+            i < rainy ? ('YES' as const) : ('NO' as const)
           ).map((side, i) => (
             <span
               key={i}
@@ -202,7 +201,7 @@ function TenDays({ example: e }: Props) {
                 'flex h-11 items-center justify-center rounded-lg sm:h-12 [@media(max-height:660px)]:h-9',
                 side === 'YES'
                   ? 'bg-primary-500/10 text-primary-700'
-                  : 'bg-amber-400/15 text-amber-600'
+                  : 'bg-sienna-400/15 text-sienna-600'
               )}
             >
               <Sky side={side} className="h-6 w-6" />
@@ -211,7 +210,7 @@ function TenDays({ example: e }: Props) {
         </div>
         <p className="text-ink-800 text-center text-sm">
           <strong className="text-primary-700">{chance}</strong> ≈ rain on{' '}
-          <strong>6 of 10</strong> similar days.
+          <strong>{rainy} of 10</strong> similar days.
         </p>
       </div>
       <p className={hint}>Do you expect rain more or less often?</p>
@@ -296,7 +295,7 @@ function YourForecast({
       </div>
       <p className={clsx(hint, 'min-h-[40px]')} aria-live="polite">
         {equal ? (
-          'You agree at 60%. It’s fine to pass.'
+          <>You agree at {chance}. It’s fine to pass.</>
         ) : (
           <>
             You think rain is <strong>{higher ? 'more' : 'less'} likely</strong>{' '}
@@ -429,7 +428,7 @@ function Tomorrow({ example: e }: Props) {
                   side={s}
                   className={clsx(
                     'mb-1 h-8 w-8',
-                    s === 'YES' ? 'text-primary-600' : 'text-amber-600'
+                    s === 'YES' ? 'text-primary-600' : 'text-sienna-600'
                   )}
                 />
                 <span className={hint}>
@@ -555,7 +554,7 @@ function Quiz({ example: e }: Props) {
           Will it rain tomorrow?
         </div>
         {[
-          { label: 'Market', n: 60 },
+          { label: 'Market', n: Math.round(STARTING_FORECAST * 100) },
           { label: 'Your guess', n: 80 },
         ].map(({ label, n }) => (
           <div
@@ -568,7 +567,7 @@ function Quiz({ example: e }: Props) {
                 style={{ width: n + '%' }}
                 className={clsx(
                   'h-full rounded-full',
-                  n === 60 ? 'bg-ink-400' : 'bg-primary-500'
+                  label === 'Market' ? 'bg-ink-400' : 'bg-primary-500'
                 )}
               />
             </div>

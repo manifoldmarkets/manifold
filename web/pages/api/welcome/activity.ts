@@ -36,6 +36,7 @@ async function history(today: string) {
       .lt('start_date', today)
       .order('start_date')
       .range(0, 4999)
+      .abortSignal(AbortSignal.timeout(6000))
   )
   if (count !== data.length) throw new Error('Incomplete site history')
   const totals = welcomeHistory(data, today)
@@ -44,8 +45,9 @@ async function history(today: string) {
 }
 
 // Use the public count endpoint. The raw bet table is not readable by the
-// anonymous client. Count nonzero bets plus zero-amount non-API bets, matching
-// /stats without counting API orders that have not filled.
+// anonymous client. The public feed excludes private markets, so the running
+// total is a lower bound until the full daily stats arrive. Skip redemptions
+// and unfilled API orders, as /stats does.
 async function tradesBetween(start: string, end: string) {
   const query = {
     afterTime: String(Date.parse(start) - 1),
@@ -85,7 +87,8 @@ async function countNew(start: string, end: string) {
       .from('contracts')
       .select('id', { head: true, count: 'exact' })
       .gte('created_time', start)
-      .lt('created_time', end),
+      .lt('created_time', end)
+      .abortSignal(AbortSignal.timeout(6000)),
     tradesBetween(start, end),
   ])
   if (markets.error || !validCount(markets.count))
@@ -104,6 +107,24 @@ let base:
   | undefined
 let current: WelcomeActivity | undefined
 let pending: Promise<WelcomeActivity> | undefined
+let retryAt = 0
+
+// A failed cold load can include two full days of counts. Share the cooldown
+// across clients on this instance, including requests made outside the UI.
+function unavailable(res: NextApiResponse, now: number) {
+  if (
+    current &&
+    now - current.asOf < 60_000 &&
+    current.today.day === dayjs(now).tz(zone).format('YYYY-MM-DD')
+  )
+    return res.status(200).json(current)
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader(
+    'Retry-After',
+    String(Math.max(1, Math.ceil((retryAt - now) / 1000)))
+  )
+  return res.status(503).end()
+}
 
 async function load(now: number): Promise<WelcomeActivity> {
   const day = dayjs(now).tz(zone).format('YYYY-MM-DD')
@@ -170,6 +191,7 @@ export default async function handler(
   if (req.method !== 'GET') return res.status(405).end()
   res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=5')
   const now = Date.now()
+  if (now < retryAt) return unavailable(res, now)
   if (
     current &&
     now - current.asOf < 4000 &&
@@ -187,13 +209,8 @@ export default async function handler(
       'Welcome stats unavailable',
       error instanceof Error ? error.message : 'Data request failed'
     )
-    if (
-      current &&
-      now - current.asOf < 60000 &&
-      current.today.day === dayjs(now).tz(zone).format('YYYY-MM-DD')
-    )
-      return res.status(200).json(current)
-    res.setHeader('Cache-Control', 'no-store')
-    res.status(503).end()
+    const failedAt = Date.now()
+    retryAt = failedAt + 60_000
+    return unavailable(res, failedAt)
   }
 }

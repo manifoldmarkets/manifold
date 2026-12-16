@@ -186,45 +186,58 @@ export function WelcomeIntro({
   return (
     <form
       onSubmit={submit}
-      className="flex min-h-0 flex-col gap-4 [@media(max-height:630px)]:gap-2"
+      className={
+        WELCOME_V3_ENABLED
+          ? 'flex min-h-0 flex-col gap-4 [@media(max-height:630px)]:gap-2'
+          : 'flex min-h-0 flex-col gap-4'
+      }
     >
+      {WELCOME_V3_ENABLED && (
+        <div
+          className={
+            onSkip
+              ? '-mt-3 flex shrink-0 items-center justify-between sm:-mt-5'
+              : 'flex shrink-0 items-center justify-between'
+          }
+        >
+          <Image
+            src="/logo.svg"
+            alt=""
+            width={44}
+            height={44}
+            className="dark:brightness-150"
+          />
+          {onSkip && (
+            <button
+              type="button"
+              onClick={(event) => void submit(event, true)}
+              className="text-ink-700 min-h-[44px] px-2 text-right text-sm font-medium hover:underline"
+              disabled={busy}
+            >
+              Skip guide
+              <span className="text-ink-600 block text-xs font-normal">
+                Show tips on the site
+              </span>
+            </button>
+          )}
+        </div>
+      )}
       <div
         className={
-          onSkip
-            ? '-mt-3 flex shrink-0 items-center justify-between sm:-mt-5'
-            : 'flex shrink-0 items-center justify-between'
+          WELCOME_V3_ENABLED
+            ? 'min-h-0 space-y-4 overflow-y-auto [@media(max-height:630px)]:space-y-2'
+            : 'min-h-0 space-y-4 overflow-y-auto'
         }
       >
-        <Image
-          src="/logo.svg"
-          alt=""
-          width={44}
-          height={44}
-          className={WELCOME_V3_ENABLED ? 'dark:brightness-150' : undefined}
-        />
-        {onSkip && (
-          <button
-            type="button"
-            onClick={(event) => void submit(event, true)}
-            className="text-ink-700 min-h-[44px] px-2 text-right text-sm font-medium hover:underline"
-            disabled={busy}
-          >
-            Skip guide
-            <span className="text-ink-600 block text-xs font-normal">
-              Show tips on the site
-            </span>
-          </button>
-        )}
-      </div>
-      <div className="min-h-0 space-y-4 overflow-y-auto [@media(max-height:630px)]:space-y-2">
         {WELCOME_V3_ENABLED ? (
           <WelcomePitch active={active} variant={version} review={reviewing} />
         ) : (
           <>
-            <h2 className="text-2xl font-semibold tracking-tight">
-              Welcome to Manifold!
-            </h2>
-            <p className="text-ink-800 [text-wrap:balance]">
+            <div className="flex items-center justify-between">
+              <Image src="/logo.svg" alt="" width={44} height={44} />
+            </div>
+            <h2 className="text-2xl font-semibold">Welcome to Manifold!</h2>
+            <p className="text-ink-700">
               Use play money to {TRADE_TERM} on politics, tech, sports, and more
               for a chance to win real cash prizes.
             </p>

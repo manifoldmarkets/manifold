@@ -6,11 +6,12 @@ See the [retention analysis](onboarding-v3/retention.md) and
 
 ## Compare on dev
 
-Sign in to the development site. Open [Guide A](https://dev.manifold.markets/home?guide=a&replay=1)
-or [Guide B](https://dev.manifold.markets/home?guide=b&replay=1) on Home.
-Reload to replay. Dev replay uses the real account, feed, quotes, and
-trade forms. It suppresses profile, welcome and tip writes. Submitting
-a trade, claiming a loan and opening quests are real dev actions.
+Open [Guide A](https://dev.manifold.markets/browse?replay=1&guide=a)
+or [Guide B](https://dev.manifold.markets/browse?replay=1&guide=b) on Browse.
+Both start on welcome 03 and use the v12 practice market. Reload to replay.
+Browse works signed in or out. Signed-in users can also replay from Home.
+Replay skips profile, welcome and tip writes. Submitting a trade, claiming a
+loan and opening quests are real dev actions.
 
 For a genuine signup, use the existing dev test-user form with
 `?guide=a` or `?guide=b`. Complete onboarding once per account. Use

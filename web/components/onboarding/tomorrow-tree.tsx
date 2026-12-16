@@ -120,7 +120,7 @@ function GuidedOutcome({ pick }: { pick: Picked }) {
               side={s}
               className={clsx(
                 'h-5 w-5',
-                s === 'YES' ? 'text-primary-600' : 'text-amber-600'
+                s === 'YES' ? 'text-primary-600' : 'text-sienna-600'
               )}
             />
             {forecastLabel(s)}
@@ -198,7 +198,7 @@ function CompareOutcomes({ pick }: { pick: Picked }) {
                 side={side}
                 className={clsx(
                   'mb-0.5 h-7 w-7 [@media(max-height:730px)]:h-5 [@media(max-height:730px)]:w-5',
-                  side === 'YES' ? 'text-primary-600' : 'text-amber-600'
+                  side === 'YES' ? 'text-primary-600' : 'text-sienna-600'
                 )}
               />
               <span className="text-ink-800 text-sm font-medium">

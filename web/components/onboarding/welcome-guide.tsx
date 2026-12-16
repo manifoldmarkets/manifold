@@ -15,12 +15,13 @@ export function WelcomeGuide(props: {
   variant?: number
   firstBet: boolean
   onBack: () => void
-  onNext: () => void
+  initialChoice?: PracticeSide
+  onNext: (choice?: PracticeSide) => void
   onSkip: () => void
 }) {
   const { guide, firstBet, onNext, onSkip, variant = 12 } = props
-  const [choice, setChoice] = useState<PracticeSide>()
-  const [result, setResult] = useState<PracticeSide>()
+  const [choice, setChoice] = useState(props.initialChoice)
+  const [result, setResult] = useState(props.initialChoice)
   const [cost, setCost] = useState(PRACTICE_COST)
   const [belief, setBelief] = useState(75)
   const yes = practiceQuote('YES', cost)
@@ -76,7 +77,7 @@ export function WelcomeGuide(props: {
             color={tree && !choice && canContinue ? 'indigo-outline' : 'indigo'}
             className="min-h-[44px] flex-1 !rounded-xl !px-1 font-semibold"
             disabled={!canContinue}
-            onClick={onNext}
+            onClick={() => onNext(choice)}
           >
             {firstBet
               ? tree

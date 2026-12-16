@@ -59,12 +59,14 @@ export async function loadWelcomeMarkets(topic: string) {
 export default function WelcomeFirstBet({
   user,
   navigation,
+  replay,
   marketsByTopic,
   saveMarkets,
   followedTopics,
   finish,
 }: {
   user?: User
+  replay?: boolean
   navigation?: { onBack: () => void; onSkip: () => void }
   marketsByTopic: Partial<Record<string, BinaryContract[]>>
   saveMarkets: (topic: string, markets: BinaryContract[]) => void
@@ -112,13 +114,14 @@ export default function WelcomeFirstBet({
   }
 
   const openTicket = (contract: BinaryContract, outcome: Outcome) => {
-    track('bet intent', {
-      location,
-      outcome,
-      token: contract.token,
-      contractId: contract.id,
-      signedOut: !user,
-    })
+    if (!replay)
+      track('bet intent', {
+        location,
+        outcome,
+        token: contract.token,
+        contractId: contract.id,
+        signedOut: !user,
+      })
     setTicket({ contractId: contract.id, outcome })
   }
 
@@ -260,11 +263,12 @@ export default function WelcomeFirstBet({
                     initialOutcome={ticket.outcome}
                     location={location}
                     onBetPlaced={(bet) => {
-                      track('onboarding first bet placed', {
-                        contractId: contract.id,
-                        topic,
-                        amount: bet.amount,
-                      })
+                      if (!replay)
+                        track('onboarding first bet placed', {
+                          contractId: contract.id,
+                          topic,
+                          amount: bet.amount,
+                        })
                       void finish('bet')
                     }}
                   />
