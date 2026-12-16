@@ -27,8 +27,14 @@ value directly. The form works if the totals are unavailable.
   from Home. Welcome writes are skipped. Confirmed trades use dev balances.
   For fresh accounts use `/admin/test-user?guide=a` or `?guide=b` with
   the existing setup. No random assignment. Measure crossover by original guide.
-- [Compare welcome pages](https://dev.manifold.markets/browse?replay=1&guide=b&review=1&welcome=3)
-  to revisit all ten versions. New users do not see the selector.
+- This branch keeps only welcome 03. On the local DEV build open
+  `/browse?replay=tips&guide=b` to start at the highlighted market. Open
+  its question for the current percentage and Yes/No tips, or choose Next
+  for the shortcut in the list. Pick either side to see the same amount
+  slider tip once across both paths. On the first unresolved multiple
+  choice market with three or more answers the tip distinguishes a shared
+  100% from independent probabilities. Two-answer matchups do not use it.
+  The same query starts the tour on a market URL. Reload to start over.
 - The web route `/api/welcome/activity` is dev-only. It uses anonymous
   aggregate reads. Production needs a backend rollup and a shared cache
   sized for signup traffic before the counters can ship there.
@@ -71,11 +77,17 @@ Got it retaining the open order form, and return to quests on mobile Chrome.
 Checked 1280×800 desktop, 390×760 phone and dark 320×568 on the dev site.
 The payout tip fits at 320px. The balance pointer follows the active nav
 in both directions when resizing. Restored automatic theme after QA.
-Welcome 03 and v12 are live at 86a7ea99e, merged into trophies-dev at 060a92fda.
+Welcome 03 and v12 are live through 0f8bd49ee, merged into trophies-dev at 21dfcc8db.
 Verified both Browse replays signed in and out, including the first order
 preview and the tips. Checked the trade counter through a thousands rollover
 and tested market changes, quiet periods and reduced motion in a component test.
 The shared dev API is on 51cb38dd7.
+
+The expanded tips and selector removal are pending review on onboarding-v3.
+Deploy the API before the web after approval so the new private tip events
+pass validation. No migration is required for the tips. Checked the new
+paths in local DEV replay on desktop and at 320×568, including a changed
+amount, both kinds of multiple choice, and no repeat after navigating.
 
 Remaining checks before wider release:
 

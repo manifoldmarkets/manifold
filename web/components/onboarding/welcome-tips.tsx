@@ -8,8 +8,14 @@ import {
   useFloating,
 } from '@floating-ui/react'
 import clsx from 'clsx'
+import { useRouter } from 'next/router'
 import {
   LuMousePointerClick,
+  LuLineChart,
+  LuPercent,
+  LuListChecks,
+  LuSlidersHorizontal,
+  LuArrowRight,
   LuWallet,
   LuFlame,
   LuTrendingUp,
@@ -18,20 +24,42 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { remainingTips, WelcomeTip, WelcomeTipEvent } from 'common/onboarding'
-import { usePrivateUser } from 'web/hooks/use-user'
+import { usePrivateUser, useUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
 import { track } from 'web/lib/service/analytics'
+import { beginTipsReplay, endTipsReplay, tipsReplay } from './tips-replay'
+import styles from './welcome-tips.module.css'
 
 const messages = {
+  market: {
+    title: 'Open a market',
+    text: 'Each question is a market. Tap the question to see what traders predict.',
+    Icon: LuLineChart,
+  },
   discover: {
-    title: 'Try a prediction',
-    text: 'Tap here to preview a trade.',
+    title: 'A shortcut to betting',
+    text: 'Tap here to preview a bet right from the list.',
     Icon: LuMousePointerClick,
   },
-  bet: {
-    title: 'Check your payout',
-    text: 'Try changing the amount.',
+  chance: {
+    title: 'Chance of Yes',
+    text: 'This is how likely traders think the event is. It changes as people trade.',
+    Icon: LuPercent,
+  },
+  sides: {
+    title: 'Pick a side',
+    text: 'Think the chance is higher? Pick Yes. Lower? Pick No. You’ll see a preview first.',
     Icon: LuTrendingUp,
+  },
+  bet: {
+    title: 'Set your bet',
+    text: 'Slide to change how much mana you risk. “To win” includes your stake.',
+    Icon: LuSlidersHorizontal,
+  },
+  multiple: {
+    title: 'Multiple choice',
+    text: 'Each row shows an answer’s chance of winning. The chances add up to 100% before rounding.',
+    Icon: LuListChecks,
   },
   balance: {
     title: 'Your mana',
@@ -63,10 +91,96 @@ function visible(anchor: HTMLElement) {
   )
 }
 
-const findAnchor = (tip: WelcomeTip) =>
-  Array.from(
-    document.querySelectorAll<HTMLElement>('[data-welcome-tip="' + tip + '"]')
-  ).find(visible)
+function anchors(tip: WelcomeTip) {
+  const selector = {
+    bet: '[data-welcome-order] [data-welcome-tip="bet"]',
+    chance: '[data-welcome-page="BINARY"] [data-welcome-tip="chance"]',
+    sides:
+      '[data-welcome-page="BINARY"] [data-welcome-order] [data-welcome-tip="sides"]',
+    multiple: '[data-welcome-choice] [data-welcome-answer]',
+  }
+  const targets = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      tip === 'chance' || tip === 'sides' || tip === 'multiple' || tip === 'bet'
+        ? selector[tip]
+        : '[data-welcome-tip="' + tip + '"]'
+    )
+  )
+  if (tip === 'multiple') {
+    // Large charts can push even the first answer below the fold.
+    const heading = document.querySelector<HTMLElement>(
+      '[data-welcome-tip="multiple"]'
+    )
+    if (heading) targets.push(heading)
+  }
+  return targets
+}
+
+function findAnchor(tip: WelcomeTip) {
+  const targets = anchors(tip)
+  if (tip !== 'market') return targets.find(visible)
+  // Prefer a fully visible question, never scrolling the feed to pick one.
+  let best: HTMLElement | undefined
+  for (const target of targets) {
+    const rank = Number(target.dataset.welcomeRank)
+    if (best && rank >= Number(best.dataset.welcomeRank)) continue
+    const box = target.getBoundingClientRect()
+    if (
+      box.top < 44 ||
+      box.bottom > window.innerHeight - 68 ||
+      !visible(target)
+    )
+      continue
+    best = target
+    if (rank === 0) break
+  }
+  return best ?? targets.find(visible)
+}
+
+function priceTarget({ tip, anchor }: Active) {
+  if (tip === 'chance') return anchor
+  if (tip === 'sides')
+    return anchor
+      .closest('[data-welcome-page]')
+      ?.querySelector<HTMLElement>('[data-welcome-chance]')
+}
+
+function copyFor({ tip, anchor }: Active) {
+  const message = messages[tip]
+  if (
+    tip === 'multiple' &&
+    anchor.closest('[data-welcome-choice="independent"]')
+  )
+    return {
+      ...message,
+      text: 'Each row has its own chance of Yes. Several answers can be right.',
+    }
+  const chance = anchor.dataset.welcomeChance
+  if (tip === 'chance' && chance) {
+    const n = Number(chance.replace('%', ''))
+    if (Number.isInteger(n) && n > 0 && n < 100)
+      return {
+        ...message,
+        title: chance + ' chance of Yes',
+        text:
+          'In 100 similar cases, traders would expect Yes about ' +
+          n +
+          (n === 1 ? ' time.' : ' times.'),
+      }
+  }
+  if (tip === 'sides') {
+    const current = priceTarget({ tip, anchor })?.dataset.welcomeChance
+    if (current)
+      return {
+        ...message,
+        text:
+          'Think the chance is higher than ' +
+          current +
+          '? Pick Yes. Lower? Pick No. You’ll see a preview.',
+      }
+  }
+  return message
+}
 
 // Watch only while this account has tips left. A buy panel can mount in a
 // portal well after page load, and only one of the two navs is visible.
@@ -74,7 +188,18 @@ const replayStart: readonly WelcomeTipEvent[] = ['start']
 
 export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
   const account = usePrivateUser()
-  const events = replay ? replayStart : account?.welcomeTips
+  const user = useUser()
+  const owner = user?.id ?? null
+  const { pathname } = useRouter()
+  const onMarket = pathname === '/[username]/[contractSlug]'
+  const onFeed = ['/', '/home', '/feed', '/browse'].includes(pathname)
+  useEffect(() => {
+    if (replay && !tipsReplay(owner)) beginTipsReplay(owner)
+  }, [replay, owner])
+  const events = replay
+    ? tipsReplay(owner)?.shown ?? replayStart
+    : account?.welcomeTips
+  const lastMarket = useRef<HTMLElement>()
   const [active, setActive] = useState<Active>()
   const [skipped, setSkipped] = useState(false)
   const alive = useRef(true)
@@ -97,27 +222,28 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
   useEffect(() => {
     if (!active || stopped) return
     const { anchor } = active
-    const halo =
-      active.tip === 'bet'
-        ? []
-        : [
-            'outline',
-            'outline-2',
-            'outline-primary-500',
-            'outline-offset-4',
-            'rounded-lg',
-          ].filter((name) => !anchor.classList.contains(name))
-    anchor.classList.add(...halo)
+    anchor.classList.add(styles.target)
+    if (active.tip === 'market') lastMarket.current = anchor
     // Following the pointer is as good as pressing Got it. Never intercept
     // the user's click or prevent the target's own action.
     const dismiss = () => setActive(undefined)
     const escape = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !anchor.closest('[role="dialog"]')) dismiss()
     }
+    // If a trade changes the displayed price, update the example with it.
+    const price = priceTarget(active)
+    const observer =
+      price &&
+      new MutationObserver(() => {
+        setActive((prev) => (prev === active ? { ...active } : prev))
+      })
+    if (price && observer)
+      observer.observe(price, { attributeFilter: ['data-welcome-chance'] })
     anchor.addEventListener('click', dismiss, true)
     document.addEventListener('keydown', escape)
     return () => {
-      anchor.classList.remove(...halo)
+      observer?.disconnect()
+      anchor.classList.remove(styles.target)
       anchor.removeEventListener('click', dismiss, true)
       document.removeEventListener('keydown', escape)
     }
@@ -126,9 +252,16 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
   useEffect(() => {
     if (stopped || !events) return
     if (active) pending.current = false
-    const remaining = remainingTips(
-      replay ? [...events, ...Array.from(claimed.current)] : events
-    ).filter((t) => !claimed.current.has(t))
+    const remaining = remainingTips([
+      ...events,
+      ...Array.from(claimed.current),
+    ]).filter((tip) => {
+      if (tip === 'bet') return true
+      if (tip === 'multiple' || tip === 'chance' || tip === 'sides')
+        return onMarket
+      if (tip === 'market' || tip === 'discover') return onFeed
+      return !onMarket
+    })
     if (!active && !remaining.length && !hiddenTip.current) return
 
     // Let Headless UI finish removing inert and restoring focus before
@@ -145,6 +278,16 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       )
         return
       if (active) {
+        // Choosing a side directly should always advance to the amount, even
+        // if the user didn't dismiss the probability or balance tip first.
+        if (
+          active.tip !== 'bet' &&
+          remaining.includes('bet') &&
+          findAnchor('bet')
+        ) {
+          setActive(undefined)
+          return
+        }
         if (!visible(active.anchor)) {
           if (active.anchor.isConnected) hiddenTip.current = active
           setActive(undefined)
@@ -153,7 +296,7 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       }
       if (pending.current) return
       const hidden = hiddenTip.current
-      if (hidden) {
+      if (hidden && !(remaining.includes('bet') && findAnchor('bet'))) {
         // A resize can swap desktop and mobile balance controls.
         // Hand over the same impression without claiming another tip.
         const anchor =
@@ -167,11 +310,25 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
           return
         } else if (!document.querySelector('[role="dialog"]')) return
       }
-      const next = remaining
-        .map((tip) => ({ tip, anchor: findAnchor(tip) }))
-        .find((t) => t.anchor && !claimed.current.has(t.tip))
-      if (!next?.anchor) return
-      const { tip, anchor } = next
+      // The balance and quest icons mount before the feed. Wait for the
+      // question instead of showing a nav tip while the markets are loading.
+      const next = () => {
+        for (const tip of remaining) {
+          if (claimed.current.has(tip)) continue
+          const nearby =
+            tip === 'discover'
+              ? lastMarket.current?.querySelector<HTMLElement>(
+                  '[data-welcome-tip="discover"]'
+                )
+              : undefined
+          const anchor = nearby && visible(nearby) ? nearby : findAnchor(tip)
+          if (anchor) return { tip, anchor }
+          if (tip === 'market') return
+        }
+      }
+      const candidate = next()
+      if (!candidate) return
+      const { tip, anchor } = candidate
       pending.current = true
       claimed.current.add(tip)
       const impression = replay
@@ -180,6 +337,12 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       void impression
         .then(({ recorded }) => {
           if (alive.current && recorded && anchor.isConnected) {
+            if (tip === 'bet' && !anchor.closest('[role="dialog"]')) {
+              const box = anchor.getBoundingClientRect()
+              if (box.bottom > window.innerHeight - 160 || box.top < 180)
+                anchor.scrollIntoView({ block: 'center', inline: 'nearest' })
+            }
+            if (replay) tipsReplay(owner)?.shown.push(tip)
             setActive({ tip, anchor })
             if (!replay) track('welcome tip shown', { tip })
             // Keep the guard until React commits the active tip. A mutation
@@ -225,31 +388,56 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       cancelAnimationFrame(frame)
       document.removeEventListener('visibilitychange', check)
     }
-  }, [events, active, stopped, attempt, replay])
+  }, [events, active, stopped, attempt, replay, owner, onMarket, onFeed])
 
   const arrowRef = useRef<SVGSVGElement>(null)
   const { refs, floatingStyles, context } = useFloating({
-    elements: { reference: active?.anchor },
+    // Leave the amount input, rail and payout visible together.
+    elements: {
+      reference:
+        active?.tip === 'bet'
+          ? active.anchor.closest<HTMLElement>('[data-welcome-amount]') ??
+            active.anchor
+          : active?.anchor,
+    },
     whileElementsMounted: autoUpdate,
-    placement: active?.tip === 'discover' ? 'bottom' : 'top',
+    placement:
+      active?.tip === 'market' || active?.tip === 'chance' ? 'bottom' : 'top',
     strategy: 'fixed',
     // fade-in owns transform even after it finishes. Position via top and left.
     transform: false,
     middleware: [
       offset(14),
-      flip(),
+      flip({ padding: 8 }),
       shift({ padding: 8, crossAxis: true }),
       arrow({ element: arrowRef, padding: 10 }),
     ],
   })
   if (!active || stopped) return null
-  const { title, text, Icon } = messages[active.tip]
+  const { title, text, Icon } = copyFor(active)
+  const follow =
+    active.tip === 'chance'
+      ? 'sides'
+      : active.tip === 'market'
+      ? 'discover'
+      : undefined
+  const nextTarget =
+    follow && !claimed.current.has(follow) && !events?.includes(follow)
+      ? (follow === 'discover'
+          ? active.anchor.querySelector<HTMLElement>(
+              '[data-welcome-tip="discover"]'
+            )
+          : undefined) ??
+        findAnchor(follow) ??
+        anchors(follow)[0]
+      : undefined
   // The order form can leave only 80px above the question on a short phone.
   const ticket = active.tip === 'bet'
   const skip = async () => {
     setSaving(true)
     try {
       if (!replay) await api('record-welcome-tip', { event: 'skip' })
+      else endTipsReplay()
       setSkipped(true)
     } catch {
       setError(true)
@@ -292,8 +480,8 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
           </p>
           <p
             className={clsx(
-              'text-ink-700 mt-0.5',
-              ticket && '[@media(max-height:680px)]:hidden'
+              'text-ink-700 mt-0.5 leading-5',
+              ticket && '[@media(max-height:680px)]:text-xs'
             )}
           >
             {text}
@@ -317,14 +505,22 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
         </button>
         <button
           type="button"
-          className="bg-primary-700 text-ink-0 rounded-lg px-4 py-2 font-semibold"
+          className="bg-primary-700 hover:bg-primary-800 text-ink-0 inline-flex items-center gap-1.5 rounded-lg px-4 py-2 font-semibold"
           disabled={saving}
           onClick={() => {
             setError(false)
+            if (nextTarget && !visible(nextTarget))
+              nextTarget.scrollIntoView({ block: 'center', inline: 'nearest' })
             setActive(undefined)
           }}
         >
-          Got it
+          {nextTarget ? (
+            <>
+              Next <LuArrowRight aria-hidden className="h-4 w-4" />
+            </>
+          ) : (
+            'Got it'
+          )}
         </button>
       </div>
     </aside>,

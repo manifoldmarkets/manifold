@@ -66,7 +66,14 @@ export function BetButton(props: {
   }
 
   return (
-    <div className={className}>
+    <div
+      className={className}
+      data-welcome-tip={
+        contract.outcomeType === 'BINARY' && contract.token === 'MANA'
+          ? 'discover'
+          : undefined
+      }
+    >
       <Button
         color="green-outline"
         size="xs"

@@ -88,6 +88,7 @@ import {
   YourOrders,
 } from './order-book'
 import { ShareBetModal } from './share-bet'
+import { previewTourOrder } from '../onboarding/tips-replay'
 import { YesNoSelector } from './yes-no-selector'
 import { isNextMarketPromptLocation } from 'common/next-market-prompt'
 import { setLastPageBet } from 'web/hooks/use-next-market-prompt'
@@ -179,7 +180,7 @@ export function BuyPanel(
       })
       // Only once auth has settled on nobody: sign-in must not open at an
       // account that is still loading.
-      if (user === null)
+      if (user === null && !previewTourOrder(contract))
         onSignedOutBetPress({
           contractId: contract.id,
           location,
@@ -197,8 +198,13 @@ export function BuyPanel(
   }
   return (
     <Col
-      data-welcome-tip={
-        !isCreatorBanned && !isPseudoNumeric && !isStonk ? 'bet' : undefined
+      data-welcome-order={
+        !isCreatorBanned &&
+        !isPseudoNumeric &&
+        !isStonk &&
+        contract.token === 'MANA'
+          ? ''
+          : undefined
       }
     >
       {isCreatorBanned ? (
@@ -209,7 +215,10 @@ export function BuyPanel(
         </div>
       ) : !isPanelBodyVisible ? (
         <Col>
-          <Row className={clsx('mb-2 w-full items-center gap-2')}>
+          <Row
+            data-welcome-tip="sides"
+            className={clsx('mb-2 w-full items-center gap-2')}
+          >
             <YesNoSelector
               className="flex-1"
               btnClassName="flex-1 px-2 sm:px-6"

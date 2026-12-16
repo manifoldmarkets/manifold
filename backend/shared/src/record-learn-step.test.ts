@@ -6,7 +6,7 @@ import { AuthedUser } from 'api/helpers/endpoint'
 import { recordLearnStep } from 'api/record-learn-step'
 import { recordWelcomeTip } from 'api/record-welcome-tip'
 import { API } from 'common/api/schema'
-import { LearnStep } from 'common/onboarding'
+import { LearnStep, WelcomeTipEvent } from 'common/onboarding'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { broadcastUpdatedPrivateUser } from 'shared/websockets/helpers'
 
@@ -75,7 +75,7 @@ it('rate limits repeated calls per user', async () => {
 })
 
 it('shows a tip to only one tab and never replays it after skipping', async () => {
-  const send = (event: 'start' | 'balance' | 'skip' | 'bet') =>
+  const send = (event: WelcomeTipEvent) =>
     recordWelcomeTip(
       { event },
       { uid: 'a' } as AuthedUser,
@@ -87,6 +87,16 @@ it('shows a tip to only one tab and never replays it after skipping', async () =
   expect(results).toEqual(
     expect.arrayContaining([{ recorded: true }, { recorded: false }])
   )
+  for (const event of [
+    'market',
+    'discover',
+    'chance',
+    'sides',
+    'multiple',
+  ] as const) {
+    expect(await send(event)).toEqual({ recorded: true })
+    expect(await send(event)).toEqual({ recorded: false })
+  }
   await send('skip')
   expect(await send('start')).toEqual({ recorded: false })
   expect(await send('bet')).toEqual({ recorded: false })

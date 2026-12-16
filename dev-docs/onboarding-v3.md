@@ -13,6 +13,12 @@ Browse works signed in or out. Signed-in users can also replay from Home.
 Replay skips profile, welcome and tip writes. Submitting a trade, claiming a
 loan and opening quests are real dev actions.
 
+On the branch build, append `?replay=tips&guide=b` to Browse or a market
+URL for the tips alone. Open a highlighted question for the percentage
+and Yes/No, or choose Next to find the shortcut. Both routes share the
+amount slider tip. Open a multiple choice market with at least three
+answers to see how its chances work.
+
 For a genuine signup, use the existing dev test-user form with
 `?guide=a` or `?guide=b`. Complete onboarding once per account. Use
 different accounts to compare fresh signup paths and persistence.

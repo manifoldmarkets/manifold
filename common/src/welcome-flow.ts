@@ -75,8 +75,16 @@ export function pickFirstBetMarkets(
   return uniqBy(eligible, 'id').slice(0, limit)
 }
 
-// Keep the search ranking within each band. In particular, dev has many
-// one-word fixtures and questions about years that have already passed.
+// Prefer a concise question about a current event to a stale or one-word
+// fixture. Reuse the same ranking for the visible Browse and Home cards.
+export function welcomeQuestionRank(question: string, year: number) {
+  const text = question.trim()
+  if (text.length < 10) return 3
+  const years = text.match(/\b20\d{2}\b/g)
+  if (years && years.every((y) => Number(y) < year)) return 2
+  return text.length <= 100 && /[?？]$/.test(text) ? 0 : 1
+}
+
 export function introductoryMarkets(
   contracts: Contract[],
   now: number,
@@ -91,12 +99,7 @@ export function introductoryMarkets(
   const year = new Date(now).getUTCFullYear()
   const ranked = sortBy(
     uniqBy(eligible, (c) => c.question.trim().toLowerCase()),
-    (c) => {
-      const text = c.question.trim()
-      const years = text.match(/\b20\d{2}\b/g)
-      if (years && years.every((y) => Number(y) < year)) return 2
-      return text.length <= 100 && /[?？]$/.test(text) ? 0 : 1
-    }
+    (c) => welcomeQuestionRank(c.question, year)
   )
   return ranked.filter((c) => c.question.trim().length >= 10).slice(0, 3)
 }

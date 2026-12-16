@@ -10,6 +10,7 @@ import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useUser } from 'web/hooks/use-user'
 import { setCachedReferralInfoForUser } from 'web/lib/firebase/users'
 import { getWelcomeState, registerWelcome } from 'web/lib/util/signed-out-bet'
+import { beginTipsReplay, isTipsReplayRequest, tipsReplay } from './tips-replay'
 
 const WelcomeDialog = dynamic(() => import('./welcome-dialog'), { ssr: false })
 const WelcomeTips = dynamic(() => import('./welcome-tips'), { ssr: false })
@@ -42,8 +43,17 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
     typeof query.explainer === 'string' &&
     /^(?:[1-9]|1[0-3])$/.test(query.explainer)
   const onContractPage = pathname === '/[username]/[contractSlug]'
+  const tipsOnly =
+    isTipsReplayRequest(query) && (pathname === '/browse' || onContractPage)
+  const touring =
+    WELCOME_V3_ENABLED &&
+    user !== undefined &&
+    !user?.shouldShowWelcome &&
+    (tipsOnly || !!tipsReplay(user?.id ?? null))
   // The market page already captures links together with their contract ID.
-  useSaveReferral(onContractPage || replay || preview ? undefined : user)
+  useSaveReferral(
+    onContractPage || replay || touring || preview ? undefined : user
+  )
   const allowImplicit = implicitReferralPages.includes(pathname)
 
   // Report in on Page's first commit, before either bet modal can open.
@@ -52,10 +62,17 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
   }, [hideSteps])
 
   useEffect(() => {
-    if (user && !user.shouldShowWelcome && !replay && !preview) {
+    if (user && !user.shouldShowWelcome && !replay && !touring && !preview) {
       void setCachedReferralInfoForUser(user, { allowImplicit })
     }
-  }, [user?.id, user?.shouldShowWelcome, allowImplicit, replay, preview])
+  }, [
+    user?.id,
+    user?.shouldShowWelcome,
+    allowImplicit,
+    replay,
+    touring,
+    preview,
+  ])
 
   if (preview && !replay) {
     return (
@@ -65,11 +82,12 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
       />
     )
   }
-  if (!hideSteps && replay) {
+  if (!hideSteps && (replay || touring)) {
     if (!isReady || user === undefined) return null
     return (
       <DevReplay
         key={String(user?.id) + '-' + query.guide}
+        tipsOnly={touring}
         user={user ?? undefined}
         pathname={pathname}
       />
@@ -103,16 +121,27 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
 
 // Dev replay works on Browse and on signed-in Home. It skips welcome
 // writes and onboarding analytics. Confirmed trades use the dev balance.
-function DevReplay({ user, pathname }: { user?: User; pathname: string }) {
+function DevReplay({
+  user,
+  pathname,
+  tipsOnly,
+}: {
+  user?: User
+  pathname: string
+  tipsOnly: boolean
+}) {
   const [state, setState] = useState<'welcome' | 'tips' | 'done'>('welcome')
   if (state === 'done') return null
-  if (state === 'tips') return <WelcomeTips replay />
+  if (state === 'tips' || tipsOnly) return <WelcomeTips replay />
   return (
     <WelcomeDialog
       user={user}
       pathname={pathname}
       onContractPage={false}
-      onReplayFinish={(tips) => setState(tips ? 'tips' : 'done')}
+      onReplayFinish={(tips) => {
+        if (tips) beginTipsReplay(user?.id ?? null)
+        setState(tips ? 'tips' : 'done')
+      }}
     />
   )
 }
