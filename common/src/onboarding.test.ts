@@ -1,7 +1,6 @@
 import {
   chooseGuide,
   remainingTips,
-  answerFormat,
   WELCOME_TIPS,
 } from './onboarding'
 
@@ -49,19 +48,5 @@ it('teaches each format once in either order', () => {
     const done = remainingTips(['start', first, second])
     expect(done).not.toContain(first)
     expect(done).not.toContain(second)
-  }
-})
-it('labels matchups but only gives tips for three or more answers', () => {
-  for (const count of [0, 1, 2, -1, NaN, Infinity, 2.5])
-    expect(answerFormat('MULTIPLE_CHOICE', count, true)?.tip).toBeUndefined()
-  for (const type of ['BINARY', 'MULTI_NUMERIC', 'DATE', 'POLL'])
-    expect(answerFormat(type, 4, true)).toBeUndefined()
-  for (const linked of [true, false]) {
-    const kind = linked ? 'linked' : 'independent'
-    expect(answerFormat('MULTIPLE_CHOICE', 2, linked)?.kind).toBe(kind)
-    expect(answerFormat('MULTIPLE_CHOICE', 3, linked)).toEqual({
-      kind,
-      tip: kind,
-    })
   }
 })

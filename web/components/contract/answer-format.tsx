@@ -16,29 +16,15 @@ import {
 } from '@floating-ui/react'
 import clsx from 'clsx'
 import { useRef, useState } from 'react'
-import { BsUiChecksGrid } from 'react-icons/bs'
-import { LuListChecks } from 'react-icons/lu'
 
+import { getShouldAnswersSumToOne } from 'common/answer'
 import { Contract, CPMMMultiContract, tradingAllowed } from 'common/contract'
-import { answerFormat, WELCOME_V3_ENABLED } from 'common/onboarding'
+import { answerFormat } from 'common/answer-format'
+import { ENV } from 'common/envs/constants'
+import { answerFormats } from './answer-format-details'
 import { Tooltip } from 'web/components/widgets/tooltip'
 
-export const answerFormats = {
-  linked: {
-    title: 'Linked answers',
-    tone: 'bg-primary-500/10 text-primary-700',
-    hint: 'Chances total 100%',
-    text: 'There can only be one correct answer, so answer odds must total 100%',
-    Icon: BsUiChecksGrid,
-  },
-  independent: {
-    title: 'Independent answers',
-    tone: 'bg-teal-600/10 text-teal-700',
-    hint: 'No fixed total',
-    text: 'There can be multiple right answers, so each answer can resolve YES or NO independently',
-    Icon: LuListChecks,
-  },
-}
+export const ANSWER_FORMAT_LABELS_ENABLED = ENV === 'DEV'
 
 // The label stays after the first visit, including when the chart is hidden.
 export function AnswerFormatLabel({
@@ -49,7 +35,7 @@ export function AnswerFormatLabel({
   const format = answerFormat(
     contract.outcomeType,
     contract.answers.length,
-    contract.shouldAnswersSumToOne
+    getShouldAnswersSumToOne(contract)
   )
   if (!format) return null
   const { kind, tip } = format
@@ -94,7 +80,7 @@ function AnswerBadge({
     ],
   })
   const { getReferenceProps, getFloatingProps } = useInteractions([
-    useHover(context, { mouseOnly: true }),
+    useHover(context, { mouseOnly: true, delay: { open: 150 } }),
     useFocus(context),
     useClick(context),
     useDismiss(context, { ancestorScroll: true }),
@@ -109,7 +95,7 @@ function AnswerBadge({
         data-welcome-tip={showTip ? kind : undefined}
         data-welcome-read={showTip && help !== 'unseen' ? '' : undefined}
         className={clsx(
-          'focus-visible:ring-primary-500 inline-flex items-center gap-1.5 self-center rounded-md px-2 py-1.5 text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
+          'focus-visible:ring-primary-500 focus-visible:ring-offset-canvas-0 inline-flex items-center gap-1.5 self-center rounded-md px-2 py-1.5 text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
           tone
         )}
         {...getReferenceProps()}
@@ -142,12 +128,15 @@ function AnswerBadge({
 
 // A passive part of the market link. Tapping it still opens the question.
 export function BrowseAnswerIcon({ contract }: { contract: Contract }) {
-  if (!WELCOME_V3_ENABLED || contract.outcomeType !== 'MULTIPLE_CHOICE')
+  if (
+    !ANSWER_FORMAT_LABELS_ENABLED ||
+    contract.outcomeType !== 'MULTIPLE_CHOICE'
+  )
     return null
   const format = answerFormat(
     contract.outcomeType,
     contract.answers.length,
-    contract.shouldAnswersSumToOne
+    getShouldAnswersSumToOne(contract)
   )
   if (!format) return null
   const { title, hint, tone, Icon } = answerFormats[format.kind]

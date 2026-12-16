@@ -2,7 +2,7 @@ import { StarIcon, XIcon } from '@heroicons/react/solid'
 import { useContractBets } from 'client-common/hooks/use-bets'
 import { getMultiBetPointsFromBets } from 'client-common/lib/choice'
 import clsx from 'clsx'
-import { Answer } from 'common/answer'
+import { Answer, getShouldAnswersSumToOne } from 'common/answer'
 import { hasAllAnswersForCopy } from 'common/answer-probs'
 import { Bet } from 'common/bet'
 import {
@@ -40,6 +40,7 @@ import { ChangeBannerButton } from 'web/components/contract/change-banner-button
 import { ContractDescription } from 'web/components/contract/contract-description'
 import { AuthorInfo } from 'web/components/contract/contract-details'
 import { ContractLeaderboard } from 'web/components/contract/contract-leaderboard'
+import { answerFormat } from 'common/answer-format'
 import { ContractOverview } from 'web/components/contract/contract-overview'
 import { NextMarketPrompt } from 'web/components/bet/next-market-prompt'
 import { AnswerBetTrackingLocationContext } from 'web/hooks/use-answer-bet-tracking-location'
@@ -412,7 +413,20 @@ export function ContractPageContent(props: ContractParams) {
           >
             <Col className="w-full gap-3 lg:gap-4">
               <Col>
-                <div ref={titleRef}>
+                <div
+                  ref={titleRef}
+                  data-welcome-format={
+                    liveContract.outcomeType === 'MULTIPLE_CHOICE' &&
+                    liveContract.token === 'MANA' &&
+                    tradingAllowed(liveContract)
+                      ? answerFormat(
+                          liveContract.outcomeType,
+                          liveContract.answers.length,
+                          getShouldAnswersSumToOne(liveContract)
+                        )?.tip
+                      : undefined
+                  }
+                >
                   <VisibilityIcon
                     contract={props.contract}
                     isLarge

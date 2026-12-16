@@ -29,7 +29,7 @@ import {
 } from 'common/contract'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { getDefaultGraphedAnswerIds } from 'common/multi-chart'
-import { WELCOME_V3_ENABLED } from 'common/onboarding'
+import { ANSWER_FORMAT_LABELS_ENABLED } from './answer-format'
 import { Period, periodDurations } from 'common/period'
 import { getIsLive } from 'common/sports-info'
 import { NEW_GRAPH_COLOR } from 'common/src/number'
@@ -392,7 +392,7 @@ const ChoiceChartHeader = ({
   <Row
     className={clsx(
       'relative justify-between gap-2',
-      WELCOME_V3_ENABLED && 'flex-wrap'
+      ANSWER_FORMAT_LABELS_ENABLED && 'flex-wrap'
     )}
   >
     {contract.resolution === 'CANCEL' ? (
@@ -400,7 +400,7 @@ const ChoiceChartHeader = ({
         <span className="text-base">Resolved</span>
         <CancelLabel />
       </div>
-    ) : WELCOME_V3_ENABLED ? (
+    ) : ANSWER_FORMAT_LABELS_ENABLED ? (
       <AnswerFormatLabel contract={contract} />
     ) : (
       <div />
@@ -691,7 +691,9 @@ const ChoiceOverview = (props: {
             query={query}
             setQuery={setQuery}
             showSetDefaultSort={showSetDefaultSort}
-            className={hideGraph && !WELCOME_V3_ENABLED ? '-mt-4' : ''}
+            className={
+              hideGraph && !ANSWER_FORMAT_LABELS_ENABLED ? '-mt-4' : ''
+            }
           />
         </>
       )}
