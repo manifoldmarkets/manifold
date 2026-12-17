@@ -233,7 +233,7 @@ Live trade counters (`user_stats`) and the completed trade backfill are prerequi
 6. `2026121410_membership_payments.sql` on its own, then `2026121411_membership_payments_backfill.sql` separately, then `2026121412_membership_upgrade_notices.sql`.
 7. Merge #4411, then merge main into this branch. Deploy the API, then the main scheduler, from that same commit, before the launch time. #4411 changes only the portfolio writer, which runs on the main scheduler and in scripts, so the main scheduler built from this branch carries it. A snapshot from the old writer stays the latest for up to a day:
 
-   - The daily `update-stats` job starts at 12:20 UTC (4:20 AM Los Angeles) and recalculates every portfolio as its last step (13:40–13:57 UTC on 16 Dec). If the new writer is live on the main scheduler before 12:20 UTC, that pass replaces the old snapshots.
+   - The daily `update-stats` job starts at 12:20 UTC (4:20 AM Los Angeles) and, as its last step, recalculates every portfolio with a position in an open market (45,945 accounts, 13:40–13:57 UTC on 16 Dec). If the new writer is live on the main scheduler before 12:20 UTC, that pass replaces the old snapshots.
    - A main scheduler deploy restarts the VM. One between 12:20 UTC and the end of the pass (about 14:00 UTC) kills that day's job, and it doesn't run again until the next day.
    - Otherwise, after the last main scheduler deploy, run `backend/scripts/recalculate-all-uph.ts` once (about 17 minutes) from a checkout that includes #4411. It uses the local checkout's writer.
 

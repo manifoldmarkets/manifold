@@ -3,9 +3,9 @@ import { NET_WORTH_SNAPSHOT_MAX_AGE_HOURS } from 'common/trophies'
 // Net Worth leaves out mana that other accounts sent this one (managrams,
 // manalinks, bounty awards and cancelled bounties, which anyone can top up),
 // so mana lent for a claim doesn't count (Tod, 17 Dec). A gift counts once a
-// snapshot taken 7 days after it exists. Only receipts count, never what the
-// account sent on: the snapshot can be hours old, and a later send would
-// cancel a receipt the snapshot still holds.
+// snapshot taken 7 days and an hour after it exists. Only receipts count,
+// never what the account sent on: the snapshot can be up to a day old, and a
+// later send would cancel a receipt the snapshot still holds.
 export const NET_WORTH_MANAGRAM_WINDOW = `interval '7 days'`
 const received = (
   categories: string[],
