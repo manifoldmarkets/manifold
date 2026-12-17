@@ -5,8 +5,10 @@ import {
   APIError,
   type AuthedUser,
   hasModeratorSession,
+  requireSignedInSession,
 } from './helpers/endpoint'
 import { Row } from 'common/supabase/utils'
+import { isOfficialSportsGroupSlug } from 'common/sports'
 
 export const deleteGroup = async (
   props: { id: string } | { slug: string },
@@ -44,6 +46,11 @@ export const deleteGroup = async (
       throw new APIError(403, 'You do not have permission to delete this group')
     }
   }
+
+  // An official sports topic is made by a sports job or a signed-in admin,
+  // never with an API key. It is changed from a session too, whoever asks.
+  if (isOfficialSportsGroupSlug(group.slug))
+    requireSignedInSession(auth, 'delete an official sports topic')
 
   // fail if there are contracts tagged with this group
   // we could just untag contracts like in scripts/deleteGroup.ts

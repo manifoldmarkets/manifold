@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { isAdminId } from 'common/envs/constants'
+import { isOfficialSportsGroupSlug } from 'common/sports'
 import {
   APIError,
   authEndpoint,
@@ -39,6 +40,11 @@ export const updategroupprivacy = authEndpoint(async (req, auth) => {
       )
     requireSignedInSession(auth, 'override group privacy')
   }
+
+  // An official sports topic is made by a sports job or a signed-in admin,
+  // never with an API key. It is changed from a session too, whoever asks.
+  if (isOfficialSportsGroupSlug(group.slug))
+    requireSignedInSession(auth, 'change an official sports topic')
 
   if (privacy == group.privacy_status) {
     throw new APIError(403, 'Group privacy is already set to this!')

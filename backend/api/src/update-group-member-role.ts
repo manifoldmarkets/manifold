@@ -1,10 +1,12 @@
 import { z } from 'zod'
 
+import { isOfficialSportsGroupSlug } from 'common/sports'
 import {
   APIError,
   authEndpoint,
   validate,
   hasModeratorSession,
+  requireSignedInSession,
 } from './helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 
@@ -58,6 +60,11 @@ export const updatememberrole = authEndpoint(async (req, auth) => {
       if (auth.uid === affectedMember.member_id && role !== 'member')
         throw new APIError(403, 'You can only change your role to a lower role')
     }
+
+    // An official sports topic is made by a sports job or a signed-in admin,
+    // never with an API key. Who runs it is set from a session too.
+    if (isOfficialSportsGroupSlug(group.slug))
+      requireSignedInSession(auth, 'change an official sports topic')
 
     const ret = await tx.one(
       `update group_members

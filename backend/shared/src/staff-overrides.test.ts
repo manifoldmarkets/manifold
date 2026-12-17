@@ -36,6 +36,11 @@ jest.mock('./supabase/contracts', () => ({
 }))
 jest.mock('./supabase/dashboard', () => ({ updateDashboardGroups: jest.fn() }))
 jest.mock('./supabase/posts', () => ({ getPost: jest.fn() }))
+jest.mock('./supabase/answers', () => ({
+  getAnswer: jest.fn(),
+  updateAnswer: jest.fn(),
+}))
+jest.mock('./record-contract-edit', () => ({ recordContractEdit: jest.fn() }))
 jest.mock('./supabase/contract-comments', () => ({}))
 jest.mock('./analytics', () => ({ track: jest.fn() }))
 jest.mock('./websockets/helpers', () => ({
@@ -72,6 +77,7 @@ import { updategroup } from 'api/update-group'
 import { updategroupprivacy } from 'api/update-group-privacy'
 import { updatememberrole } from 'api/update-group-member-role'
 import { deleteGroup } from 'api/delete-group'
+import { editanswercpmm } from 'api/edit-answer'
 import { addOrRemoveTopicFromContract } from 'api/add-topic-to-market'
 import { updatedashboard } from 'api/update-dashboard'
 import { deletedashboard } from 'api/delete-dashboard'
@@ -90,6 +96,7 @@ import { insert, update, updateData } from './supabase/utils'
 import { getContract, getContractSupabase } from './utils'
 import { updateContract } from './supabase/contracts'
 import { getPost } from './supabase/posts'
+import { getAnswer, updateAnswer } from './supabase/answers'
 import { addGroupToContract } from './update-group-contracts-internal'
 
 const key = { uid: 'house', creds: { kind: 'key', data: 'house' } } as const
@@ -117,7 +124,12 @@ beforeEach(() => {
     .mocked(getPost)
     .mockResolvedValue({ id: 'post', creatorId: 'user' } as never)
   pg.oneOrNone.mockReset().mockResolvedValue(group)
-  pg.one.mockReset().mockResolvedValue({ id: 1, creator_id: 'user', count: 0 })
+  pg.one.mockReset().mockResolvedValue({
+    id: 1,
+    creator_id: 'user',
+    contract_creator_id: 'user',
+    count: 0,
+  })
   pg.manyOrNone.mockResolvedValue([])
   pg.map.mockResolvedValue([])
 })
@@ -182,6 +194,123 @@ it('reserves official topics for signed-in admins', async () => {
   expect(insert).not.toHaveBeenCalled()
   await call(creategroup, body, 'Bearer house')
   await call(creategroup, { ...body, name: 'Sports' }, 'Key user')
+})
+
+it.each([
+  ['updategroup', updategroup, { id: 'g', about: 'topic' }],
+  [
+    'updategroupprivacy',
+    updategroupprivacy,
+    { groupId: 'g', privacy: 'curated' },
+  ],
+  [
+    'updatememberrole',
+    updatememberrole,
+    { groupId: 'g', memberId: 'other', role: 'admin' },
+  ],
+] as const)(
+  '%s takes a session on an official sports topic, for the account that runs it too',
+  async (_, handler, body) => {
+    pg.oneOrNone.mockResolvedValue({
+      ...group,
+      slug: 'ms-official-nba',
+      role: 'admin',
+    })
+    for (const auth of ['Key house', 'Key user']) {
+      await expect(call(handler, body, auth)).rejects.toMatchObject({
+        code: 403,
+        message: expect.stringMatching(/^Sign in on the website/),
+      })
+    }
+    expect(pg.none).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
+    expect(pg.one).not.toHaveBeenCalled()
+    await call(handler, body, 'Bearer user')
+    // Another topic with a similar name is not official.
+    pg.oneOrNone.mockResolvedValue({
+      ...group,
+      slug: 'ms-officially-fun',
+      role: 'admin',
+    })
+    await call(handler, body, 'Key user')
+  }
+)
+
+it('takes a session to delete an official sports topic', async () => {
+  const remove = (auth: AuthedUser) => deleteGroup({ id: 'g' }, auth)
+  pg.oneOrNone.mockResolvedValue({
+    ...group,
+    slug: 'ms-official',
+    role: 'admin',
+  })
+  for (const auth of [key, owner])
+    await expect(remove(auth)).rejects.toMatchObject({
+      code: 403,
+      message: expect.stringMatching(/^Sign in on the website/),
+    })
+  expect(pg.none).not.toHaveBeenCalled()
+  await remove({ uid: 'user', creds: { kind: 'jwt' } } as AuthedUser)
+  expect(pg.none).toHaveBeenCalled()
+})
+
+it("takes a session to delete a mod's note on someone else's chart, for the mod too", async () => {
+  pg.one.mockResolvedValue({ creator_id: 'house', contract_creator_id: 'user' })
+  await expect(call(deletechartannotation, { id: 1 })).rejects.toMatchObject(
+    forbidden
+  )
+  expect(pg.none).not.toHaveBeenCalled()
+  await call(deletechartannotation, { id: 1 }, 'Bearer house')
+  expect(pg.none).toHaveBeenCalledTimes(1)
+  // A staff key still deletes a note on its owner's own market.
+  pg.one.mockResolvedValue({
+    creator_id: 'house',
+    contract_creator_id: 'house',
+  })
+  await call(deletechartannotation, { id: 1 })
+  expect(pg.none).toHaveBeenCalledTimes(2)
+})
+
+it('takes a session to rename an answer that a staff override added', async () => {
+  const body = { contractId: 'market', answerId: 'a', text: 'Renamed' }
+  const multi = { ...market, mechanism: 'cpmm-multi-2', resolution: undefined }
+  const answerBy = (userId: string) =>
+    jest.mocked(getAnswer).mockResolvedValue({
+      id: 'a',
+      contractId: 'market',
+      userId,
+      createdTime: Date.now(),
+    } as never)
+  const onlyCreator = { ...multi, addAnswersMode: 'ONLY_CREATOR' }
+
+  // An admin's answer on someone else's creator-only market.
+  jest.mocked(getContract).mockResolvedValue(onlyCreator as never)
+  answerBy('house')
+  await expect(call(editanswercpmm, body)).rejects.toMatchObject({
+    code: 403,
+    message: expect.stringMatching(/^Sign in on the website/),
+  })
+  expect(updateAnswer).not.toHaveBeenCalled()
+  await call(editanswercpmm, body, 'Bearer house')
+  expect(updateAnswer).toHaveBeenCalledTimes(1)
+
+  // Where anyone may add answers, the same key renames its own answer, and
+  // so it does on its owner's own market.
+  jest
+    .mocked(getContract)
+    .mockResolvedValue({ ...multi, addAnswersMode: 'ANYONE' } as never)
+  await call(editanswercpmm, body)
+  jest
+    .mocked(getContract)
+    .mockResolvedValue({ ...onlyCreator, creatorId: 'house' } as never)
+  await call(editanswercpmm, body)
+  expect(updateAnswer).toHaveBeenCalledTimes(3)
+
+  // An ordinary account's key is not affected: its answer went in while
+  // anyone could add one, and the creator has since closed that.
+  jest.mocked(getContract).mockResolvedValue(onlyCreator as never)
+  answerBy('someone')
+  await call(editanswercpmm, body, 'Key someone')
+  expect(updateAnswer).toHaveBeenCalledTimes(4)
 })
 
 it('allows group deletion by local admins or signed-in moderators', async () => {

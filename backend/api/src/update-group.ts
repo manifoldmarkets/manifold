@@ -6,8 +6,10 @@ import {
   authEndpoint,
   validate,
   hasModeratorSession,
+  requireSignedInSession,
 } from './helpers/endpoint'
 import { GroupAboutSchema, GroupNameSchema } from 'common/group'
+import { isOfficialSportsGroupSlug } from 'common/sports'
 import { log } from 'shared/utils'
 import { removeUndefinedProps } from 'common/util/object'
 
@@ -34,6 +36,15 @@ export const updategroup = authEndpoint(async (req, auth) => {
       throw new APIError(403, 'You do not have permission to update this group')
     }
   }
+
+  const group = await pg.oneOrNone<{ slug: string }>(
+    `select slug from groups where id = $1`,
+    [data.id]
+  )
+  // An official sports topic is made by a sports job or a signed-in admin,
+  // never with an API key. It is changed from a session too, whoever asks.
+  if (group && isOfficialSportsGroupSlug(group.slug))
+    requireSignedInSession(auth, 'change an official sports topic')
 
   if (data.name) {
     const existingName = await pg.oneOrNone(

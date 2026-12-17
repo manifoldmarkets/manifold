@@ -2,6 +2,7 @@ import { GroupAboutSchema, GroupNameSchema, MAX_ID_LENGTH } from 'common/group'
 import { randomString } from 'common/util/random'
 import { slugify } from 'common/util/slugify'
 import { isAdminId } from 'common/envs/constants'
+import { isOfficialSportsGroupSlug } from 'common/sports'
 import { log, getUser } from 'shared/utils'
 import { z } from 'zod'
 import {
@@ -35,7 +36,7 @@ export const creategroup = authEndpoint(async (req, auth) => {
   // Reserve the official Manifold Sports topic namespace. These groups are
   // created server-side (ensureOfficialGroup), never through this endpoint, so
   // only admins are allowed to create anything under the prefix here.
-  if (/^ms-official(-|$)/.test(slugify(name))) {
+  if (isOfficialSportsGroupSlug(slugify(name))) {
     if (!isAdminId(auth.uid))
       throw new APIError(
         403,
