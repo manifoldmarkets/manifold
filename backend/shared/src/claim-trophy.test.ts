@@ -1686,24 +1686,31 @@ describe('other trophies', () => {
     expect(newlyClaimed.map((c) => c.milestoneId)).toEqual(['minnow'])
   })
 
-  it('counts a received gift only once a snapshot taken 7 days after it exists', async () => {
+  it('counts a received gift only once a snapshot taken 7 days and an hour after it exists', async () => {
     await addUser('u')
     await addUser('lender')
     const snapshot = (age: string) =>
       rows(
         `insert into user_portfolio_history_latest (user_id, balance, investment_value, last_calculated)
-         values ('u', 3000, 0, now() - interval '${age}')
+         values ('u', 4000, 0, now() - interval '${age}')
          on conflict (user_id) do update set last_calculated = excluded.last_calculated`
       )
-    await rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token, created_time)
-      values (3000, 'MANA_PAYMENT', 'lender', 'USER', 'u', 'USER', 'M$', now() - interval '7 days 1 hour')`)
-    // Taken 6 days 23 hours after the gift: still left out.
-    await snapshot('2 hours')
+    const receive = (amount: number, age: string) =>
+      rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token, created_time)
+        values (${amount}, 'MANA_PAYMENT', 'lender', 'USER', 'u', 'USER', 'M$', now() - interval '${age}')`)
+    await receive(3000, '7 days 3 hours')
+    await receive(1000, '7 days 31 minutes')
+    // Taken 6 days 23 hours after the first gift: both left out.
+    await snapshot('4 hours')
     expect(await loadLive('u')).toMatchObject({ netWorth: 0 })
     await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
       code: 403,
     })
-    // Taken over 7 days after it: counts.
+    // A snapshot stamped in the future counts back from now.
+    await snapshot('-2 days')
+    expect(await loadLive('u')).toMatchObject({ netWorth: 3000 })
+    // The first gift counts; the second, 7 days 30 minutes before the
+    // stamp, is inside the extra hour the read can take.
     await snapshot('1 minute')
     expect(await loadLive('u')).toMatchObject({ netWorth: 3000 })
     const { newlyClaimed } = await claim('u', 'net-worth', 'minnow')
