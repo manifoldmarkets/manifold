@@ -13,6 +13,7 @@ import { manifoldSportsUserId } from 'common/sports'
 import {
   assertKickoffMovesMana,
   applyKickoffPlanToCarried,
+  ATTENTION_HOUSE_SHORTFALL,
   buildKickoffCarriedMarket,
   buildKickoffWithdrawalResult,
   compareKickoffWritten,
@@ -47,8 +48,10 @@ import {
   KickoffMode,
   KickoffModeRow,
   KickoffPlanKind,
+  KickoffRetainedResult,
   KickoffRunCounts,
   KickoffWithdrawalDecision,
+  LATE_ALERT_MS,
   MIN_WITHDRAWAL,
   moveKickoffCarriedMarket,
   orderKickoffWork,
@@ -66,7 +69,9 @@ import {
   getKickoffOpeningAnte,
   getKickoffPolicy,
   getKickoffWithdrawalTerms,
+  getProviderNet,
   isKickoffAddAnte,
+  isKickoffAttention,
   isKickoffWithdrawTo,
   kickoffIntent,
   KickoffPolicy,
@@ -89,6 +94,7 @@ import {
 } from 'shared/supabase/init'
 import { transactWithRetries } from 'shared/transact-with-retries'
 import { getContract, isProd, LOCAL_ONLY, log } from 'shared/utils'
+import { DIGEST_TAG } from 'shared/ops-alerts'
 import { APIError } from 'common/api/utils'
 
 // The sports kickoff liquidity job's queries and execution: the planner,
@@ -1544,6 +1550,10 @@ async function executeLiveWithdrawal(
         openingAnte: terms.openingAnte,
       }
       const incident = isKickoffPaymentLate(earliestKickoff, ctx.now())
+      // A refusal's named amount on a row from before the amount first
+      // wanted was kept: what it falls short of can't be told, so it needs
+      // attention whether it ends done or retained.
+      const wantedUnknown = named !== undefined && row.plan.wanted === undefined
       switch (decision.kind) {
         case 'skip':
           await setRowState(
@@ -1574,15 +1584,22 @@ async function executeLiveWithdrawal(
           )
           return { ...base, state: 'needs_attention', detail: decision.reason }
         case 'error':
+          // What the intent asked for is kept with the named amount, so the
+          // retry that withdraws less still knows how much it fell short.
           throw new KickoffAttemptError(
             `${decision.refusal.code}: ${decision.refusal.message}`,
             undefined,
-            namedPatch(row, decision.refusal)
+            namedPatch(row, decision.refusal, decision.refusal.amountAsked)
           )
         case 'retained': {
           const result = {
             ...decision.result,
             ...recorded,
+            // The house's net in the market, kept on the row for the
+            // alert: a run that lost the commit's reply raises it from the
+            // stored result (see executeKickoffAction).
+            houseNet: getProviderNet(liquidities, ctx.houseId),
+            ...(wantedUnknown ? { wantedUnknown: true } : {}),
             ...(incident ? { incident: true } : {}),
           }
           await setRowState(tx, row, 'retained', result, now, {
@@ -1661,18 +1678,28 @@ async function executeLiveWithdrawal(
         kickoffTime: earliestKickoff,
         finishedTime: ctx.now(),
       })
-      // The amount a refusal named: capped, by what the refusal said.
-      const result =
+      // The amount a refusal named: capped, by what the refusal said. The
+      // evaluation kept the amount first wanted (row.plan.wanted), so the
+      // shortfall is against that, and attention is decided after this cap,
+      // not before it: a big shortfall here is an email. A row named before
+      // the amount wanted was kept has no shortfall to tell, so it needs
+      // attention rather than reading as none (wantedUnknown, above).
+      const final =
         named === undefined
-          ? { ...built, ...recorded }
+          ? built
           : {
               ...built,
-              ...recorded,
               capped: true,
               reason:
                 built.reason ??
                 `named by the withdrawal (${row.lastError ?? 'refused'})`,
             }
+      const result = {
+        ...final,
+        ...recorded,
+        ...(wantedUnknown ? { wantedUnknown: true } : {}),
+        attention: wantedUnknown || isKickoffAttention(final),
+      }
       await setRowState(tx, row, 'done', result, ctx.now(), {
         plannedAmount: decision.plan.amountPlanned,
       })
@@ -2360,24 +2387,94 @@ export async function executeKickoffAction(
     attention?: boolean
     houseNetLeft?: number
     houseShortfall?: number
+    wantedUnknown?: boolean
   }
-  if (outcome.state === 'done' && result.incident)
-    log.error(
-      `${KICKOFF_LOG_PREFIX} incident: ${work.kind} withdrawal of ${
-        outcome.contractId
-      } landed ${result.secondsLate ?? '?'}s after the game's known start`
+  if (outcome.state === 'done' && result.incident) {
+    const line = `${KICKOFF_LOG_PREFIX} incident: ${work.kind} withdrawal of ${
+      outcome.contractId
+    } landed ${result.secondsLate ?? '?'}s after the game's known start`
+    // Late by under LATE_ALERT_MS: in the daily digest, not an email.
+    if (
+      result.secondsLate !== undefined &&
+      result.secondsLate * 1000 <= LATE_ALERT_MS
     )
+      log.warn(line, DIGEST_TAG)
+    else log.error(line)
+  }
+  // Over ATTENTION_HOUSE_NET left in, or ATTENTION_HOUSE_SHORTFALL short:
+  // the house's mana is in play, so it is an email.
   if (outcome.state === 'done' && result.attention)
     log.error(
       `${KICKOFF_LOG_PREFIX} attention: ${work.kind} withdrawal of ${
         outcome.contractId
       } was capped and leaves the house Ṁ${Math.round(
         result.houseNetLeft ?? 0
-      )} in the market, Ṁ${Math.round(
-        result.houseShortfall ?? 0
-      )} short of what it asked for`
+      )} in the market, ${
+        result.wantedUnknown
+          ? 'short of an amount its row did not keep'
+          : `Ṁ${Math.round(
+              result.houseShortfall ?? 0
+            )} short of what it asked for`
+      }`
     )
+  // From the result as stored, so an outcome recovered after a lost commit
+  // reply raises it too.
+  if (work.kind === 'live' && outcome.state === 'retained') {
+    const alert = retainedAlert(outcome.contractId, outcome.result)
+    if (alert) log.error(alert)
+  }
   return outcome
+}
+
+// A live withdrawal that wanted ATTENTION_HOUSE_SHORTFALL or more and moved
+// nothing leaves the house's ante in play: this is how 14 UFC fights kept
+// their whole Ṁ2,500 into December 2026, with nothing logged. An email at
+// once. 'at target' and a smaller amount wanted stay quiet. A wanted amount
+// that isn't a number is an email too, and so is a named amount's retry
+// with no amount wanted to measure it by (unknown, or none), whatever its
+// reason. Read from the result as the row stores it (houseNet included),
+// not from the transaction's return value.
+const retainedAlert = (contractId: string | undefined, stored: unknown) => {
+  const r = (stored ?? {}) as Partial<KickoffRetainedResult> & {
+    houseNet?: number
+    wantedUnknown?: boolean
+  }
+  // Before the reason and the threshold: a named amount on a row that kept
+  // no amount wanted, or kept none, says nothing about how short the house
+  // is, and an explicit request is never at target on its own say.
+  const wantedUnknown = r.wantedUnknown === true
+  const wanted = typeof r.wanted === 'number' ? r.wanted : NaN
+  const named =
+    typeof r.request === 'object' &&
+    r.request !== null &&
+    'amount' in r.request &&
+    typeof r.request.amount === 'number'
+      ? r.request.amount
+      : undefined
+  const unmeasured = named !== undefined && (wantedUnknown || !(wanted > 0))
+  if (r.reason === 'at target' ? !unmeasured : r.reason !== 'nothing removable')
+    return undefined
+  if (!wantedUnknown && !unmeasured && wanted < ATTENTION_HOUSE_SHORTFALL)
+    return undefined
+  const amount = (x: unknown) => (typeof x === 'number' ? money(x) : 'unknown')
+  const binds = (r.binds ?? [])
+    .map((b) => (b.userId ? `${b.check} (${b.userId})` : b.check))
+    .join(', ')
+  const why = r.refusal
+    ? `${r.refusal.code}: ${r.refusal.message}`
+    : `payable ${amount(r.payable)} is under the ${amount(
+        r.minWithdrawal
+      )} minimum${binds ? `; held by ${binds}` : ''}`
+  const asked = unmeasured
+    ? `${
+        wantedUnknown ? 'an amount its row did not keep' : amount(r.wanted)
+      } (it named ${amount(named)})`
+    : amount(r.wanted)
+  return `${KICKOFF_LOG_PREFIX} ${
+    r.reason
+  }: ${contractId} wanted ${asked} and withdrew nothing; the house's net in the market is ${amount(
+    r.houseNet
+  )}; ${why}`
 }
 
 async function executeKickoffActionOnce(
@@ -2632,6 +2729,11 @@ export async function runKickoffLiquidity(
   heartbeat: string
   outcomes: KickoffOutcome[]
 }> {
+  // Before the run lock and apart from it: a run wedged while it holds the
+  // lock, or one abandoned at its deadline every minute, never reaches its
+  // own check at the end, and must not hide a funded withdrawal that missed
+  // its kickoff. It only reads.
+  await checkMissedKickoffs(pg, ctx)
   // One run at a time, across instances: a run abandoned at its deadline
   // keeps the lock until its work has settled, and the next one waits for
   // it rather than running beside it.
@@ -2641,6 +2743,56 @@ export async function runKickoffLiquidity(
     `${KICKOFF_LOG_PREFIX} the previous run is still settling; this one does nothing`
   )
   return { counts: emptyCounts(), heartbeat: '', outcomes: [] }
+}
+
+// Withdrawals of markets in the job still out 5 minutes after the kickoff
+// they follow: incidents, where this build could have made them (both code
+// switches on).
+const findMissedKickoffs = async (
+  pg: SupabaseDirectClient | SupabaseTransaction,
+  ctx: KickoffContext,
+  now: number
+): Promise<{ contract_id: string; kickoff_time: string }[]> =>
+  getKickoffSwitchesOff(ctx.switches).length > 0
+    ? []
+    : pg.map(
+        `select a.contract_id, ${followedKickoffSql('a')} as kickoff_time
+         from sports_kickoff_liquidity_actions a
+         join contracts c on c.id = a.contract_id
+         where a.action = 'withdraw' and a.state in ('planned', 'failed')
+           and ${followedKickoffSql('a')} + interval '5 minutes' <= $1
+           and jsonb_typeof(a.plan -> 'withdrawTo') = 'number'`,
+        [iso(now)],
+        (r: { contract_id: string; kickoff_time: string }) => r
+      )
+
+// An email per market, at most hourly (the run's own check shares the key).
+const reportMissedKickoff = (
+  l: { contract_id: string; kickoff_time: string },
+  now: number
+) =>
+  hourly(
+    `late:${l.contract_id}`,
+    now,
+    `${KICKOFF_LOG_PREFIX} incident: withdrawal missed kickoff on ${l.contract_id} (kickoff ${l.kickoff_time}); still trying until close`
+  )
+
+const checkMissedKickoffs = async (
+  pg: SupabaseDirectClient,
+  ctx: KickoffContext
+) => {
+  const now = ctx.now()
+  try {
+    for (const l of await findMissedKickoffs(pg, ctx, now))
+      reportMissedKickoff(l, now)
+  } catch (e) {
+    log.warn(
+      `${KICKOFF_LOG_PREFIX} the missed-kickoff check failed: ${
+        e instanceof Error ? e.message : String(e)
+      }`,
+      DIGEST_TAG
+    )
+  }
 }
 
 const RUN_LOCK = 'sports-kickoff-liquidity:run'
@@ -2929,22 +3081,7 @@ async function runLocked(
   try {
     tail = await step(async (tx) => ({
       swept: await sweepGivenUp(tx, run, now),
-      // Withdrawals of markets in the job still out 5 minutes after the
-      // kickoff they follow: incidents, where this build could have made
-      // them (both code switches on).
-      late:
-        getKickoffSwitchesOff(ctx.switches).length > 0
-          ? []
-          : await tx.map(
-              `select a.contract_id, ${followedKickoffSql('a')} as kickoff_time
-               from sports_kickoff_liquidity_actions a
-               join contracts c on c.id = a.contract_id
-               where a.action = 'withdraw' and a.state in ('planned', 'failed')
-                 and ${followedKickoffSql('a')} + interval '5 minutes' <= $1
-                 and jsonb_typeof(a.plan -> 'withdrawTo') = 'number'`,
-              [iso(now)],
-              (r: { contract_id: string; kickoff_time: string }) => r
-            ),
+      late: await findMissedKickoffs(tx, ctx, now),
       outstanding: Number(
         (
           await tx.one<{ outstanding: number }>(KICKOFF_OUTSTANDING_SQL, [
@@ -2971,11 +3108,7 @@ async function runLocked(
     } else counts.skipped++
   for (const l of tail.late) {
     counts.incidents++
-    hourly(
-      `late:${l.contract_id}`,
-      now,
-      `${KICKOFF_LOG_PREFIX} incident: withdrawal missed kickoff on ${l.contract_id} (kickoff ${l.kickoff_time}); still trying until close`
-    )
+    reportMissedKickoff(l, now)
   }
   const heartbeat = formatKickoffHeartbeat({
     globalMode,

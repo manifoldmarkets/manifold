@@ -8,6 +8,28 @@ const client =
     ? new APIRealtimeClient(getWebsocketUrl())
     : undefined
 
+// The server only sends a user's own topics (their notifications, private
+// user and messages) to a connection that has shown it is that user.
+//
+// Call this from Firebase's onIdTokenChanged with auth.currentUser, so the
+// socket hears of every sign-in, sign-out and new token. On a change of user
+// the socket is replaced at once, without waiting for any token, and every
+// topic the page is subscribed to is sent again on the new one.
+export function setWebsocketFirebaseUser(
+  fbUser: { uid: string; getIdToken: () => Promise<string> } | null | undefined
+) {
+  client?.setUser(
+    fbUser
+      ? { uid: fbUser.uid, getToken: () => fbUser.getIdToken() }
+      : undefined
+  )
+}
+
+// For a local API that trusts the uid (LOCAL_ONLY), where nobody has a token.
+export function setWebsocketLocalUser(uid: string) {
+  client?.setUser({ uid })
+}
+
 export type SubscriptionOptions = {
   topics: string[]
   onBroadcast: (msg: ServerMessage<'broadcast'>) => void
@@ -19,9 +41,12 @@ export function useApiSubscription(opts: SubscriptionOptions) {
   useEffect(() => {
     const ws = client
     if (ws != null && (opts.enabled ?? true)) {
-      ws.subscribe(opts.topics, opts.onBroadcast).catch(opts.onError)
+      // A socket replaced mid-request (a change of user, say) is not an error
+      // and does not reject. Anything that does is reported somewhere.
+      const onError = opts.onError ?? console.error
+      ws.subscribe(opts.topics, opts.onBroadcast).catch(onError)
       return () => {
-        ws.unsubscribe(opts.topics, opts.onBroadcast).catch(opts.onError)
+        ws.unsubscribe(opts.topics, opts.onBroadcast).catch(onError)
       }
     }
   }, [opts.enabled, JSON.stringify(opts.topics)])

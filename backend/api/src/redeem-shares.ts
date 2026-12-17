@@ -23,7 +23,14 @@ export const redeemShares = async (
   userIds: string[],
   contract: Contract,
   newBets: MarginalBet[],
-  contractMetrics: ContractMetric[]
+  contractMetrics: ContractMetric[],
+  // Other bets of this request that are not stored yet. When the makers are
+  // redeemed, the taker's bets. When the taker is, what was just redeemed for
+  // the makers and what was just filled of their orders. For both, the
+  // taker's bets in the legs of the request still to be written (a multi-sell
+  // or multi-bet writes one answer's leg at a time). Only a numeric market's
+  // redemption reads them.
+  otherPendingBets: MarginalBet[] = []
 ) => {
   const betsToInsert: Bet[] = []
   const balanceUpdates: {
@@ -65,7 +72,40 @@ export const redeemShares = async (
         (bets) => sumBy(bets, (b) => b.shares)
       )
       const allShares = Object.values(answersToSharesIn)
-      const minShares = min(allShares) ?? 0
+      // The complete sets in the stored bets are the ceiling for this call.
+      // But the bets of the request under way are not all stored yet, and it
+      // may be selling out of those very sets, or have had them redeemed
+      // already for this trader as a maker: redeeming the stored number as
+      // well as writing a sale paid for the same shares twice and left a
+      // negative position. A redemption sells one YES share in every bucket
+      // per set, so it is also capped at the YES shares held in the scarcest
+      // bucket once the request's bets still to be written are counted. Only
+      // YES shares count there: a pending NO fill backs no YES sale. This
+      // bounds the position the request leaves, not what the same request
+      // redeemed in earlier legs: over the legs of a multi-bet more can be
+      // redeemed than main did, all of it held.
+      const setsInStoredBets = min(allShares) ?? 0
+      const pendingYesBets = [...newBets, ...otherPendingBets].filter(
+        (bet) => bet.userId === userId && bet.outcome === 'YES'
+      )
+      const setsAfterThisTrade = Math.min(
+        ...contract.answers.map(
+          (answer) =>
+            sumBy(userNonRedemptionBetsByAnswer[answer.id], (bet) =>
+              bet.outcome === 'YES' ? bet.shares : 0
+            ) +
+            sumBy(
+              pendingYesBets.filter((bet) => bet.answerId === answer.id),
+              (bet) => bet.shares
+            )
+        )
+      )
+      const minShares = Math.min(
+        setsInStoredBets,
+        Number.isFinite(setsAfterThisTrade)
+          ? Math.max(setsAfterThisTrade, 0)
+          : 0
+      )
       if (minShares > 0 && allShares.length === contract.answers.length) {
         const loanAmountByAnswerId = mapValues(
           groupBy(

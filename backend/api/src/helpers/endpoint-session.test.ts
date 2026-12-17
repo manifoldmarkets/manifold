@@ -13,7 +13,9 @@ jest.mock('shared/utils', () => ({
     warn: jest.fn(),
     error: jest.fn(),
   }),
-  getUnbannedPrivateUserByKey: jest.fn(async () => ({ id: 'admin' })),
+  // An ordinary account: lookupUser refuses admin and mod keys outright (see
+  // endpoint-staff-key.test.ts), so the route gate is what's under test here.
+  getUnbannedPrivateUserByKey: jest.fn(async () => ({ id: 'user' })),
 }))
 jest.mock('common/envs/constants', () => ({
   ...jest.requireActual('common/envs/constants'),
@@ -92,7 +94,9 @@ it('covers every admin- route and nothing ordinary', () => {
   expect(requiresSignedInSession('me/private/update')).toBe(false)
   expect(requiresSignedInSession('bet')).toBe(false)
   expect(requiresSignedInSession('market')).toBe(false)
-  // The perp creation scripts call these with the official creator's key.
+  // Not listed: the perp creation scripts call them with a house account's
+  // key, which lookupUser accepts for 24 hours. Other admin keys are refused
+  // before any route check.
   expect(requiresSignedInSession('create-perp')).toBe(false)
   expect(requiresSignedInSession('get-known-oracle-feeds')).toBe(false)
 })

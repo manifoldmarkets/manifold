@@ -354,6 +354,22 @@ export const getUnbannedPrivateUserByKey = async (
   )
 }
 
+// True when the key exists and was made (or last replaced) less than `hours`
+// ago, by the database's clock.
+export const isApiKeyFresh = async (
+  apiKey: string,
+  hours: number,
+  pg: SupabaseDirectClient = createSupabaseDirectClient()
+) => {
+  const row = await pg.oneOrNone<{ fresh: boolean }>(
+    `select created_time > now() - make_interval(hours => $2) as fresh
+       from user_api_keys
+       where key_hash = $1`,
+    [hashApiKey(apiKey), hours]
+  )
+  return row?.fresh === true
+}
+
 export const getPrivateUsersNotSent = async (
   preference: 'trending_markets' | 'profit_loss_updates',
   limit: number,
@@ -366,7 +382,7 @@ export const getPrivateUsersNotSent = async (
        coalesce(((u.data->>'currentBettingStreak')::bigint),0) as current_betting_streak
          from private_users pu
          join users u on pu.id = u.id
-         where (pu.data->'notificationPreferences'->>'${preference}')::jsonb @> '["email"]'
+         where (pu.data->'notificationPreferences'->>$2)::jsonb @> '["email"]'
          and ${
            preference === 'trending_markets'
              ? 'weekly_trending_email_sent'
@@ -375,7 +391,7 @@ export const getPrivateUsersNotSent = async (
          and (pu.data->'notificationPreferences'->>'opt_out_all')::jsonb <> '["email"]'
          and pu.data->>'email' is not null
          limit $1`,
-    [limit],
+    [limit, preference],
     (row) => ({
       ...(row.data as PrivateUser),
       createdTime: tsToMillis(row.created_time as string),

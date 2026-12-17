@@ -2,6 +2,7 @@ import { Notification } from 'common/notification'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 import { bulkInsert } from 'shared/supabase/utils'
 import { broadcast } from 'shared/websockets/server'
+import { websocketTopic } from 'common/api/websocket-topics'
 
 export const insertNotificationRow = async (
   notification: Notification,
@@ -18,7 +19,9 @@ export const insertNotificationRow = async (
 }
 
 export const broadcastNotification = (notification: Notification) =>
-  broadcast(`user-notifications/${notification.userId}`, { notification })
+  broadcast(websocketTopic('user-notifications/:userId', notification.userId), {
+    notification,
+  })
 
 export const insertNotificationToSupabase = async (
   notification: Notification,

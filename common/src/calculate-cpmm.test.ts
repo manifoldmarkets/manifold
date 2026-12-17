@@ -1,4 +1,5 @@
 import { mapValues, sum } from 'lodash'
+import { LimitBet } from './bet'
 import {
   addCpmmLiquidity,
   addCpmmLiquidityFixedP,
@@ -1182,5 +1183,187 @@ describe('pricing at extreme states', () => {
     const { YES, NO } = cpmmState.pool
     expect(YES - state.pool.YES - shares + saleValue).toBeCloseTo(0, 12)
     expect(NO - state.pool.NO + saleValue).toBeCloseTo(0, 12)
+  })
+})
+
+// An order has its orderAmount to spend, and has spent its amount. What a
+// fill can take of it is what is left of that, within the maker's balance:
+// never less than nothing, whatever the stored numbers say.
+describe('matching a resting order by what it has left to spend', () => {
+  // A pool at 50%.
+  const state = (): CpmmState => ({
+    pool: { YES: 1000, NO: 1000 },
+    p: 0.5,
+    collectedFees: noFees,
+  })
+  // A resting order that has spent `amount` of its `orderAmount`.
+  const order = (
+    id: string,
+    outcome: 'YES' | 'NO',
+    limitProb: number,
+    orderAmount: number,
+    amount: number
+  ): LimitBet => ({
+    id,
+    userId: 'maker',
+    contractId: 'c1',
+    createdTime: 0,
+    amount,
+    loanAmount: 0,
+    outcome,
+    shares: amount / (outcome === 'YES' ? limitProb : 1 - limitProb),
+    probBefore: 0.5,
+    probAfter: 0.5,
+    fees: noFees,
+    isRedemption: false,
+    orderAmount,
+    limitProb,
+    isFilled: false,
+    isCancelled: false,
+    fills: [],
+  })
+  // A taker of either outcome meets the orders of the other.
+  const SIDES = [
+    { taker: 'YES', maker: 'NO', further: 0.51 },
+    { taker: 'NO', maker: 'YES', further: 0.49 },
+  ] as const
+  const BALANCES: [string, { [userId: string]: number }][] = [
+    ['no cap on the maker', {}],
+    ['a maker with 1000', { maker: 1000 }],
+  ]
+  const fill = (
+    taker: 'YES' | 'NO',
+    amount: number,
+    orders: LimitBet[],
+    balances: { [userId: string]: number },
+    freeFees?: boolean
+  ) =>
+    computeFills(
+      state(),
+      taker,
+      amount,
+      undefined,
+      orders,
+      balances,
+      undefined,
+      freeFees
+    )
+  // Fills without the time they were made at.
+  const sharesAndAmounts = (
+    fills: { matchedBetId: string | null; shares: number; amount: number }[]
+  ) =>
+    fills.map(({ matchedBetId, shares, amount }) => ({
+      matchedBetId,
+      shares,
+      amount,
+    }))
+  const expectPositive = (fills: { shares: number; amount: number }[]) => {
+    for (const { shares, amount } of fills) {
+      expect(Number.isFinite(shares)).toBe(true)
+      expect(Number.isFinite(amount)).toBe(true)
+      expect(shares).toBeGreaterThan(0)
+      expect(amount).toBeGreaterThan(0)
+    }
+  }
+
+  describe.each(SIDES)('a $taker taker', ({ taker, maker, further }) => {
+    describe.each(BALANCES)('%s', (_name, balances) => {
+      // The stored amount of an order can pass its orderAmount, and the order
+      // stays open. 1 - 2 left to spend is not -1: it is nothing.
+      it.each([
+        ['filled past its amount', 2],
+        ['with an amount that is not a number', NaN],
+      ])('never matches an order %s', (_what, amount) => {
+        const spent = order('spent', maker, 0.5, 1, amount)
+        const result = fill(taker, 10, [spent], balances)
+
+        expect(result.makers).toEqual([])
+        expect(result.ordersToCancel).toEqual([])
+        // The whole bet is filled by the pool, as if the order were not there.
+        expectPositive(result.takers)
+        expect(result.takers.every((t) => t.matchedBetId === null)).toBe(true)
+        expect(sum(result.takers.map((t) => t.amount))).toBeCloseTo(10, 9)
+        const without = fill(taker, 10, [], balances)
+        expect(sharesAndAmounts(result.takers)).toEqual(
+          sharesAndAmounts(without.takers)
+        )
+        expect(result.cpmmState.pool).toEqual(without.cpmmState.pool)
+      })
+
+      it('passes over an order with exactly nothing left, on to the next order and the pool', () => {
+        const spent = order('spent', maker, 0.5, 5, 5)
+        const live = order('live', maker, further, 5, 0)
+        const result = fill(taker, 40, [spent, live], balances)
+
+        expect(result.makers.map((m) => m.bet.id)).toEqual(['live'])
+        expectPositive(result.makers)
+        expectPositive(result.takers)
+        // The pool up to the live order's price, the order, the pool again.
+        expect(result.takers.map((t) => t.matchedBetId)).toEqual([
+          null,
+          'live',
+          null,
+        ])
+        expect(sum(result.takers.map((t) => t.amount))).toBeCloseTo(40, 9)
+        const without = fill(taker, 40, [live], balances)
+        expect(sharesAndAmounts(result.takers)).toEqual(
+          sharesAndAmounts(without.takers)
+        )
+        expect(result.cpmmState.pool).toEqual(without.cpmmState.pool)
+      })
+    })
+
+    // An order of 10 with 4 spent has 6 left, at 0.5 a share for each side.
+    it('fills a partly filled order as before, up to the taker’s amount', () => {
+      const partly = order('partly', maker, 0.5, 10, 4)
+      const result = fill(taker, 2, [partly], {}, true)
+
+      expect(sharesAndAmounts(result.takers)).toEqual([
+        { matchedBetId: 'partly', shares: 4, amount: 2 },
+      ])
+      expect(result.makers).toHaveLength(1)
+      expect(result.makers[0]).toMatchObject({
+        bet: partly,
+        shares: 4,
+        amount: 2,
+      })
+      expect(result.ordersToCancel).toEqual([])
+    })
+
+    it('fills a partly filled order as before, up to what it has left', () => {
+      const partly = order('partly', maker, 0.5, 10, 4)
+      const result = fill(taker, 10, [partly], { maker: 1000 }, true)
+
+      expect(result.makers).toHaveLength(1)
+      expect(result.makers[0]).toMatchObject({
+        bet: partly,
+        shares: 12,
+        amount: 6,
+      })
+      expect(sharesAndAmounts(result.takers.slice(0, 1))).toEqual([
+        { matchedBetId: 'partly', shares: 12, amount: 6 },
+      ])
+      // The other 4 from the pool.
+      expect(result.takers.slice(1).map((t) => t.matchedBetId)).toEqual([null])
+      expect(result.takers[1].amount).toBeCloseTo(4, 9)
+      expect(result.ordersToCancel).toEqual([])
+    })
+
+    it('fills a partly filled order as before, up to the maker’s balance', () => {
+      const partly = order('partly', maker, 0.5, 10, 4)
+      const result = fill(taker, 10, [partly], { maker: 1.5 }, true)
+
+      expect(result.makers).toHaveLength(1)
+      expect(result.makers[0]).toMatchObject({
+        bet: partly,
+        shares: 3,
+        amount: 1.5,
+      })
+      expect(sharesAndAmounts(result.takers.slice(0, 1))).toEqual([
+        { matchedBetId: 'partly', shares: 3, amount: 1.5 },
+      ])
+      // The maker has nothing left, so the order is cancelled, as before.
+      expect(result.ordersToCancel).toEqual([partly])
+    })
   })
 })

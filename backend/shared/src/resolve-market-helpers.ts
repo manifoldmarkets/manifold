@@ -37,7 +37,11 @@ import {
   SERIAL_MODE,
   SupabaseTransaction,
 } from './supabase/init'
-import { bulkIncrementBalancesQuery, UserUpdate } from './supabase/users'
+import {
+  broadcastUserUpdates,
+  bulkIncrementBalancesQuery,
+  UserUpdate,
+} from './supabase/users'
 import { bulkInsertQuery, updateDataQuery } from './supabase/utils'
 import {
   runTxnOutsideBetQueueIgnoringBalance,
@@ -51,6 +55,7 @@ import {
   revalidateStaticProps,
 } from './utils'
 import {
+  broadcastUpdatedAnswers,
   broadcastUpdatedContract,
   broadcastUpdatedMetrics,
 } from './websockets/helpers'
@@ -101,6 +106,8 @@ export const resolveMarketHelper = async (
     notifiedPayouts,
     updatedContractAttrs,
     userUpdates,
+    answerUpdates,
+    bonusUserUpdates,
   } = await pg.tx({ mode: SERIAL_MODE }, async (tx) => {
     onTransactionState?.('started')
     const { closeTime, id: contractId } = unresolvedContract
@@ -296,14 +303,20 @@ export const resolveMarketHelper = async (
 
     log('negative payouts', { negativePayouts })
 
+    // Announced once the transaction has committed, not here: a try that
+    // rolls back (a serialization failure the caller retries) would
+    // otherwise announce answers resolved that never were.
+    let answerUpdates: (Partial<Answer> & { id: string })[] = []
     if (updateAnswerAttrs && answerId) {
       const props = removeUndefinedProps({
         ...updateAnswerAttrs,
         subsidyPool: 0,
       })
-      await updateAnswer(tx, answerId, props)
+      answerUpdates = [
+        await updateAnswer(tx, answerId, props, { broadcast: false }),
+      ]
     } else if (updateAnswerAttrs && isMultiCpmm(resolvedContract)) {
-      const answerUpdates = resolvedContract.answers.map((a) =>
+      answerUpdates = resolvedContract.answers.map((a) =>
         removeUndefinedProps({
           id: a.id,
           ...updateAnswerAttrs,
@@ -312,7 +325,7 @@ export const resolveMarketHelper = async (
           subsidyPool: 0,
         })
       )
-      await updateAnswers(tx, contractId, answerUpdates)
+      await updateAnswers(tx, contractId, answerUpdates, { broadcast: false })
     }
     const { metricsByContract } = calculateUpdatedMetricsForContracts(
       [{ contract: resolvedContract, metrics: contractMetrics }],
@@ -373,8 +386,13 @@ export const resolveMarketHelper = async (
     }
 
     // TODO: we may want to support clawing back trader bonuses on MC markets too
+    const bonusUserUpdates: UserUpdate[] = []
     if (!answerId && outcome === 'CANCEL') {
-      await undoUniqueBettorRewardsIfCancelResolution(tx, resolvedContract)
+      await undoUniqueBettorRewardsIfCancelResolution(
+        tx,
+        resolvedContract,
+        (updates) => bonusUserUpdates.push(...updates)
+      )
     }
 
     // Who is told of their payout: everyone paid, but a provider whose
@@ -396,10 +414,25 @@ export const resolveMarketHelper = async (
       updatedContractAttrs,
       userUpdates,
       updatedContractMetrics,
+      answerUpdates,
+      bonusUserUpdates,
     }
   })
 
   onTransactionState?.('committed')
+  // One final balance per paid user, announced once, here, for every caller,
+  // straight after the commit and before anything that can fail (the
+  // revalidation, the notifications). A cancellation takes the creator's
+  // unique-bettor bonuses back after paying everyone, in the same
+  // transaction, so a creator who was also paid has two balance rows and only
+  // the later one is their balance: the rows are merged first. On the
+  // scheduler, this announcement reaches clients through the API's websocket
+  // servers over the Redis relay, as the clawback's own announcement did
+  // before it waited for the commit.
+  const finalBalances = finalUserBalances([...userUpdates, ...bonusUserUpdates])
+  if (finalBalances.length > 0) broadcastUserUpdates(finalBalances)
+  if (answerUpdates.length > 0)
+    broadcastUpdatedAnswers(resolvedContract.id, answerUpdates)
   broadcastUpdatedContract(resolvedContract.visibility, updatedContractAttrs)
   broadcastUpdatedMetrics(updatedContractMetrics)
   const userPayoutsWithoutLoans = groupPayoutsByUser(notifiedPayouts)
@@ -433,8 +466,18 @@ export const resolveMarketHelper = async (
     }
   )
 
-  return { contract: resolvedContract, userUpdates }
+  return { contract: resolvedContract }
 }
+
+/**
+ * One final balance per user from balance rows in the order a transaction
+ * wrote them: each user's rows merged, later columns over earlier ones (the
+ * clawback's row has no spice balance; the payout's has).
+ */
+export const finalUserBalances = (rows: UserUpdate[]): UserUpdate[] =>
+  Object.values(groupBy(rows, (row) => row.id)).map((own) =>
+    own.reduce((merged, row) => ({ ...merged, ...removeUndefinedProps(row) }))
+  )
 
 export const getPayoutInfo = (
   outcome: string | undefined,
@@ -577,7 +620,9 @@ const getLoanPayoutsWithInterest = (
 
 async function undoUniqueBettorRewardsIfCancelResolution(
   pg: SupabaseTransaction,
-  contract: Contract
+  contract: Contract,
+  // The creator's balance change, to announce after the commit.
+  onUserUpdates: (updates: UserUpdate[]) => void
 ) {
   const bonusTxnsOnThisContract = await pg.map<Txn>(
     `select * from txns where category = 'UNIQUE_BETTOR_BONUS'
@@ -611,7 +656,12 @@ async function undoUniqueBettorRewardsIfCancelResolution(
     },
   } as Omit<CancelUniqueBettorBonusTxn, 'id' | 'createdTime'>
 
-  const txn = await runTxnOutsideBetQueueIgnoringBalance(pg, undoBonusTxn)
+  const txn = await runTxnOutsideBetQueueIgnoringBalance(
+    pg,
+    undoBonusTxn,
+    false,
+    onUserUpdates
+  )
   log(`Cancel Bonus txn for user: ${contract.creatorId} completed: ${txn.id}`)
 }
 

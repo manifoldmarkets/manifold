@@ -1701,8 +1701,8 @@ it('broadcasts the renewal and purchase balances in order before returning with 
     urlToManageThisNotification: '',
   })
   let release!: () => void
-  const pending = new Promise<void>((resolve) => {
-    release = resolve
+  const pending = new Promise<number>((resolve) => {
+    release = () => resolve(1)
   })
   jest.mocked(createPushNotifications).mockReturnValueOnce(pending)
   let published: Promise<void> | undefined

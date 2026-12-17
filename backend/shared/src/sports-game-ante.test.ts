@@ -154,8 +154,10 @@ it('preserves the pre-hook contract, answer, debit and LP rows byte for byte', a
     jest.mocked(insertLiquidity).mock.calls[0][1],
   ]
   // Golden digest captured from the original createSportsContract with the same clock and IDs.
+  // Recaptured when answer rows stopped carrying a '::timestamptz' suffix on
+  // created_time (the value is now a query parameter); nothing else differs.
   expect(createHash('sha256').update(JSON.stringify(rows)).digest('hex')).toBe(
-    '08ca2d75a6ca5cc7e6299a62ba74db34f606ac83adb08629605e70fa12512114'
+    '17861a347f4d717f78da216b2e1b8b5516562495d9fc7cecd48dce59164ecc5d'
   )
   expect(contract).not.toHaveProperty('sportsSeededStartTimestamp')
   expect(contract).not.toHaveProperty('sportsKickoffBudget')
