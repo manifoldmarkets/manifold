@@ -18,7 +18,7 @@ A drop lowers the displayed Net Worth tier. A higher previous tier appears as hi
 
 **Profitable Markets** runs from Lucky (10), Steady (25), Savvy (50), Shrewd (100), Tactician (250), Sage (400), Seer (500) and Sharpe (750) to Clairvoyant (1,000) and Oracle (2,000). Talent Scout requires 25 qualifying referrals.
 
-Owners can browse all milestones. Visitors see claimed trophies, current Net Worth and nightly titles. Showcase pins are stored in `user_showcase`. Slots open at 0, 10 and 25 claimed milestones. A pin can show a claimed trophy or the current league badge.
+Owners can browse all milestones. Visitors see claimed trophies, current Net Worth and nightly titles. Showcase pins are stored in `user_showcase`. Slots open at 0, 10 and 25 claimed milestones. A pin can show a claimed trophy or the current league badge. A held title shows on that trophy's pin and on its card in the trophies tab. The profile has no separate row of titles (Tod, 17 Dec), so a title on a trophy that isn't pinned or claimed shows only in the trophies tab.
 
 ## Nightly titles
 
@@ -42,7 +42,7 @@ Ranked accounts must be people. Bots, deleted accounts, accounts in `BANNED_TRAD
 
 Markets Created uses `contracts.unique_bettor_count`, which includes bot traders. The streak rank reflects the last successful `mv_ach_txns_achievements` refresh.
 
-Equal scores share a rank and the next one is skipped (1, 2, 2, 4), so there can be more than one #1, five Megas or 25 Supers (Tod, 29 Nov). First place holds #1, ranks 2–5 hold Mega and ranks 6–25 hold Super. The prefix goes before the name of the milestone the score has reached, such as Mega Whale or Super Guardian Angel. Held titles appear automatically above the pins. A pinned trophy shows its title and that milestone's art too, except a Net Worth pin whose live tier has moved since the nightly run: it shows the live tier inside the title's ring. Titles last only while the rank is held. They require no claim and pay no prize.
+Equal scores share a rank and the next one is skipped (1, 2, 2, 4), so there can be more than one #1, five Megas or 25 Supers (Tod, 29 Nov). First place holds #1, ranks 2–5 hold Mega and ranks 6–25 hold Super. The prefix goes before the name of the milestone the score has reached, such as Mega Whale or Super Guardian Angel. A pinned trophy shows its title and that milestone's art, except a Net Worth pin whose live tier has moved since the nightly run: it shows the live tier inside the title's ring. Titles last only while the rank is held. They require no claim and pay no prize.
 
 | New table                | Contents                                                                    |
 | ------------------------ | --------------------------------------------------------------------------- |

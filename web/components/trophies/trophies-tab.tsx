@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import clsx from 'clsx'
 import Image from 'next/image'
+import Link from 'next/link'
 import toast from 'react-hot-toast'
 
 import { RanksType } from 'common/achievements'
@@ -440,12 +441,22 @@ function AboutTrophies(props: { ranksComputedTime: number | null }) {
         Pin your favourite trophies to your profile. As you claim more tiers,
         more pin slots become available. Some trophies are ranked. The top 25
         hold a Super title, the top 5 a Mega title and #1 a crown, for as long
-        as they stay there.
+        as they stay there. Claim and pin a ranked trophy to show its title.
       </p>
       <p>
         Calculations for ranks occur nightly
         {ranksComputedTime != null &&
           `, last updated ${formatUpdatedTime(ranksComputedTime)}`}
+        .
+      </p>
+      <p>
+        Gaming trophies isn't allowed. See the{' '}
+        <Link
+          href="/community-guidelines/trophies"
+          className="text-primary-600 hover:underline"
+        >
+          trophy rules
+        </Link>
         .
       </p>
     </Col>
