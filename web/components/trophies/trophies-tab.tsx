@@ -440,7 +440,7 @@ function AboutTrophies(props: { ranksComputedTime: number | null }) {
         Pin your favourite trophies to your profile. As you claim more tiers,
         more pin slots become available. Some trophies are ranked. The top 25
         hold a Super title, the top 5 a Mega title and #1 a crown, for as long
-        as they stay there.
+        as they stay there. Pin a ranked trophy to show its title.
       </p>
       <p>
         Calculations for ranks occur nightly

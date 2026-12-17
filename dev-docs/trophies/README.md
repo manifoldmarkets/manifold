@@ -18,7 +18,7 @@ A drop lowers the displayed Net Worth tier. A higher previous tier appears as hi
 
 **Profitable Markets** runs from Lucky (10), Steady (25), Savvy (50), Shrewd (100), Tactician (250), Sage (400), Seer (500) and Sharpe (750) to Clairvoyant (1,000) and Oracle (2,000). Talent Scout requires 25 qualifying referrals.
 
-Owners can browse all milestones. Visitors see claimed trophies, current Net Worth and nightly titles. Showcase pins are stored in `user_showcase`. Slots open at 0, 10 and 25 claimed milestones. A pin can show a claimed trophy or the current league badge.
+Owners can browse all milestones. Visitors see claimed trophies, current Net Worth and nightly titles. Showcase pins are stored in `user_showcase`. Slots open at 0, 10 and 25 claimed milestones. A pin can show a claimed trophy or the current league badge. A held title shows on that trophy's pin and on its card in the trophies tab. The profile has no separate row of titles (Tod, 17 Dec), so a title on a trophy that isn't pinned or claimed shows only in the trophies tab.
 
 ## Nightly titles
 

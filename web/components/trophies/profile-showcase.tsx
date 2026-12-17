@@ -38,7 +38,7 @@ import {
 } from 'web/components/trophies/open-showcase-picker'
 import { TrophyBadgeImage } from 'web/components/trophies/trophy-badge-image'
 import { TROPHY_TIER_STYLES } from './trophy-styles'
-import { formatRankValue, TrophyRankChip, TrophyRankRing } from './trophy-rank'
+import { formatRankValue, TrophyRankRing } from './trophy-rank'
 import { Tooltip } from 'web/components/widgets/tooltip'
 import {
   useCurrentSeason,
@@ -157,29 +157,12 @@ export function ProfileShowcase(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request, trophies])
 
-  if (!trophies || (badges.length === 0 && !held.length && !isOwnProfile))
-    return null
+  // Titles show only on pinned trophies, never as a row of their own
+  // (Tod, 17 Dec).
+  if (!trophies || (badges.length === 0 && !isOwnProfile)) return null
 
   return (
     <Col className={className}>
-      {held.length > 0 && (
-        <Row className="mb-1.5 flex-wrap items-center gap-1.5">
-          {held.map(({ definition, tier, rank, value }) => (
-            <TrophyRankChip
-              key={definition.id}
-              definition={definition}
-              tier={tier}
-              rank={rank}
-              value={value}
-              netWorthStatus={
-                definition.id === 'net-worth' && stats.netWorth !== undefined
-                  ? netWorth
-                  : undefined
-              }
-            />
-          ))}
-        </Row>
-      )}
       <Row className="flex-wrap items-center gap-1.5">
         {pinnedBadges.map((b) => (
           <ShowcaseBadge
@@ -354,6 +337,8 @@ export function getTrophyShowcaseBadge(
   const scoreValue = held && !status ? held.value : displayStat
   const score =
     scoreValue === undefined ? undefined : formatRankValue(def, scoreValue)
+  // The rank number, visible without hover. A #1 title already says it.
+  const rankNumber = rank && rank.tier !== 'crown' ? `#${rank.rank}` : undefined
   return {
     id: getTrophyPinId(def.id),
     label: historic ? `Best: ${milestone.name}` : rank?.title ?? milestone.name,
@@ -361,7 +346,9 @@ export function getTrophyShowcaseBadge(
     // to another tier.
     rankTier: historic ? undefined : held?.tier,
     artRankTier: rank && hasRankPinArt(def, rank.value) ? rank.tier : undefined,
-    stat: historic ? score : [score, history].filter(Boolean).join(' · '),
+    stat: historic
+      ? score
+      : [rankNumber, score, history].filter(Boolean).join(' · '),
     detail: held
       ? `${def.label} · #${held.rank}`
       : value === undefined
