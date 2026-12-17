@@ -1685,6 +1685,30 @@ describe('other trophies', () => {
     const { newlyClaimed } = await claim('u', 'net-worth', 'minnow')
     expect(newlyClaimed.map((c) => c.milestoneId)).toEqual(['minnow'])
   })
+
+  it('counts a received gift only once a snapshot taken 7 days after it exists', async () => {
+    await addUser('u')
+    await addUser('lender')
+    const snapshot = (age: string) =>
+      rows(
+        `insert into user_portfolio_history_latest (user_id, balance, investment_value, last_calculated)
+         values ('u', 3000, 0, now() - interval '${age}')
+         on conflict (user_id) do update set last_calculated = excluded.last_calculated`
+      )
+    await rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token, created_time)
+      values (3000, 'MANA_PAYMENT', 'lender', 'USER', 'u', 'USER', 'M$', now() - interval '7 days 1 hour')`)
+    // Taken 6 days 23 hours after the gift: still left out.
+    await snapshot('2 hours')
+    expect(await loadLive('u')).toMatchObject({ netWorth: 0 })
+    await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
+      code: 403,
+    })
+    // Taken over 7 days after it: counts.
+    await snapshot('1 minute')
+    expect(await loadLive('u')).toMatchObject({ netWorth: 3000 })
+    const { newlyClaimed } = await claim('u', 'net-worth', 'minnow')
+    expect(newlyClaimed.map((c) => c.milestoneId)).toEqual(['minnow'])
+  })
 })
 
 describe('showcase pins', () => {
@@ -1806,30 +1830,6 @@ describe('nightly trophy ranks', () => {
     expect((await trophiesOf('seller')).ranks).toEqual([
       { trophyId: 'net-worth', rank: 1, value: 400000 },
     ])
-  })
-
-  it('counts a received gift only once a snapshot taken 7 days after it exists', async () => {
-    await addUser('u')
-    await addUser('lender')
-    const snapshot = (age: string) =>
-      rows(
-        `insert into user_portfolio_history_latest (user_id, balance, investment_value, last_calculated)
-         values ('u', 3000, 0, now() - interval '${age}')
-         on conflict (user_id) do update set last_calculated = excluded.last_calculated`
-      )
-    await rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token, created_time)
-      values (3000, 'MANA_PAYMENT', 'lender', 'USER', 'u', 'USER', 'M$', now() - interval '7 days 1 hour')`)
-    // Taken 6 days 23 hours after the gift: still left out.
-    await snapshot('2 hours')
-    expect(await loadLive('u')).toMatchObject({ netWorth: 0 })
-    await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
-      code: 403,
-    })
-    // Taken over 7 days after it: counts.
-    await snapshot('1 minute')
-    expect(await loadLive('u')).toMatchObject({ netWorth: 3000 })
-    const { newlyClaimed } = await claim('u', 'net-worth', 'minnow')
-    expect(newlyClaimed.map((c) => c.milestoneId)).toEqual(['minnow'])
   })
 
   it("leaves this week's managrams, manalinks and cancelled bounties out of nightly peaks and ranks", async () => {
