@@ -173,13 +173,30 @@ export function addMembershipBenefits(
   return { ...latest, durationMs, appliedMs: a.appliedMs + b.appliedMs }
 }
 
+// One chip part per benefit. Free days and upgrades of one tier run back to
+// back, so the part that starts now and the queued ones read as one total.
 export function summarizeMembershipPreviews(parts: MembershipPrizePreview[]) {
   const groups = new Map<string, MembershipPrizePreview>()
   for (const part of parts) {
     if (part.kind === 'none') continue
-    const key = membershipBenefitKey(part)
+    const key = membershipBenefitKey(
+      part.kind === 'free' || part.kind === 'upgrade'
+        ? { ...part, startsNow: false }
+        : part
+    )
     const previous = groups.get(key)
-    groups.set(key, previous ? addMembershipBenefits(previous, part) : part)
+    if (!previous) {
+      groups.set(key, part)
+      continue
+    }
+    const total = addMembershipBenefits(previous, part)
+    groups.set(
+      key,
+      (total.kind === 'free' || total.kind === 'upgrade') &&
+        (part.kind === 'free' || part.kind === 'upgrade')
+        ? { ...total, startsNow: total.startsNow || part.startsNow }
+        : total
+    )
   }
   return Array.from(groups.values())
 }
@@ -238,7 +255,7 @@ export function membershipPrizeText(part: MembershipPrizePreview) {
     const paid = SUPPORTER_TIERS[part.paidTier].name
     const message = `You're on ${name} instead of ${paid} for ${duration}${later}.`
     return {
-      line: `${short} ${name} upgrade${part.startsNow ? '' : ' later'}`,
+      line: `${short} ${name} upgrade`,
       hover: message,
       claimed: part.startsNow
         ? message
@@ -246,7 +263,7 @@ export function membershipPrizeText(part: MembershipPrizePreview) {
     }
   }
   return {
-    line: `${short} ${name}${part.startsNow ? '' : ' later'}`,
+    line: `${short} ${name}`,
     hover: `${duration} of ${name}, free${later}.`,
     claimed: `${duration} of free ${name}${
       part.startsNow ? ' started' : later

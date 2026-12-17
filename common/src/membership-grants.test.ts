@@ -795,6 +795,36 @@ describe('membership prize previews', () => {
     expect(membershipPrizeText(total).line).toBe('+1.5d to your Premium')
     expect(previews[0]).toMatchObject({ appliedMs: 18 * HOUR_MS })
   })
+
+  it('shows upgrades that start now and queued ones as one total', () => {
+    const previews = previewMembershipPrize(
+      [prize, prize],
+      { standing, entitlements: [row('basic', DAY_MS)] },
+      now
+    )
+    expect(previews).toMatchObject([
+      { kind: 'upgrade', startsNow: true },
+      { kind: 'upgrade', startsNow: false },
+    ])
+    const summary = summarizeMembershipPreviews(previews)
+    expect(summary).toHaveLength(1)
+    expect(summary[0]).toMatchObject({
+      kind: 'upgrade',
+      durationMs: 6 * DAY_MS,
+      startsNow: true,
+    })
+    expect(membershipPrizeText(summary[0])).toMatchObject({
+      line: '6d Pro upgrade',
+      hover: "You're on Pro instead of Plus for 6 days.",
+    })
+    const queued = summarizeMembershipPreviews(
+      previews.map((p) => ({ ...p, startsNow: false }))
+    )
+    expect(membershipPrizeText(queued[0]).line).toBe('6d Pro upgrade')
+    expect(membershipPrizeText(queued[0]).hover).toContain(
+      'after your current free days'
+    )
+  })
 })
 
 describe('membership holding cap', () => {

@@ -162,14 +162,14 @@ The trophies tab, cards, onboarding, unlock toasts and claim dialog share the ow
 
 `previewMembershipPrize` in `common/src/membership-prize.ts` takes the membership parts, account standing, entitlements, owner grant view and time. It returns one result per part in input order. It uses the same tier comparison, integer conversion, and settlement order as the writer. Existing free time keeps its place. An older banked grant wins at equal tier. Extensions go through even with free time running. When several parts extend a plan, they show the same final renewal or end date.
 
-| Account claiming three Pro days       | Reward line          | Outcome                                           |
-| ------------------------------------- | -------------------- | ------------------------------------------------- |
-| No membership                         | 3d Pro               | `started`                                         |
-| Paid Premium and one pending Plus day | +18h to your Premium | `applied`, with 19.2 hours added across the batch |
-| Free days already running             | 3d Pro later         | `banked`                                          |
-| Paid Plus                             | 3d Pro upgrade       | `started`                                         |
-| Paid Pro                              | +3d to your Pro      | `applied`                                         |
-| Paid Premium                          | +18h to your Premium | `applied`                                         |
+| Account claiming three Pro days       | Reward line                                  | Outcome                                           |
+| ------------------------------------- | -------------------------------------------- | ------------------------------------------------- |
+| No membership                         | 3d Pro                                       | `started`                                         |
+| Paid Premium and one pending Plus day | +18h to your Premium                         | `applied`, with 19.2 hours added across the batch |
+| Free days already running             | 3d Pro (hover: after your current free days) | `banked`                                          |
+| Paid Plus                             | 3d Pro upgrade                               | `started`                                         |
+| Paid Pro                              | +3d to your Pro                              | `applied`                                         |
+| Paid Premium                          | +18h to your Premium                         | `applied`                                         |
 
 The owner view reports `hasPendingRewards` for unsettled parts without a grant receipt. Its `pendingRewards` list contains the eligible parts with their source IDs, tiers and days. The view and settlement share the standing checks, paid Member eligibility and priority order. The preview combines those parts with the new claim, highest tier first, then longest, then oldest. Each conversion rounds down separately. Only this claim's parts appear in the reward line, while the final expiry includes the whole batch. Collecting a pending Member reward retries the same part once.
 
