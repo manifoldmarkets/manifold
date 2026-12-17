@@ -29,6 +29,11 @@ import { usePathname } from 'next/navigation'
 import { Fragment, useState } from 'react'
 import { FaSearch as SearchIconSolid } from 'react-icons/fa'
 import { NotificationsIcon } from 'web/components/notifications-icon'
+import {
+  TrophyCountBubble,
+  trophyCountLabel,
+} from 'web/components/trophies/trophy-count-bubble'
+import { useNavTrophyCount } from 'web/components/trophies/trophy-nudge-provider'
 import { useIsIframe } from 'web/hooks/use-is-iframe'
 import { useJobsNewBadge } from 'web/hooks/use-jobs-new-badge'
 import {
@@ -128,6 +133,7 @@ export function BottomNavBar() {
   const currentPage = usePathname() ?? ''
 
   const user = useUser()
+  const trophyCount = useNavTrophyCount()
 
   // Jobs is in the "More" drawer when signed in, and a tab when signed out;
   // flag it there while it's new.
@@ -157,6 +163,7 @@ export function BottomNavBar() {
               item={item}
               currentPage={currentPage}
               user={user}
+              trophyCount={item.name === 'Profile' ? trophyCount : 0}
               className={item.name === 'Politics' ? '-mt-1' : ''}
             >
               {item.href === '/jobs' && showJobsNewBadge && (
@@ -215,12 +222,16 @@ function JobsNewDot() {
 function NavBarItem(props: {
   item: NavItem
   currentPage: string
-  children?: any
+  trophyCount: number
+  children?: React.ReactNode
   user?: User | null
   className?: string
 }) {
-  const { item, currentPage, children, user, className } = props
-  const track = trackCallback(`navbar: ${item.trackingEventName ?? item.name}`)
+  const { item, currentPage, children, user, className, trophyCount } = props
+  const track = trackCallback(
+    `navbar: ${item.trackingEventName ?? item.name}`,
+    item.name === 'Profile' ? { trophyCount } : undefined
+  )
   const [touched, setTouched] = useState(false)
   const optimisticContext = useOptimisticEntitlements()
 
@@ -236,9 +247,11 @@ function NavBarItem(props: {
     return (
       <Link
         prefetch={item?.prefetch ?? true}
-        href={item.href ?? '#'}
+        href={trophyCount ? `/${user.username}?tab=trophies` : item.href ?? '#'}
         aria-current={isOnUserProfile ? 'page' : undefined}
-        aria-label={item.name}
+        aria-label={
+          trophyCount ? `Profile, ${trophyCountLabel(trophyCount)}` : item.name
+        }
         className={clsx(
           itemClass,
           touched && touchItemClass,
@@ -252,7 +265,7 @@ function NavBarItem(props: {
         <Col className="relative mx-auto h-full w-full items-center">
           <div
             className={clsx(
-              'rounded-full',
+              'relative rounded-full',
               isOnUserProfile && 'ring-2 ring-violet-600'
             )}
           >
@@ -263,6 +276,7 @@ function NavBarItem(props: {
               entitlements={effectiveEntitlements}
               displayContext="profile_sidebar"
             />
+            <TrophyCountBubble count={trophyCount} onAvatar />
           </div>
           <Row className="mt-0.5 gap-1">
             <TokenNumber

@@ -83,7 +83,7 @@ export const completeSharingQuest = async (user: User) => {
 // most once per week.
 //
 // Polls don't count: they cost much less to create than the quests pay. The
-// quests modal, the create form and the FAQ say so.
+// create form and the FAQ say so.
 export const completeMarketCreationQuests = async (
   user: User,
   contract: Pick<Contract, 'id' | 'createdTime' | 'outcomeType'>

@@ -50,6 +50,7 @@ type AnyTxnType =
   | Loan
   | LoanPayment
   | PushNotificationBonus
+  | TrophyReward
   | LikePurchase
   | ContractUndoOldResolutionPayout
   | ContractAnte
@@ -597,6 +598,31 @@ type PushNotificationBonus = {
   token: 'M$'
 }
 
+// The mana of trophy prizes, paid once per milestone or rank title. The
+// user_trophy_rewards rows record the transaction ID and what else each paid.
+type TrophyReward = {
+  category: 'TROPHY_REWARD'
+  fromType: 'BANK'
+  toType: 'USER'
+  token: 'M$'
+  data: {
+    trophyId: string
+    // The milestones whose mana this pays.
+    milestoneIds: string[]
+    // Sum of those prizes' mana, before the multiplier.
+    baseAmount: number
+    effectiveTier: string
+    // Applied at claim time. Trophy payouts cap this at 1 for every tier.
+    multiplier: number
+    // Paid in the same transaction, to the same account (since trophy
+    // prizes, 28 Nov 2026): streak freezes added, and free membership days
+    // marked for granting. tier is null when the prize was days of a paid
+    // membership the account didn't have.
+    freezes?: number
+    membership?: { milestoneId: string; tier: string | null; days: number }[]
+  }
+}
+
 type LikePurchase = {
   category: 'LIKE_PURCHASE'
   fromType: 'USER'
@@ -897,6 +923,7 @@ export type MarginLoanTxn = Txn & MarginLoan
 export type LoanTxn = Txn & Loan
 export type LoanPaymentTxn = Txn & LoanPayment
 export type PushNotificationBonusTxn = Txn & PushNotificationBonus
+export type TrophyRewardTxn = Txn & TrophyReward
 export type LikePurchaseTxn = Txn & LikePurchase
 export type ReclaimManaTxn = Txn & ReclaimMana
 export type ManachanTweetTxn = Txn & ManachanTweet

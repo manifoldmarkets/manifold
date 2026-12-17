@@ -34,7 +34,12 @@ export const MobileAppsQRCodeDialog = (props: {
 }) => {
   const { isModalOpen, setIsModalOpen } = props
   return (
-    <Modal open={isModalOpen} setOpen={setIsModalOpen} size="sm">
+    <Modal
+      open={isModalOpen}
+      setOpen={setIsModalOpen}
+      size="sm"
+      ariaLabel="Get the Manifold app"
+    >
       <Col className={'bg-canvas-0 rounded-2xl p-4'}>
         <span className={'text-primary-700 py-2 text-2xl'}>
           Get the Manifold app

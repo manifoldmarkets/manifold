@@ -13,6 +13,7 @@ import {
   ChipIcon,
   ChartBarIcon,
   DocumentTextIcon,
+  StarIcon,
 } from '@heroicons/react/outline'
 import { GuidelinesSearch } from 'web/components/guidelines-search'
 
@@ -72,6 +73,13 @@ const SECTIONS = [
       'Scoring, divisions, prizes, and what can get your league prize pulled.',
     icon: ChartBarIcon,
     href: '/community-guidelines/leagues',
+  },
+  {
+    title: 'Trophies',
+    description:
+      "What's not allowed when earning trophies, and what happens if you game them.",
+    icon: StarIcon,
+    href: '/community-guidelines/trophies',
   },
   {
     title: 'Bots',

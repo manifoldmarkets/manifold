@@ -37,6 +37,7 @@ import {
   uniqBy,
 } from 'lodash'
 import { bulkUpdateUserMetricsWithNewBetsOnly } from 'shared/helpers/user-contract-metrics'
+import { activeSupporterAccessSql } from 'shared/supabase/entitlements'
 import { log } from 'shared/monitoring/log'
 import {
   pgp,
@@ -172,8 +173,7 @@ export const fetchContractBetDataAndValidate = async (
       from user_entitlements
       where user_id = (select creator_id from contracts where id = $2)
         and entitlement_id in ($5:list)
-        and enabled = true
-        and (expires_time is null or expires_time > now());
+        and ${activeSupporterAccessSql};
   `,
     [
       uid,
