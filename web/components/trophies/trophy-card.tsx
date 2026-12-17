@@ -591,7 +591,9 @@ function formatStat(
 }
 
 // Progress toward one milestone: "21/25 trades, 4 to go", or the real count
-// once done, even past the target: "73/50 trades".
+// once done, even past the target: "73/50 trades". A claimed card whose stat
+// has since dropped (notifications off, a topic unfollowed) shows the target,
+// never "0/1".
 function formatProgress(
   def: TrophyDefinition,
   current: number,
@@ -621,8 +623,8 @@ function formatProgress(
   const unit = def.formatPrefix ? '' : ` ${def.unit}`
   const shown = Number.isFinite(current)
     ? done
-      ? Math.max(current, 0)
-      : Math.min(Math.max(current, 0), target)
+      ? Math.max(current, target)
+      : Math.min(current, target)
     : done
     ? target
     : 0
