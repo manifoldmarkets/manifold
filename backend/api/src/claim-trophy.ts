@@ -352,13 +352,15 @@ async function getMembershipResults(
   ]
 }
 
-// Read the same latest value as get-user-achievements. Only fresh snapshots
-// can raise the permanent peak. Both operations see the same statement snapshot.
+// Read the same latest value as get-user-achievements. A claim needs a fresh
+// snapshot (NET_WORTH_SNAPSHOT_MAX_AGE_HOURS): an old one can still hold mana
+// that has since left, after its receipt aged out of the 7 days. Only fresh
+// snapshots raise the permanent peak. Both see the same statement snapshot.
 async function readNetWorthAndRecordPeak(
   tx: SupabaseTransaction,
   userId: string
 ) {
-  const snapshot = await tx.oneOrNone<{ value: number }>(
+  const snapshot = await tx.oneOrNone<{ value: number; is_fresh: boolean }>(
     `with snapshot as (
        select uphl.user_id, ${TROPHY_SNAPSHOT_NET_WORTH} as value,
          ${TROPHY_FRESH_PORTFOLIO_FILTER} as is_fresh
@@ -369,9 +371,15 @@ async function readNetWorthAndRecordPeak(
        where is_fresh and value > 0 and value < 'Infinity'::numeric
        ${TROPHY_NET_WORTH_PEAK_CONFLICT}
      )
-     select value from snapshot where value > '-Infinity'::numeric and value < 'Infinity'::numeric`,
+     select value, is_fresh from snapshot
+     where value > '-Infinity'::numeric and value < 'Infinity'::numeric`,
     [userId]
   )
+  if (snapshot && !snapshot.is_fresh)
+    throw new APIError(
+      409,
+      'Your net worth was last updated over 3 days ago. It updates within an hour of your next trade, so claim it then.'
+    )
   const value = Number(snapshot?.value ?? 0)
   return Number.isFinite(value) ? value : 0
 }
