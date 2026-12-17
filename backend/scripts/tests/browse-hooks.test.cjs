@@ -1040,31 +1040,28 @@ async function sidebarLinks({ user = null, isMobile = false } = {}) {
   return Object.assign(links, { listScrolls })
 }
 
-test('the sidebar links Sports and Perps right after Browse, signed in or out, and first in the phone menu; not Elections', async () => {
-  const hubs = [
-    { name: 'Sports', href: '/sports' },
-    { name: 'Perps', href: '/perps' },
-  ]
+test('the sidebar links Sports right after Browse, signed in or out, and first in the phone menu; not Perps or Elections', async () => {
+  const hubs = [{ name: 'Sports', href: '/sports' }]
   const signedOut = await sidebarLinks()
-  assert.deepEqual(signedOut.slice(0, 3), [
+  assert.deepEqual(signedOut.slice(0, 2), [
     { name: 'Browse', href: '/' },
     ...hubs,
   ])
   const user = { id: 'u1', createdTime: 0 }
   const signedIn = await sidebarLinks({ user })
-  assert.deepEqual(signedIn.slice(0, 3), [
+  assert.deepEqual(signedIn.slice(0, 2), [
     { name: 'Browse', href: '/home' },
     ...hubs,
   ])
   const phone = await sidebarLinks({ user, isMobile: true })
-  assert.deepEqual(phone.slice(0, 2), hubs)
+  assert.deepEqual(phone.slice(0, 1), hubs)
   // Each hub once in each list, including the lower links on the phone, and
-  // no election link in any of them.
+  // no perps or election link in any of them.
   for (const links of [signedOut, signedIn, phone]) {
     for (const hub of hubs)
       assert.equal(links.filter((link) => link.href === hub.href).length, 1)
     assert.deepEqual(
-      links.filter((link) => /^\/election/.test(link.href)),
+      links.filter((link) => /^\/(election|perps)/.test(link.href)),
       []
     )
   }

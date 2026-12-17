@@ -767,7 +767,7 @@ export const SHOP_ITEMS: ShopItem[] = [
     hidden: true,
     name: 'Santa Hat',
     description: 'A festive Santa hat for the holiday season',
-    price: 10000,
+    price: 1500,
     type: 'permanent-toggleable',
     limit: 'one-time',
     category: 'avatar-overlay',

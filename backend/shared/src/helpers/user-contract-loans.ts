@@ -1,6 +1,25 @@
-import { pgp, SupabaseDirectClient } from 'shared/supabase/init'
+import {
+  pgp,
+  SupabaseDirectClient,
+  SupabaseTransaction,
+} from 'shared/supabase/init'
 import { MS_PER_DAY } from 'common/loans'
 import { uniqBy } from 'lodash'
+
+/**
+ * When the transaction started (Postgres now()). The rows a loan writes are
+ * stamped with it (txns.created_time, users.last_free_loan_claim), so the
+ * daily-limit day boundary must come from it too, not the app clock. A
+ * request whose transaction starts before midnight PT and gets the user lock
+ * after it would otherwise be sized against the new day's limit while being
+ * recorded on the old day.
+ */
+export const getTransactionStartTime = async (tx: SupabaseTransaction) => {
+  const { ms } = await tx.one<{ ms: number }>(
+    `select (extract(epoch from now()) * 1000)::float8 as ms`
+  )
+  return new Date(ms)
+}
 
 export type LoanTrackingRow = {
   id?: number

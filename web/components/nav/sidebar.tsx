@@ -14,7 +14,6 @@ import {
   SparklesIcon,
   StarIcon,
   SunIcon,
-  TrendingUpIcon,
 } from '@heroicons/react/outline'
 // import { PiTelevisionSimple } from 'react-icons/pi'
 import clsx from 'clsx'
@@ -362,13 +361,12 @@ const jobsNavItem = (showNewBadge: boolean): NavItem => ({
 })
 
 // The hub pages, beside Browse in every nav. Sports, which the sidebar never
-// linked, is where new visitors go on to bet most often. Elections stays out
-// of the sidebar for now. /stats counts clicks on these by their event name
-// ('sidebar: Sports'), so a renamed item needs its new name added to
-// sidebarEvents in common/src/stat-surfaces.ts.
+// linked, is where new visitors go on to bet most often. Perps and Elections
+// stay out of the sidebar for now; Browse's pill row links both. /stats counts
+// clicks on these by their event name ('sidebar: Sports'), so a renamed item
+// needs its new name added to sidebarEvents in common/src/stat-surfaces.ts.
 const HUB_NAV_ITEMS: NavItem[] = [
   { name: 'Sports', href: '/sports', icon: TbBallBasketball },
-  { name: 'Perps', href: '/perps', icon: TrendingUpIcon },
 ]
 
 const getDesktopNav = (

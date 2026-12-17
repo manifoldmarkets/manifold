@@ -118,17 +118,20 @@ export async function updateUserPortfolioHistoriesCore(userIds?: string[]) {
     }
   }
 
-  log('Loading metrics, contracts, and answers...')
-  // One snapshot for all three reads. They are sent as one multi-statement
-  // query, but at READ COMMITTED each statement sees its own snapshot: a
-  // market that resolved between the metrics and the contracts statements
-  // was in `metrics` with no entry in `contractsById` (TypeError reading
-  // 'token' in getUnresolvedStatsForToken, about daily), and a metric row
-  // inserted between the contracts and answers statements put an answer in
-  // with no contract to attach it to (TypeError setting 'answers').
-  const { metrics, contracts, answers } = await pg.tx(
+  log('Loading metrics, contracts, answers, and users...')
+  // A resolution between reads can leave a metric or answer without its
+  // contract. A sale between reads can count both the shares and the proceeds.
+  // Read positions and user balances from the same snapshot.
+  const { metrics, contracts, answers, users } = await pg.tx(
     { mode: READ_ONLY_REPEATABLE_MODE },
-    (tx) => getUnresolvedContractMetricsContractsAnswers(tx, activeUserIds)
+    async (tx) => {
+      const positions = await getUnresolvedContractMetricsContractsAnswers(
+        tx,
+        activeUserIds
+      )
+      const users = await getUsers(activeUserIds, tx)
+      return { ...positions, users }
+    }
   )
   log(`Loaded ${metrics.length} metrics.`)
   log(`Loaded ${contracts.length} contracts and their answers.`)
@@ -147,10 +150,6 @@ export async function updateUserPortfolioHistoriesCore(userIds?: string[]) {
 
   const portfolioUpdates = [] as Omit<Row<'user_portfolio_history'>, 'id'>[]
 
-  log('Loading user balances & deposit information...')
-  // Load user data right before calculating metrics to avoid out-of-date deposit/balance data (esp. for new users that
-  // get their first 9 deposits upon visiting new markets).
-  const users = await getUsers(activeUserIds)
   log('Computing portfolio updates...')
   for (const user of users) {
     const userMetrics = currentMetricsByUserId[user.id] ?? []
@@ -465,7 +464,10 @@ export const calculateNewPortfolioMetricsWithContractMetrics = (
     contractsById
   ).value
   // Sum both free loans (loan) and margin loans (marginLoan)
-  const loanTotal = sumBy(contractMetrics, (cm) => (cm.loan ?? 0) + (cm.marginLoan ?? 0))
+  const loanTotal = sumBy(
+    contractMetrics,
+    (cm) => (cm.loan ?? 0) + (cm.marginLoan ?? 0)
+  )
   return {
     investmentValue: manaPayouts,
     cashInvestmentValue: cashPayouts,
