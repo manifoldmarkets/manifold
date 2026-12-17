@@ -725,8 +725,8 @@ export const TROPHY_DEFINITIONS: TrophyDefinition[] = [
       m('evangelist', 'Evangelist', '📡', 10, 'pink'),
       m('promoter', 'Promoter', '🎉', 15, 'crimson'),
       m('talent-scout', 'Talent Scout', '🔭', 25, 'orange'),
-      m('movement-builder', 'Movement Builder', '✊', 35, 'gold'),
-      m('ambassador', 'Ambassador', '🌍', 50, 'prismatic'),
+      m('movement-builder', 'Movement Builder', '✊', 50, 'gold'),
+      m('ambassador', 'Ambassador', '🌍', 100, 'prismatic'),
     ],
   },
   {
