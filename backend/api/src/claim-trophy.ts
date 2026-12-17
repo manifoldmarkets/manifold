@@ -116,7 +116,7 @@ export const claimTrophy: APIHandler<'claim-trophy'> =
       const verifiedMilestones =
         isNetWorth || collecting
           ? undefined
-          : milestonesForValue(await getStatValue(def, auth.uid))
+          : milestonesForValue(await getStatValue(def, auth.uid, milestoneId))
 
       const userUpdates: UserUpdate[] = []
       const { inserted, paid } = await pg.tx(async (tx) => {
@@ -378,10 +378,37 @@ async function readNetWorthAndRecordPeak(
 
 // Same numbers the profile shows: achievements for most trophies, the live
 // starter count for "Getting started".
-async function getStatValue(def: TrophyDefinition, userId: string) {
+// Claiming several trophies in a row would read the same slow stats each
+// time (seconds for the biggest accounts). Reuse a read from the last minute
+// when it already reaches the milestone; otherwise read again, so a cached
+// value never refuses a claim. Net Worth never comes here: it checks its
+// snapshot inside the claim's transaction.
+const ACHIEVEMENTS_CACHE_MS = 60_000
+const achievementsCache = new Map<
+  string,
+  { readAt: number; stats: Awaited<ReturnType<typeof loadUserAchievements>> }
+>()
+export const clearClaimStatsCache = () => achievementsCache.clear()
+
+async function getStatValue(
+  def: TrophyDefinition,
+  userId: string,
+  milestoneId: string
+) {
   if (isStarterTrophy(def)) {
     const stats = await getStarterStats(createSupabaseDirectClient(), userId)
     return getTrophyStatValue(def, stats)
   }
-  return getTrophyStatValue(def, await loadUserAchievements(userId))
+  const now = Date.now()
+  const cached = achievementsCache.get(userId)
+  if (cached && now - cached.readAt < ACHIEVEMENTS_CACHE_MS) {
+    const value = getTrophyStatValue(def, cached.stats)
+    if (getMilestonesToClaim(def, milestoneId, value)) return value
+  }
+  const stats = await loadUserAchievements(userId)
+  for (const [id, { readAt }] of achievementsCache) {
+    if (now - readAt >= ACHIEVEMENTS_CACHE_MS) achievementsCache.delete(id)
+  }
+  achievementsCache.set(userId, { readAt: Date.now(), stats })
+  return getTrophyStatValue(def, stats)
 }

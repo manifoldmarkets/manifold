@@ -15,10 +15,11 @@ import {
   SupabaseTransaction,
 } from 'shared/supabase/init'
 import {
+  TROPHY_BULK_NET_WORTH,
   TROPHY_FRESH_PORTFOLIO_FILTER,
   TROPHY_NET_WORTH_PEAK_CONFLICT,
   TROPHY_PERSON_FILTER,
-  TROPHY_SNAPSHOT_NET_WORTH,
+  TROPHY_RECENT_MANAGRAMS_BY_USER,
   trophyLikedCommentsQuery,
 } from 'shared/supabase/trophy-eligibility'
 import { transactWithRetries } from 'shared/transact-with-retries'
@@ -161,9 +162,11 @@ export async function updateTrophyRanks() {
 // candidate, including highs set by users who do not qualify for a title.
 const withNetWorthPeaks = (holders: string) =>
   `with trophy_net_worth_sample as materialized (
-     select uphl.user_id, ${TROPHY_SNAPSHOT_NET_WORTH} as value,
+     select uphl.user_id, ${TROPHY_BULK_NET_WORTH} as value,
        u.balance as spendable_balance, (u.data->'lastBetTime')::bigint as last_bet_time
      from user_portfolio_history_latest uphl join users u on u.id = uphl.user_id
+     left join (${TROPHY_RECENT_MANAGRAMS_BY_USER}) recent_managrams
+       on recent_managrams.user_id = uphl.user_id
      where ${TROPHY_FRESH_PORTFOLIO_FILTER}
    ), holders as (${holders})
    select user_id, value, rank from holders

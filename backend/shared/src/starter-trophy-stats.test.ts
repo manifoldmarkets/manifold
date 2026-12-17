@@ -553,15 +553,33 @@ describe('starter account stats', () => {
     await expectStats('u', { topicsFollowed: 3 })
   })
 
-  it('see push notifications as on with a push token, or the old bonus', async () => {
+  it('see push notifications as on with an Expo push token, or the old bonus', async () => {
     await addUser('u')
     await expectStats('u', {})
     await rows(`insert into private_users values ('u', '{}')`)
     await expectStats('u', {})
-    await rows(`update private_users set data = '{"pushToken": ""}'`)
-    await expectStats('u', {})
-    await rows(`update private_users set data = '{"pushToken": "token"}'`)
-    await expectStats('u', { pushEnabled: 1 })
+    const setToken = (token: string) =>
+      rows(
+        `update private_users set data = jsonb_build_object('pushToken', '${token}')`
+      )
+    for (const token of [
+      '',
+      'token',
+      'ExponentPushToken[abc',
+      'xExponentPushToken[abc]',
+      '12345678-1234-1234-1234-12345678901',
+    ]) {
+      await setToken(token)
+      await expectStats('u', {})
+    }
+    for (const token of [
+      'ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]',
+      'ExpoPushToken[xxxxxxxxxxxxxxxxxxxxxx]',
+      'A1B2C3D4-1234-abcd-1234-123456789012',
+    ]) {
+      await setToken(token)
+      await expectStats('u', { pushEnabled: 1 })
+    }
 
     // Signing out removes the token; the bonus txn stays.
     await addUser('paid')

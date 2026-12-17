@@ -144,8 +144,10 @@ const PAID_MONTHS_QUERY = `
 //   get-user-achievements, less the account's own markets (and any market
 //   with no creator on record).
 // - topics: group_members_member_id_idx
-// - push_enabled: private_users_pkey; the bonus older accounts were paid
-//   (txns_category_to_id) counts too, since a sign-out removes the token
+// - push_enabled: private_users_pkey. Only a token in the format the push
+//   sender accepts (Expo.isExpoPushToken) counts, so any other string sent to
+//   set-push-token earns nothing (Tod, 17 Dec). The bonus older accounts were
+//   paid (txns_category_to_id) counts too, since a sign-out removes the token
 // - popular_markets: contracts_creator_id. The Markets Created rule with a
 //   lower bar.
 // - referrals: user_referrals_idx. Only Bring a Friend has a launch cutoff.
@@ -195,7 +197,12 @@ const STARTER_ACCOUNT_STATS_QUERY = `
     (
       exists (
         select 1 from private_users pu
-        where pu.id = $[userId] and coalesce(pu.data->>'pushToken', '') <> ''
+        cross join lateral (select pu.data->>'pushToken' as token) push
+        where pu.id = $[userId] and (
+          push.token like 'ExponentPushToken[%]'
+          or push.token like 'ExpoPushToken[%]'
+          or push.token ~* '^[a-z0-9]{8}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{12}$'
+        )
       )
       or exists (
         select 1 from txns t
@@ -331,14 +338,15 @@ export async function getLaunchTrophyStats(
   userId: string,
   launchTime: Date
 ) {
-  const bets = await getStarterBetStats(pg, userId)
-  const account = await pg.one<
-    StarterAccountStatsRow & StreakAndLeagueStatsRow
-  >(
-    `select * from (${STARTER_ACCOUNT_STATS_QUERY}) starter
-     cross join (${STREAK_AND_LEAGUE_STATS_QUERY}) streak_and_leagues`,
-    accountParams(userId, launchTime)
-  )
+  // Independent reads: on a pool they run side by side.
+  const [bets, account] = await Promise.all([
+    getStarterBetStats(pg, userId),
+    pg.one<StarterAccountStatsRow & StreakAndLeagueStatsRow>(
+      `select * from (${STARTER_ACCOUNT_STATS_QUERY}) starter
+       cross join (${STREAK_AND_LEAGUE_STATS_QUERY}) streak_and_leagues`,
+      accountParams(userId, launchTime)
+    ),
+  ])
   return {
     ...toStarterStats(bets, account),
     ...getStreakAndLeagueStats(account),

@@ -4,7 +4,7 @@ The 14 main trophies have 126 milestones. The ten-step Spectrum runs from green 
 
 `common/src/trophies.ts` defines thresholds, titles, claim eligibility and pin rules. Claiming records the selected milestone and all lower ones in `user_trophy_milestones`. The records last. Each milestone pays its prize once (see [Prizes](#prizes)). Retired IDs are ignored. Keep IDs stable after launch. Milestone IDs use lower-case letters, digits and hyphens only.
 
-**Net Worth** shows the highest tier covered by the latest portfolio snapshot, starting at M2,500 for Minnow and ending at M500,000 for Whale. It adds mana balance and investment value from the same snapshot and rounds down to whole mana. Investment value already accounts for position loans. The live stat uses the latest available snapshot at any age and is zero before the first one. A claim checks that value inside its transaction, with no holding period. A fresh snapshot (at most 72 hours old) can also raise the stored peak, both at claim time and in the nightly job.
+**Net Worth** shows the highest tier covered by the latest portfolio snapshot, starting at M2,500 for Minnow and ending at M500,000 for Whale. It adds mana balance and investment value from the same snapshot and rounds down to whole mana. Investment value already accounts for position loans. The live stat uses the latest available snapshot at any age and is zero before the first one. Mana received by managram or manalink in the last 7 days, less what the account sent the same way and never below zero, is left out, so mana borrowed to claim a tier and then sent back doesn't count (Tod, 17 Dec). In effect a gift counts once it has been held 7 days. Measured on prod on 17 December, it changed no account's tier. A claim checks that value inside its transaction. A fresh snapshot (at most 72 hours old) can also raise the stored peak, both at claim time and in the nightly job.
 
 A drop lowers the displayed Net Worth tier. A higher previous tier appears as history. Below Minnow, a pinned badge shows the best tier in grey with a **Best** label. Claims still count towards the showcase slots. Other claimed milestone badges last, including Prediction Streak, which measures the longest-ever streak.
 
@@ -31,7 +31,7 @@ The main scheduler runs `update-trophy-ranks` at 4:10 AM Los Angeles time after 
 | Profitable Markets | Resolved, undeleted, non-cancelled mana markets where the user's finite summary profit exceeds M0.00000001                   |
 | Markets Created    | Public, undeleted mana markets you created with at least 10 traders, excluding polls and bounties                            |
 | Creator Popularity | All-time creator traders, counted once per market                                                                            |
-| Liked Comments     | Distinct visible market or legacy post comments by the holder that another eligible person liked                             |
+| Liked Comments     | Distinct visible comments on public markets or public legacy posts by the holder that another eligible person liked          |
 | Leagues            | Silver, Gold, Platinum and Diamond score 1–4. Each Masters season adds one to 4. GOAT requires 8 Masters seasons (level 12). |
 | Charity Giveaways  | All-time mana spent on charity giveaway entries                                                                              |
 | Best Season        | Most mana earned in one finished league season, in whole mana                                                                |
@@ -73,6 +73,8 @@ values
 - Trophy days bypass the 30-day holding cap. Higher days run as a free upgrade while paid time continues. Same-tier and lower-tier days extend the paid row at the ratio of monthly tier prices. With no paid plan, free days run highest tier first and then oldest. The `MEMBERSHIP_GRANTS` switch pauses both starts and extensions. See [Free membership days](../membership-grants.md).
 - Trophy grants settle quietly (`quietStart`). Once a user's parts settle, `writeCurrentExpiryNotice` can announce both the upgrade and the total extension. The grants sweep checks for missing delivery receipts independently of the trophy retry queue. The sweep only recovers applications older than ten minutes. Upgrades use the start notice for their expiry warning, even after paid access lapses. Other short free grants check the three-day window and skip warnings for same-tier handoffs.
 - A flagged or bonus-blocked account's prizes stay unrecorded and pay in full once its standing clears. Membership days already pending when an account is flagged or bonus-blocked wait too, and are granted once it clears.
+- Net Worth leaves out recent managrams and manalinks only. Bounty awards (about one a week on prod) and mana moved through trades are not left out. For 7 days after a gift, the trophy's Net Worth reads lower than the profile's.
+- Unlock toasts for ladders other than Getting Started can come up to 5 minutes after the trade that reached them. Navigation reads those stats at most every 5 minutes, never right after a bet and never in a hidden tab, because they take seconds for the biggest accounts (Tod, 17 Dec). After a failed read, navigation waits 30 seconds before reading again, doubling up to 10 minutes. Getting Started stats are still read 30 seconds after a bet. `claim-trophy` reuses an account's stats from the last minute when they already reach the milestone asked for, and otherwise reads them again.
 - Net Worth is claimed against the current snapshot, also when collecting: a flagged account that claimed a tier and has since dropped below it collects that prize once it's back at the tier.
 - During a web deploy, a tab still running the older bundle doesn't know a newly added trophy (Markets Viewed, Best Season). Saving pins there drops such a pin made in a newer tab. Accepted: rare, and the pin can be added again.
 
@@ -97,7 +99,7 @@ New accounts start with M1,000 until the Getting Started launch and M500 from th
 | Topics           | Pick Your Topics 3                                                          | Topics followed                                                                                              |
 | First Sale       | First Sale 1                                                                | Market-days whose sells add up to M10 or more                                                                |
 | Limit Order      | Limit Order 1                                                               | Limit orders that have filled, any amount; unfilled orders count for nothing. Silent orders don't count      |
-| Stay in the Loop | Stay in the Loop 1                                                          | A push token on the account, or the old push notification bonus                                              |
+| Stay in the Loop | Stay in the Loop 1                                                          | A push token in Expo's format on the account, or the old push notification bonus                             |
 | First Question   | First Question 1                                                            | Public mana markets the account created with at least 5 traders, excluding polls and bounties                |
 | Bring a Friend   | Bring a Friend 1                                                            | People who signed up with the referral at or after launch. The usual person rules apply                      |
 | Member           | Member 1                                                                    | Months paid for on either rail, including credit-funded tier changes. Free days don't count                  |
@@ -106,13 +108,13 @@ Member keeps counting after the first month. Each `paid` row in `membership_paym
 
 The bet stats (trades, markets, days, sales and limit orders) read the account's first 500 bets and orders. Only those placed in mana markets and not via the API count, but API bets and bets in other currencies still use up the 500. Arbitrage legs, redemptions and automatic full-set redemptions (`isAutoRedemption`) don't use it up and never count, but the read stops after 3,000 rows in all. These limits also apply to pre-launch accounts. A heavy trader whose first sale or limit order fell outside their first 500 bets cannot earn that trophy through later trades. The Next trophy card can keep asking for it. The remaining counts stop at their top milestone. Wins shows at most 3.
 
-From launch, `set-push-token` stops paying the automatic M1,000 bonus for everyone. Turning on push earns Stay in the Loop. An old `PUSH_NOTIFICATION_BONUS` transaction counts as having reached the milestone even if its token was later removed. The backfill records that milestone with zero mana and zero freezes. On ordinary claims, the payout also checks for that transaction and withholds Stay in the Loop's M500 if the account already received the old bonus.
+From launch, `set-push-token` stops paying the automatic M1,000 bonus for everyone. Turning on push earns Stay in the Loop. Only a token in the format the push sender accepts (`Expo.isExpoPushToken`) counts, so any other string sent to `set-push-token` earns nothing (Tod, 17 Dec). The format can still be copied by a script. An old `PUSH_NOTIFICATION_BONUS` transaction counts as having reached the milestone even if its token was later removed. The backfill records that milestone with zero mana and zero freezes. On ordinary claims, the payout also checks for that transaction and withholds Stay in the Loop's M500 if the account already received the old bonus.
 
 Newcomer pays M50 to accounts created at or after the launch timestamp. Older accounts hold the Account Age milestones they reached before launch, each from its UTC calendar anniversary, and are paid nothing for those. Nothing is stored for them: the API adds them to the account's claims whenever it reads them (`getAutomaticClaims`, merged in `getTrophyClaims`), and `getMilestonePrizesFor` leaves them out of every prize. Later anniversaries are claimed and paid as usual; claiming one also records the held ones below it, still unpaid. Until a launch time is set, every account counts as older.
 
 Navigation and the Trophies tab share claim counts and unlock notifications. Missing badge art falls back to the milestone emoji.
 
-Markets Viewed pays M10, M10, M25 and M50. It is easy to farm, and that's fine (Tod, 1 Dec): opening markets is what new accounts should do. A promoted market's page view is recorded as promoted and doesn't count. Market views are private (`user_contract_views` is readable only by its owner), so other viewers get the views count only as far as the account's claims show. For Markets Viewed, Stay in the Loop and Member, visitors see receipts in `rewarded` only for claimed milestones (`getPublicRewarded`). A receipt could otherwise reveal a private stat after an admin removes a claim. Opening a market triggers no bet, so while a Markets Viewed step is left, the nudge provider reads the Getting Started stats again 5 seconds after each page change (a change inside 30 seconds of the last read waits for the end of them), so its unlock toast shows without a bet. The API queues view writes; one that lands later still shows at the next page change.
+Markets Viewed pays M10, M10, M25 and M50. It is easy to farm, and that's fine (Tod, 1 Dec): opening markets is what new accounts should do. A promoted view counts too: no card sends one today, so a promoted view is always an opened market. Market views are private (`user_contract_views` is readable only by its owner), so other viewers get the views count only as far as the account's claims show. For Markets Viewed, Stay in the Loop and Member, visitors see receipts in `rewarded` only for claimed milestones (`getPublicRewarded`). A receipt could otherwise reveal a private stat after an admin removes a claim. Opening a market triggers no bet, so while a Markets Viewed step is left, the nudge provider reads the Getting Started stats again 5 seconds after each page change (a change inside 30 seconds of the last read waits for the end of them), so its unlock toast shows without a bet. The API queues view writes; one that lands later still shows at the next page change.
 
 Open Your Quests and Loan Chest are claimable lessons. Loading Quests from Home or the trophy counts. Loan Chest appears once the account is 48 hours old, just before Days Active. Acknowledging the explanation counts without drawing a loan. These opens are private until claimed. The authenticated progress endpoint only records these two steps. The launch backfill ignores them. Neither has a prize or a payment receipt. Each counts as a normal claimed milestone for pin slots.
 
@@ -206,35 +208,53 @@ The account check covers the entire transaction snapshot after the wait for the 
 
 ## Deploy
 
-The existing trophy migrations, live trade counters and completed trade backfill are prerequisites. Run `backend/supabase/migrations/2026112501_user_reactions_comment_likes_idx.sql` (a concurrent index, outside a transaction), then `2026112502_trophy_ladders_v2.sql`. Don't deploy yet: this API revision also reads the tables from the prize migrations below, so run those first, then deploy the API and main scheduler, then web. Held ranks first populate on a successful nightly run.
+Production needs every SQL file below from `backend/supabase/migrations/`, in this order, before the API deploy. Run each in the SQL editor on its own.
 
-For prizes, free membership days must be live first: `2026112503_membership_grants.sql` applied and every API instance grant-aware (see `dev-docs/membership-grants.md`). Then:
+1. `2026112210_trophy_milestones.sql`, `2026112211_trophy_milestone_rewards.sql`, `2026112212_streak_rank.sql`.
+2. `2026112401_old_post_comments_user_id_idx.sql` and `2026112501_user_reactions_comment_likes_idx.sql`. These build indexes concurrently, so run each outside a transaction, then verify both (below).
+3. `2026112502_trophy_ladders_v2.sql`.
+4. `2026112503_membership_grants.sql`. Right after it, pause free membership days until every API and main-scheduler instance runs this code:
 
-1. Run `2026112801_trophy_prizes.sql`, then `2026120210_trophy_starter_backfill.sql`. The first adds nullable columns, two check constraints and a small partial index; the second adds the Getting Started launch marker table, which this API reads even before a launch time is set. Both use a five-second lock timeout; rerun one if its lock times out.
-2. Apply `2026121410_membership_payments.sql`, then run `2026121411_membership_payments_backfill.sql` separately. Apply `2026121412_membership_upgrade_notices.sql` before deploying the API.
-3. Deploy the main scheduler for `settle-trophy-prizes` and nightly rankings. Rerun only the payments backfill after all old writers stop. See `dev-docs/membership-grants.md`.
-4. Merge web. Web deploys on merge, so the API must be live first: the new page asks every account to collect, and an older API would pay nothing.
+   ```sql
+   insert into
+     system_trading_status (token, status)
+   values
+     ('MEMBERSHIP_GRANTS', false) on conflict (token) do
+   update
+   set
+     status = excluded.status;
+   ```
 
-After the concurrent build, verify the index before continuing.
+5. `2026112801_trophy_prizes.sql`, then `2026120210_trophy_starter_backfill.sql`. Both use a five-second lock timeout; rerun one if its lock times out.
+6. `2026121410_membership_payments.sql` on its own, then `2026121411_membership_payments_backfill.sql` separately, then `2026121412_membership_upgrade_notices.sql`.
+7. Merge and deploy #4411 first, then merge main into this branch. Deploy the API, then the main scheduler, from that same commit, before the launch time.
+8. Once every instance is new, set `MEMBERSHIP_GRANTS` back to true (the same statement with `true`). Free days, including Member's seven, wait while it is off. Rerun the payments backfill after the old writers have stopped. See `dev-docs/membership-grants.md`.
+9. At the launch time, run the Getting Started backfill (below).
+10. Merge web after the launch time. Web deploys on merge, so the API must be live first: the new page asks every account to collect, and an older API would pay nothing. Signup pages built before launch would show the old starting balance.
+
+Held ranks first appear after a successful nightly run. Verify both concurrent indexes before continuing:
 
 ```sql
-select indisvalid from pg_index where indexrelid = 'user_reactions_comment_likes_by_owner'::regclass;
+select indexrelid::regclass, indisvalid from pg_index
+where indexrelid in ('user_reactions_comment_likes_by_owner'::regclass, 'old_post_comments_user_id'::regclass);
 ```
 
-If the result is false, run `drop index concurrently user_reactions_comment_likes_by_owner;` outside a transaction, rerun `2026112501` and verify again.
+If one is false, run `drop index concurrently <name>;` outside a transaction, rerun its migration and verify again.
 
 ### Getting Started launch
 
 1. The marker table (`2026120210_trophy_starter_backfill.sql`) is already in from the prize rollout above. (Dev ran the same SQL as `2026112901_trophy_starter_backfill.sql`; it was renumbered because a sports migration on main has the same number.)
 2. Set `STARTER_TROPHIES_START_TIME` for the environment in `common/src/trophy-launch.ts` and deploy the API before that instant. Deploy web with the same value. Production launches at 15:30 UTC on 17 December 2026 (02:00 on 18 December in Adelaide), and dev uses 1 November 2026 at 00:00 UTC. At launch, new accounts can claim immediately. Until an older account's backfill commits, claims for Getting Started, Prediction Streak, Leagues and Best Season return HTTP 409. The web hides these cards and excludes them from claim counts and unlock toasts while `starter` is null. Other ladders stay available.
-3. Either point `TROPHY_STARTER_LAUNCH_DATABASE_URL` at a read-only, point-in-time copy of this environment's database at the launch instant (kept unchanged across retries; the script refuses a copy whose newest account is after launch or more than an hour before it), or pass `--live`. Mutable values such as follows, push tokens and order fills can't be reconstructed from their current rows, so only a copy keeps the boundary exact. Both modes skip Member and Bring a Friend. With `--live`, progress on backfilled ladders between launch and the account's turn counts as pre-launch and pays nothing. A stat that drops in that window can become payable again. The script does accounts that bet in the last 30 days first, then everyone, with 8 workers, to keep that window short (prod: about 209k accounts). Run it right at launch.
-4. Select the live destination with Firebase and set `NEXT_PUBLIC_FIREBASE_ENV` to its environment (`DEV` or `PROD`). Preview with `yarn --cwd=backend/scripts ts-node trophies-launch-starter-backfill.ts`, then run `yarn --cwd=backend/scripts ts-node trophies-launch-starter-backfill.ts --apply`.
+3. Either point `TROPHY_STARTER_LAUNCH_DATABASE_URL` at a read-only, point-in-time copy of this environment's database at the launch instant (kept unchanged across retries; the script refuses a copy whose newest account is after launch or more than an hour before it), or pass `--live`. Mutable values such as follows, push tokens and order fills can't be reconstructed from their current rows, so only a copy keeps the boundary exact. Both modes skip Member and Bring a Friend. With `--live`, progress on backfilled ladders between launch and the account's turn counts as pre-launch and pays nothing. A stat that drops in that window can become payable again. The script does accounts that bet in the last 30 days first (prod: about 3,600, 8 at a time), then everyone else (about 207,000, 16 at a time by default), to keep that window short. Run it right at launch.
+4. Select the live destination with Firebase and set `NEXT_PUBLIC_FIREBASE_ENV` to its environment (`DEV` or `PROD`). Preview with `yarn --cwd=backend/scripts ts-node trophies-launch-starter-backfill.ts --live`, then run it again with `--apply`.
+
+A dry run works before launch too. It writes nothing, and its counts are an estimate of progress so far. Time it first with `--limit=100`: the progress lines show accounts per second. Most of each account's time is spent waiting on round trips, so where the script runs sets its length. From a machine far from the database (such as Adelaide, about 0.2 s a round trip), the run can take most of a day. `--concurrency=N` (1 to 20, default 16) sets how many accounts run at once after the first pass; each uses up to two of the script's 40 connections. An account that fails is logged and skipped. It has no marker, so running the script again retries it, and the script exits with an error until none fail.
 
 The script refuses a source connection that row security filters on any table the backfill reads, including `leagues` and `leagues_season_end_times` (`assertStarterStatsReadable`). Missing rows could otherwise leave a historical prize payable. Use the table owner or a role with `bypassrls`.
 
 Stay in the Loop and Markets Viewed read private stats. For those steps the backfill records only a zero-prize receipt. The owner can still claim the badge for no prize. Member also reads a private stat, but gets neither a receipt nor a claim from the backfill.
 
-The script pages by user ID, processing three accounts concurrently with a launch copy, eight with `--live`. While an account waits for its turn, the push modal can still mention Stay in the Loop, and a tab loaded before its turn needs a refresh. For each pre-launch account the script locks the live user row, reads all launch stats from the selected source, and writes the historical claims, zero-prize receipts and processed marker in one destination transaction. Existing payments keep their original values. Accounts with no reached milestones also get a marker. A restart uses the same launch copy and skips committed markers. The summary counts processed accounts and newly recorded zero-prize milestones by trophy.
+The script pages by user ID, processing three accounts concurrently with a launch copy, and 8 then 16 with `--live`. While an account waits for its turn, the push modal can still mention Stay in the Loop, and a tab loaded before its turn needs a refresh. For each pre-launch account the script reads all launch stats from the selected source, then locks the live user row and writes the historical claims, zero-prize receipts and processed marker in one destination transaction. Existing payments keep their original values. Accounts with no reached milestones also get a marker. A restart uses the same launch copy and skips committed markers. The summary counts processed accounts and newly recorded zero-prize milestones by trophy.
 
 Prediction Streak, Leagues and Best Season (`PRELAUNCH_HELD_LADDER_IDS`) already had streak or league rewards. The backfill claims every milestone reached at launch for zero mana, zero freezes and no membership. It shares the live achievement query in `backend/shared/src/streak-and-league-stats.ts`. The longest streak includes streak bonuses, the longest ended streak and the current one. League level uses all seasons, including the current one. Best Season counts only completed seasons. Later milestones pay normally. For example, a 120-day streak at launch earns through Blaze, so reaching 200 days pays only Wildfire.
 

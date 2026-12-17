@@ -5,6 +5,7 @@ import {
   ANON_VIEWER,
   type UserTrophies,
   createUserTrophiesStore,
+  failureBackoffMs,
 } from './user-trophies-store'
 
 // Run: TS_NODE_TRANSPILE_ONLY=1 TS_NODE_COMPILER_OPTIONS='{"module":"commonjs","moduleResolution":"node"}' node -r ts-node/register -r tsconfig-paths/register --test hooks/user-trophies-store.test.ts (from web/)
@@ -60,6 +61,45 @@ function setup(viewerId: string = ANON_VIEWER) {
   const read = (userId: string) => store.load(userId, store.keyOf(userId))
   return { session, requests, saves, network, store, shown, read }
 }
+
+describe('user trophies store: failed reads', () => {
+  it('waits longer after each failed read before reading again on mount or focus', async () => {
+    let fail = true
+    let calls = 0
+    const store = createUserTrophiesStore({
+      load: async (userId) => {
+        calls++
+        if (fail) throw new Error('503')
+        return answerFor(userId, OWNER)
+      },
+      savePins: async () => {},
+      getViewerId: () => OWNER,
+      whenViewerKnown: () => Promise.resolve(),
+      onSaveError: () => {},
+    })
+    const key = store.keyOf(OWNER)
+    await store.load(OWNER, key)
+    assert.equal(calls, 1)
+    // Inside the backoff, a mount or focus doesn't read again.
+    store.loadIfStale(OWNER, key, 0)
+    await store.getSnapshot(key)?.loading
+    assert.equal(calls, 1)
+    // A claim or retry still reads at once, and a success clears the backoff.
+    fail = false
+    await store.load(OWNER, key)
+    assert.equal(calls, 2)
+    store.loadIfStale(OWNER, key, 0)
+    await store.getSnapshot(key)?.loading
+    assert.equal(calls, 3)
+  })
+
+  it('doubles the wait up to ten minutes', () => {
+    assert.deepEqual(
+      [1, 2, 3, 6, 20].map(failureBackoffMs),
+      [30_000, 60_000, 120_000, 600_000, 600_000]
+    )
+  })
+})
 
 describe('user trophies store: one entry per profile and viewer', () => {
   it('keys an entry by the profile and by who is looking at it', () => {
