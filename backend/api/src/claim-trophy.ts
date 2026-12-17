@@ -378,7 +378,7 @@ async function readNetWorthAndRecordPeak(
   if (snapshot && !snapshot.is_fresh)
     throw new APIError(
       409,
-      'Your net worth was last updated over 3 days ago. It updates within an hour of your next trade, so claim it then.'
+      'Your net worth was last updated over 3 days ago. It updates soon after your next trade, so claim it then.'
     )
   const value = Number(snapshot?.value ?? 0)
   return Number.isFinite(value) ? value : 0

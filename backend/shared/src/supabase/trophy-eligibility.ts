@@ -1,30 +1,36 @@
 import { NET_WORTH_SNAPSHOT_MAX_AGE_HOURS } from 'common/trophies'
 
-// Net Worth leaves out mana that other accounts sent this one in the last
-// 7 days (managrams, manalinks, bounty awards and cancelled bounties, which
-// anyone can top up), so mana lent for a claim doesn't count (Tod, 17 Dec). A gift
-// counts once it has been held 7 days. Only receipts count, never what the
-// account sent on: the snapshot can be an hour old, and a later send would
+// Net Worth leaves out mana that other accounts sent this one (managrams,
+// manalinks, bounty awards and cancelled bounties, which anyone can top up),
+// so mana lent for a claim doesn't count (Tod, 17 Dec). A gift counts once a
+// snapshot taken 7 days after it exists. Only receipts count, never what the
+// account sent on: the snapshot can be hours old, and a later send would
 // cancel a receipt the snapshot still holds.
 export const NET_WORTH_MANAGRAM_WINDOW = `interval '7 days'`
-const received = (categories: string[]) => `t.category in (${categories
-  .map((c) => `'${c}'`)
-  .join(', ')})
+const received = (
+  categories: string[],
+  since: string
+) => `t.category in (${categories.map((c) => `'${c}'`).join(', ')})
   and t.token = 'M$' and t.amount > 0 and t.to_id <> t.from_id
-  and t.created_time > now() - ${NET_WORTH_MANAGRAM_WINDOW}`
+  and t.created_time > ${since}`
 
 // Floor the sum in Postgres before a numeric can round up in JavaScript.
 // One account at a time: the portfolio row is aliased uphl. The lookup uses
-// txns_to_created_time, so bounty awards cost nothing extra here.
+// txns_to_created_time, so bounty awards cost nothing extra here. The 7 days
+// run back from the snapshot, so a receipt it holds stays out until a snapshot
+// 7 days later. A stale snapshot (which can't pay) looks back from 72 hours
+// ago, so the scan never covers more than 10 days. The fixed 10-day bound
+// lets the planner pick txns_to_created_time: without it, prod chose the
+// category index and read 24k old bounty awards for one account (3.5 s).
+const OLDEST_FRESH_SNAPSHOT = `now() - make_interval(hours => ${NET_WORTH_SNAPSHOT_MAX_AGE_HOURS})`
 export const TROPHY_SNAPSHOT_NET_WORTH = `floor(uphl.balance + uphl.investment_value - coalesce((
   select sum(t.amount) from txns t
   where t.to_id = uphl.user_id
-    and ${received([
-      'MANA_PAYMENT',
-      'MANALINK',
-      'BOUNTY_AWARDED',
-      'BOUNTY_CANCELED',
-    ])}), 0))`
+    and t.created_time > ${OLDEST_FRESH_SNAPSHOT} - ${NET_WORTH_MANAGRAM_WINDOW}
+    and ${received(
+      ['MANA_PAYMENT', 'MANALINK', 'BOUNTY_AWARDED', 'BOUNTY_CANCELED'],
+      `greatest(uphl.last_calculated, ${OLDEST_FRESH_SNAPSHOT}) - ${NET_WORTH_MANAGRAM_WINDOW}`
+    )}), 0))`
 
 // Every account at once (nightly ranks and peaks, which pay nothing). Left
 // join this as recent_managrams on user_id, then use TROPHY_BULK_NET_WORTH.
@@ -32,13 +38,18 @@ export const TROPHY_SNAPSHOT_NET_WORTH = `floor(uphl.balance + uphl.investment_v
 // Cancelled bounties are rare (819 rows on prod), so they stay in.
 export const TROPHY_RECENT_MANAGRAMS_BY_USER = `select t.to_id as user_id,
     sum(t.amount) as amount
-  from txns t where ${received(['MANA_PAYMENT', 'MANALINK', 'BOUNTY_CANCELED'])}
+  from txns t where ${received(
+    ['MANA_PAYMENT', 'MANALINK', 'BOUNTY_CANCELED'],
+    `now() - ${NET_WORTH_MANAGRAM_WINDOW}`
+  )}
   group by t.to_id`
 export const TROPHY_BULK_NET_WORTH = `floor(uphl.balance + uphl.investment_value
   - coalesce(recent_managrams.amount, 0))`
 
-export const TROPHY_FRESH_PORTFOLIO_FILTER = `uphl.last_calculated between
-  now() - make_interval(hours => ${NET_WORTH_SNAPSHOT_MAX_AGE_HOURS}) and now()`
+// No upper bound: now() is the transaction's start, and the portfolio job
+// stamps rows with its own clock, so a row written a moment ago can be ahead.
+export const TROPHY_FRESH_PORTFOLIO_FILTER = `uphl.last_calculated >=
+  now() - make_interval(hours => ${NET_WORTH_SNAPSHOT_MAX_AGE_HOURS})`
 
 // Shared by live trophy stats and nightly ranks. The users row is aliased as person.
 // Rank exclusions apply only to holders, so they are checked separately.

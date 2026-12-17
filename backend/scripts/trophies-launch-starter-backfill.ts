@@ -80,6 +80,8 @@ runScript(async ({ pg }) => {
   const failed = new Set<string>()
   let failedInARow = 0
   const MAX_FAILED_IN_A_ROW = 50
+  // Set when too many fail in a row: workers finish their accounts and stop.
+  let stopped = false
   const startedAt = Date.now()
   const byTrophy: Record<string, number> = Object.fromEntries(
     PRELAUNCH_HELD_LADDER_IDS.map((id) => [id, 0])
@@ -136,10 +138,7 @@ runScript(async ({ pg }) => {
           `Failed ${id}:`,
           error instanceof Error ? error.message : String(error)
         )
-        if (failedInARow >= MAX_FAILED_IN_A_ROW)
-          throw new Error(
-            `${MAX_FAILED_IN_A_ROW} accounts failed in a row, so the run stopped. Fix the cause, then run again: it resumes where it stopped.`
-          )
+        if (failedInARow >= MAX_FAILED_IN_A_ROW) stopped = true
       } finally {
         processed++
       }
@@ -163,7 +162,8 @@ runScript(async ({ pg }) => {
         let next = 0
         await Promise.all(
           Array.from({ length: workers }, async () => {
-            while (next < todo.length) await backfill(todo[next++].id)
+            while (!stopped && next < todo.length)
+              await backfill(todo[next++].id)
           })
         )
         cursor = batch[batch.length - 1].id
@@ -177,20 +177,33 @@ runScript(async ({ pg }) => {
           failed: failed.size,
           perSecond: Math.round((processed / seconds) * 10) / 10,
         })
-        if (processed >= limit) break passLoop
+        if (stopped || processed >= limit) break passLoop
       }
     }
-    console.log(apply ? 'Backfill complete' : 'Dry run complete', {
-      processed,
-      accounts,
-      milestones,
-      byTrophy,
-      seconds: Math.round((Date.now() - startedAt) / 1000),
-    })
+    console.log(
+      stopped
+        ? 'Stopped early'
+        : apply
+        ? 'Backfill complete'
+        : 'Dry run complete',
+      {
+        processed,
+        accounts,
+        milestones,
+        byTrophy,
+        seconds: Math.round((Date.now() - startedAt) / 1000),
+      }
+    )
     if (failed.size) {
       console.error(
         `${failed.size} accounts failed and have no marker; run again to retry them:`,
         [...failed]
+      )
+      process.exitCode = 1
+    }
+    if (stopped) {
+      console.error(
+        `${MAX_FAILED_IN_A_ROW} accounts failed in a row, so the run stopped. Fix the cause, then run again: it resumes where it stopped.`
       )
       process.exitCode = 1
     }
