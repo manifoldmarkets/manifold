@@ -18,7 +18,8 @@ const backfillDefinitions = TROPHY_DEFINITIONS.filter(
 )
 
 // A launch copy preserves progress across retries. With --live we see
-// progress at this account's turn.
+// progress at this account's turn. A dry run (apply false) may run before
+// launch to time the run; it writes nothing and its counts are an estimate.
 export async function backfillStarterTrophies(
   pg: SupabaseDirectClient,
   userId: string,
@@ -26,9 +27,16 @@ export async function backfillStarterTrophies(
   apply: boolean
 ): Promise<TrophyMilestoneRef[] | null> {
   const start = STARTER_TROPHIES_START_TIME
-  if (start === null || !starterTrophiesLaunched())
+  if (start === null || (apply && !starterTrophiesLaunched()))
     throw new Error('Trophies have not launched yet.')
   const launchTime = new Date(start)
+  // Read the stats before taking the account's row lock, so a slow read
+  // never holds up the account's own trades. Until its marker is written,
+  // claim-trophy refuses this account's starter and held ladders, so no
+  // claim can land between this read and the lock below.
+  // A signup can have a pre-launch created_time but commit just after the
+  // snapshot. Its empty history should open claims just like any other.
+  const stats = await getLaunchTrophyStats(launchSnapshot, userId, launchTime)
   return pg.tx(async (tx) => {
     const user = await tx.oneOrNone(
       `select id from users where id = $1 and created_time < $2 for no key update`,
@@ -43,9 +51,6 @@ export async function backfillStarterTrophies(
     )
     if (processed) return null
 
-    // A signup can have a pre-launch created_time but commit just after the
-    // snapshot. Its empty history should open claims just like any other.
-    const stats = await getLaunchTrophyStats(launchSnapshot, userId, launchTime)
     const reached = getClaimableMilestones(stats, [], backfillDefinitions).map(
       ({ definition, milestone }) => ({
         trophy_id: definition.id,

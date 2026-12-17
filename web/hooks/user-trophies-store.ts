@@ -48,6 +48,8 @@ export type UserTrophiesEntry = {
   savePending: boolean
   lastUsed: number
   loadedAt?: number
+  failures?: number // consecutive failed reads
+  failedAt?: number
   // Rewards a claim reported while there was no data, for the next read.
   localRewarded?: UserTrophies['rewarded']
 }
@@ -66,6 +68,15 @@ export type UserTrophiesStoreDeps = {
 
 export const ANON_VIEWER = 'anon'
 const MAX_IDLE = 20
+
+// After failed reads, mounts and focus events wait before reading again:
+// 30 s, doubling to at most 10 minutes. A claim or retry still reads at once.
+export const failureBackoffMs = (failures: number) =>
+  Math.min(30_000 * 2 ** Math.max(failures - 1, 0), 10 * 60_000)
+export const isBackingOff = (entry: { failures?: number; failedAt?: number }) =>
+  !!entry.failures &&
+  entry.failedAt !== undefined &&
+  Date.now() - entry.failedAt < failureBackoffMs(entry.failures)
 
 const claimKey = (c: TrophyClaim) => `${c.trophyId}/${c.milestoneId}`
 
@@ -183,12 +194,15 @@ export function createUserTrophiesStore(deps: UserTrophiesStoreDeps) {
           confirmedPins: pinsBusy ? current.confirmedPins : fresh.pins,
           error: undefined,
           loadedAt: Date.now(),
+          failures: 0,
           localRewarded: undefined,
         })
       })
       .catch((e) => {
         setEntry(key, {
           error: e instanceof Error ? e : new Error(String(e)),
+          failures: (getEntry(key).failures ?? 0) + 1,
+          failedAt: Date.now(),
         })
       })
       .finally(() => {
@@ -202,7 +216,9 @@ export function createUserTrophiesStore(deps: UserTrophiesStoreDeps) {
   }
 
   function loadIfStale(userId: string, key: string, freshMs: number) {
-    const { loadedAt } = getEntry(key)
+    const entry = getEntry(key)
+    if (isBackingOff(entry)) return
+    const { loadedAt } = entry
     if (loadedAt === undefined || Date.now() - loadedAt >= freshMs) {
       void load(userId, key)
     }

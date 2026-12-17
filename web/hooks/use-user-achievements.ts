@@ -2,13 +2,18 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react'
 
 import { APIResponse } from 'common/api/schema'
 import { api } from 'web/lib/api/api'
+import { isBackingOff } from './user-trophies-store'
 
 export type UserAchievements = APIResponse<'get-user-achievements'>
 
 // One user's stats, shared by navigation and the profile.
 //
 // - On mount and focus, reuse the last read within the caller's freshness window.
-// - A failed read keeps the last good stats and reports the error.
+//   A hidden tab doesn't read; it reads when it's shown.
+// - A failed read keeps the last good stats and reports the error. Mounts and
+//   focus then back off before reading again (failureBackoffMs).
+// - These stats are slow to compute for big accounts, so nothing reads them
+//   again after a bet; the navigation's freshness window covers that.
 // - Profiles nobody is showing are kept for a quick return, up to MAX_IDLE.
 
 const FRESH_MS = 30_000
@@ -18,6 +23,8 @@ type Entry = {
   data?: UserAchievements
   error?: Error
   loadedAt?: number
+  failures?: number // consecutive failed reads
+  failedAt?: number
   loading?: Promise<void>
   lastUsed: number
 }
@@ -38,10 +45,19 @@ function loadUserAchievements(userId: string) {
   if (entry.loading) return entry.loading
   const loading = api('get-user-achievements', { userId })
     .then((data) => {
-      setEntry(userId, { data, loadedAt: Date.now(), error: undefined })
+      setEntry(userId, {
+        data,
+        loadedAt: Date.now(),
+        error: undefined,
+        failures: 0,
+      })
     })
     .catch((e) => {
-      setEntry(userId, { error: e instanceof Error ? e : new Error(String(e)) })
+      setEntry(userId, {
+        error: e instanceof Error ? e : new Error(String(e)),
+        failures: (getEntry(userId).failures ?? 0) + 1,
+        failedAt: Date.now(),
+      })
     })
     .finally(() => {
       if (getEntry(userId).loading === loading) {
@@ -98,7 +114,10 @@ export function useUserAchievements(
   useEffect(() => {
     if (!userId) return
     const loadIfStale = () => {
-      const { loadedAt } = getEntry(userId)
+      if (document.visibilityState === 'hidden') return
+      const entry = getEntry(userId)
+      if (isBackingOff(entry)) return
+      const { loadedAt } = entry
       if (loadedAt === undefined || Date.now() - loadedAt >= freshMs) {
         loadUserAchievements(userId)
       }

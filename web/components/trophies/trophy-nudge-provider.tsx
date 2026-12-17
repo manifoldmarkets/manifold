@@ -39,7 +39,7 @@ const MODAL_SETTLE_MS = 1_000
 const MODAL_POLL_MS = 250
 
 export function TrophyNudgeProvider(props: { children: ReactNode }) {
-  const { user, achievements, trophies, ready, loading, refreshAchievements } =
+  const { user, achievements, trophies, ready, loading } =
     useClaimableTrophies(NAV_FRESH_MS)
   const userId = user?.id
   const username = user?.username
@@ -77,11 +77,14 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
     // An in-flight read can predate this bet. Wait for it to settle before
     // taking a new snapshot, including when starter eligibility is still loading.
     if (lastBetTime <= current.lastBetTime || loading) return
+    // Only the Getting Started stats are read again after a bet. The other
+    // ladders' stats are slow to compute for big accounts, so their unlock
+    // toasts wait for the next read in NAV_FRESH_MS (Tod, 17 Dec).
+    if (!hasStarterStats) return
     const refresh = () => {
       current.lastBetTime = lastBetTime
       current.nextRefreshAt = Date.now() + BET_REFRESH_MS
-      refreshAchievements()
-      if (hasStarterStats) void refreshUserTrophies(userId)
+      void refreshUserTrophies(userId)
     }
     const delay = current.nextRefreshAt - Date.now()
     if (delay <= 0) {
@@ -92,7 +95,7 @@ export function TrophyNudgeProvider(props: { children: ReactNode }) {
     // navigation can reschedule the trailing read at the same deadline.
     const timer = setTimeout(refresh, delay)
     return () => clearTimeout(timer)
-  }, [userId, lastBetTime, loading, refreshAchievements, hasStarterStats])
+  }, [userId, lastBetTime, loading, hasStarterStats])
 
   // Opening markets counts for Markets Viewed, and no bet follows to trigger
   // a read. So while a Markets Viewed milestone is left, read the Getting

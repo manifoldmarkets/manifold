@@ -1,5 +1,3 @@
-import { chunk } from 'lodash'
-
 import { ENV } from 'common/envs/constants'
 import {
   PRELAUNCH_HELD_LADDER_IDS,
@@ -18,9 +16,15 @@ runScript(async ({ pg }) => {
     throw new Error(
       `Set NEXT_PUBLIC_FIREBASE_ENV to ${destination} to use the destination's launch time.`
     )
+  const apply = process.argv.includes('--apply')
   const start = STARTER_TROPHIES_START_TIME
-  if (start === null || !starterTrophiesLaunched())
+  // A dry run can run before launch to time the run and count accounts.
+  if (start === null || (apply && !starterTrophiesLaunched()))
     throw new Error('Trophies have not launched yet.')
+  if (!starterTrophiesLaunched())
+    console.log(
+      'Before launch: a dry run only. Counts are an estimate of progress so far.'
+    )
   // Read starter, streak and league stats from the same launch copy or
   // live database. Member and Bring a Friend are always skipped. For
   // other steps with --live, progress up to the account's turn counts as
@@ -32,18 +36,33 @@ runScript(async ({ pg }) => {
     throw new Error(
       'Set TROPHY_STARTER_LAUNCH_DATABASE_URL to a read-only copy of the database at launch, or pass --live to read live stats (see the trophies README).'
     )
-  const concurrency = connectionString ? 3 : 8
+  // Most of each account's time is spent waiting on round trips, so more
+  // accounts at once shortens the run. Recently active accounts have heavier
+  // stats and go first at a lower setting. Each account in flight uses up to
+  // two connections of the script's pool of 40.
+  const option = (name: string) =>
+    process.argv.find((arg) => arg.startsWith(`--${name}=`))?.split('=')[1]
+  const concurrency = Math.min(
+    Math.max(Number(option('concurrency') ?? (connectionString ? 3 : 16)), 1),
+    20
+  )
+  // Stop after this many accounts, e.g. to time a dry run on 100.
+  const limit = Number(option('limit') ?? Infinity)
+  if (!Number.isFinite(concurrency) || !(limit > 0))
+    throw new Error('--concurrency and --limit take positive numbers.')
   const snapshot = connectionString
     ? pgp({ connectionString, max: concurrency })
     : null
   const source = snapshot ?? pg
   const launch = new Date(start)
-  const apply = process.argv.includes('--apply')
   // A dry run writes no markers, so it remembers whom it has counted.
   const counted = new Set<string>()
   let cursor: string | null = null
   let accounts = 0
   let milestones = 0
+  let processed = 0
+  const failed: string[] = []
+  const startedAt = Date.now()
   const byTrophy: Record<string, number> = Object.fromEntries(
     PRELAUNCH_HELD_LADDER_IDS.map((id) => [id, 0])
   )
@@ -72,11 +91,33 @@ runScript(async ({ pg }) => {
     }
     await assertStarterStatsReadable(source)
     const passes = [
-      // numeric: lastBetTime can hold fractional milliseconds.
-      `(u.data->>'lastBetTime')::numeric >= extract(epoch from now() - interval '30 days') * 1000`,
-      'true',
+      {
+        // numeric: lastBetTime can hold fractional milliseconds.
+        where: `(u.data->>'lastBetTime')::numeric >= extract(epoch from now() - interval '30 days') * 1000`,
+        workers: Math.min(concurrency, 8),
+      },
+      { where: 'true', workers: concurrency },
     ]
-    for (const pass of passes) {
+    const backfill = async (id: string) => {
+      try {
+        const recorded = await backfillStarterTrophies(pg, id, source, apply)
+        if (!recorded) return
+        accounts++
+        milestones += recorded.length
+        for (const { trophyId } of recorded)
+          byTrophy[trophyId] = (byTrophy[trophyId] ?? 0) + 1
+      } catch (error) {
+        // Keep going: the account has no marker, so a rerun retries it.
+        failed.push(id)
+        console.error(
+          `Failed ${id}:`,
+          error instanceof Error ? error.message : String(error)
+        )
+      } finally {
+        processed++
+      }
+    }
+    passLoop: for (const { where: pass, workers } of passes) {
       cursor = null
       for (;;) {
         const batch: { id: string }[] = await pg.manyOrNone(
@@ -87,33 +128,45 @@ runScript(async ({ pg }) => {
           [cursor, launch]
         )
         if (!batch.length) break
-        const todo = batch.filter(({ id }) => !counted.has(id))
+        const todo = batch
+          .filter(({ id }) => !counted.has(id))
+          .slice(0, limit - processed)
         if (!apply) for (const { id } of todo) counted.add(id)
-        for (const group of chunk(todo, concurrency)) {
-          const results = await Promise.allSettled(
-            group.map(({ id }) =>
-              backfillStarterTrophies(pg, id, source, apply)
-            )
-          )
-          for (const result of results) {
-            if (result.status === 'rejected') throw result.reason
-            const recorded = result.value
-            if (!recorded) continue
-            accounts++
-            milestones += recorded.length
-            for (const { trophyId } of recorded)
-              byTrophy[trophyId] = (byTrophy[trophyId] ?? 0) + 1
-          }
-        }
+        // A steady pool of workers, so one slow account holds up no others.
+        let next = 0
+        await Promise.all(
+          Array.from({ length: workers }, async () => {
+            while (next < todo.length) await backfill(todo[next++].id)
+          })
+        )
         cursor = batch[batch.length - 1].id
-        console.log({ apply, cursor, accounts, milestones })
+        const seconds = (Date.now() - startedAt) / 1000
+        console.log({
+          apply,
+          cursor,
+          processed,
+          accounts,
+          milestones,
+          failed: failed.length,
+          perSecond: Math.round((processed / seconds) * 10) / 10,
+        })
+        if (processed >= limit) break passLoop
       }
     }
     console.log(apply ? 'Backfill complete' : 'Dry run complete', {
+      processed,
       accounts,
       milestones,
       byTrophy,
+      seconds: Math.round((Date.now() - startedAt) / 1000),
     })
+    if (failed.length) {
+      console.error(
+        `${failed.length} accounts failed and have no marker; run again to retry them:`,
+        failed
+      )
+      process.exitCode = 1
+    }
   } finally {
     await snapshot?.$pool.end()
   }

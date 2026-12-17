@@ -62,7 +62,7 @@ jest.mock('common/trophies', () => {
   }
 })
 
-import { claimTrophy } from 'api/claim-trophy'
+import { claimTrophy, clearClaimStatsCache } from 'api/claim-trophy'
 import { loadUserAchievements } from 'api/get-user-achievements'
 import { getUserTrophies } from 'api/get-user-trophies'
 import { setPushToken } from 'api/push-token'
@@ -190,12 +190,12 @@ beforeAll(async () => {
     create table user_stats_baseline (user_id text primary key, trades int);
     create table user_referrals_profit (id text, total_referrals int, total_referred_profit numeric);
     create table contract_comments (comment_id text primary key, contract_id text not null, user_id text, data jsonb);
-    create table old_posts (id text primary key);
+    create table old_posts (id text primary key, visibility text default 'public');
     create table old_post_comments (comment_id text, post_id text not null, user_id text, data jsonb);
     create table user_contract_metrics (user_id text, contract_id text, answer_id text, profit numeric, data jsonb);
     create table contracts (
       id text primary key, token text not null, creator_id text, resolution text,
-      visibility text, deleted boolean, unique_bettor_count int, mechanism text, data jsonb, close_time timestamptz
+      visibility text default 'public', deleted boolean, unique_bettor_count int, mechanism text, data jsonb, close_time timestamptz
     );
     create table answers (id text primary key, contract_id text, resolution text);
     create table charity_giveaway_tickets (
@@ -289,6 +289,9 @@ afterAll(async () => {
 
 let betId = 0
 beforeEach(async () => {
+  // Claims reuse stats for a minute, so a test can leave a queued mock unused.
+  clearClaimStatsCache()
+  jest.mocked(loadUserAchievements).mockReset()
   await db.exec(`
     delete from user_portfolio_history_latest;
     delete from trophy_rank_state;
@@ -620,7 +623,7 @@ describe('the trophy launch backfill', () => {
     await addUser('old', { createdTime: START - 10 * DAY })
     for (const day of [-3, -2, -1]) await bet('old', 'm1', 10, day)
     await rows(
-      `insert into private_users values ('old', '{"pushToken":"device"}')`
+      `insert into private_users values ('old', '{"pushToken":"ExponentPushToken[device]"}')`
     )
     const run = (apply: boolean) =>
       backfillStarterTrophies(pg(), 'old', pg(), apply)
@@ -678,7 +681,7 @@ describe('the trophy launch backfill', () => {
       insert into contracts (id, token, creator_id, visibility, unique_bettor_count, mechanism)
         values ('question', 'MANA', 'old', 'public', 5, 'cpmm-1');
       insert into group_members select 'g' || i, 'old' from generate_series(1, 3) i;
-      insert into private_users values ('old', '{"pushToken":"device","learnSteps":["quests","loan-chest"]}');
+      insert into private_users values ('old', '{"pushToken":"ExponentPushToken[device]","learnSteps":["quests","loan-chest"]}');
     `)
     await rows(
       `insert into contract_bets (bet_id, user_id, contract_id, amount, created_time, data)
@@ -850,7 +853,7 @@ describe('the trophy launch backfill', () => {
     try {
       await rows(`insert into private_users values ('old', '{}')`)
       await setPushToken(
-        { pushToken: 'after-launch' },
+        { pushToken: 'ExponentPushToken[after-launch]' },
         { uid: 'old' } as never,
         {} as never
       )
@@ -939,7 +942,7 @@ describe('starter stats', () => {
     await addUser('visitor')
     await bet('u', 'm1', 10, 0)
     await db.exec(`
-      insert into private_users (id, data) values ('u', '{"pushToken": "device"}');
+      insert into private_users (id, data) values ('u', '{"pushToken": "ExponentPushToken[device]"}');
       insert into membership_payments (user_id, rail, tier, kind, amount_mana, period_start, period_end, external_id)
         values ('u', 'mana', 'basic', 'start', 500, now(), now() + interval '30 days', 'payment');
     `)
@@ -1617,6 +1620,43 @@ describe('other trophies', () => {
     expect(await freezesOf('u')).toBe(1)
     expect(Object.keys(await prizeRows('u', 'net-worth'))).toEqual(['minnow'])
   })
+
+  it('leaves mana received by managram in the last 7 days out of Net Worth', async () => {
+    await addUser('u')
+    await addUser('lender')
+    await rows(
+      "insert into user_portfolio_history_latest (user_id, balance, investment_value) values ('u', 3000, 0)"
+    )
+    const send = (
+      category: string,
+      from: string,
+      to: string,
+      amount: number,
+      age = '1 day',
+      token = 'M$'
+    ) =>
+      rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token, created_time)
+        values (${amount}, '${category}', '${from}', 'USER', '${to}', 'USER', '${token}',
+          now() - interval '${age}')`)
+    // A recent managram or manalink is left out: 3000 - 400 - 200 = 2400.
+    await send('MANA_PAYMENT', 'lender', 'u', 400)
+    await send('MANALINK', 'lender', 'u', 200)
+    // Not left out: an old managram, other tokens, self-sends, other categories.
+    await send('MANA_PAYMENT', 'lender', 'u', 5000, '8 days')
+    await send('MANA_PAYMENT', 'lender', 'u', 5000, '1 day', 'CASH')
+    await send('MANA_PAYMENT', 'u', 'u', 5000)
+    await send('BETTING_STREAK_BONUS', 'lender', 'u', 5000)
+    await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
+      code: 403,
+    })
+    expect(await loadLive('u')).toMatchObject({ netWorth: 2400 })
+    // Sending mana on nets it out, never below zero.
+    await send('MANA_PAYMENT', 'u', 'lender', 150)
+    expect(await loadLive('u')).toMatchObject({ netWorth: 2550 })
+    await send('MANA_PAYMENT', 'u', 'lender', 10000)
+    const { newlyClaimed } = await claim('u', 'net-worth', 'minnow')
+    expect(newlyClaimed.map((c) => c.milestoneId)).toEqual(['minnow'])
+  })
 })
 
 describe('showcase pins', () => {
@@ -2086,6 +2126,12 @@ describe('nightly trophy ranks', () => {
       insert into old_posts values ('post');
       insert into old_post_comments
         select 'post-comment-' || i, 'post', 'maker', '{}'::jsonb from generate_series(1, 3) i;
+      -- Likes on unlisted markets and posts don't count.
+      insert into contracts (id, creator_id, token, mechanism, visibility)
+        values ('unlisted-market', 'other-author', 'MANA', 'cpmm-1', 'unlisted');
+      insert into contract_comments values ('unlisted-market-comment', 'unlisted-market', 'maker', '{}');
+      insert into old_posts values ('unlisted-post', 'unlisted');
+      insert into old_post_comments values ('unlisted-post-comment', 'unlisted-post', 'maker', '{}');
       insert into old_post_comments values
         ('hidden-post-comment', 'post', 'maker', '{"hidden":true}'), ('deleted-post-comment', 'post', 'maker', '{"deleted":true}'),
         ('other-post-comment', 'post', 'other-author', '{}'), ('missing-parent-comment', 'missing', 'maker', '{}');
@@ -2375,6 +2421,28 @@ describe('trophy prizes', () => {
     expect(await grantRows('old')).toEqual([])
   })
 
+  it('reuses claim stats from the last minute only when they reach the milestone', async () => {
+    const rookie = trophies.TROPHY_DEFINITIONS.find(
+      (d) => d.id === 'total-trades'
+    )!.milestones[0].threshold
+    await addOldUser('old')
+    await claim('old', 'total-trades', 'rookie')
+    await claim('old', 'total-trades', 'dabbler')
+    expect(loadUserAchievements).toHaveBeenCalledTimes(1)
+
+    await addOldUser('low')
+    withTrades(rookie)
+    await claim('low', 'total-trades', 'rookie')
+    withTrades(250)
+    const result = await enthusiast('low')
+    expect(result.newlyClaimed.map((c) => c.milestoneId)).toEqual([
+      'dabbler',
+      'regular',
+      'enthusiast',
+    ])
+    expect(loadUserAchievements).toHaveBeenCalledTimes(3)
+  })
+
   it('pays an existing account mana, freezes and membership days, once', async () => {
     await addOldUser('old')
     const result = await enthusiast('old')
@@ -2601,7 +2669,7 @@ describe('trophy prizes', () => {
   it('holds Getting Started freezes to the same limit', async () => {
     await addUser('u', { data: { streakForgiveness: 30 } })
     await rows(
-      `insert into private_users (id, data) values ('u', '{"pushToken": "token"}')`
+      `insert into private_users (id, data) values ('u', '{"pushToken": "ExponentPushToken[token]"}')`
     )
     const result = await claim('u', 'starter-push', 'stay-in-the-loop')
     expect(result.prize).toMatchObject({ mana: 500, freezes: 0 })
@@ -3015,7 +3083,7 @@ describe('trophy prizes', () => {
       )
     const pushOn = (uid: string) =>
       rows(
-        `insert into private_users (id, data) values ($1, '{"pushToken": "device"}')`,
+        `insert into private_users (id, data) values ($1, '{"pushToken": "ExponentPushToken[device]"}')`,
         [uid]
       )
 

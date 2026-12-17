@@ -1,7 +1,35 @@
 import { NET_WORTH_SNAPSHOT_MAX_AGE_HOURS } from 'common/trophies'
 
+// Net Worth leaves out mana received by managram or manalink in this window,
+// less what the account sent the same way and never below zero, so borrowed
+// mana can't claim a tier and then be sent back (Tod, 17 Dec). In effect a
+// gift counts once it has been held 7 days. Bounty awards (one a week on
+// prod) and transfers made through trades are not covered.
+export const NET_WORTH_MANAGRAM_WINDOW = `interval '7 days'`
+const RECENT_MANAGRAM = `t.category in ('MANA_PAYMENT', 'MANALINK')
+  and t.token = 'M$' and t.amount > 0 and t.to_id <> t.from_id
+  and t.created_time > now() - ${NET_WORTH_MANAGRAM_WINDOW}`
+
 // Floor the sum in Postgres before a numeric can round up in JavaScript.
-export const TROPHY_SNAPSHOT_NET_WORTH = `floor(uphl.balance + uphl.investment_value)`
+// One account at a time: the portfolio row is aliased uphl.
+export const TROPHY_SNAPSHOT_NET_WORTH = `floor(uphl.balance + uphl.investment_value - (
+  select greatest(coalesce(sum(
+    case when t.to_id = uphl.user_id then t.amount else -t.amount end), 0), 0)
+  from txns t
+  where ${RECENT_MANAGRAM}
+    and (t.to_id = uphl.user_id or t.from_id = uphl.user_id)))`
+
+// Every account at once (nightly ranks and peaks). Left join this as
+// recent_managrams on user_id, then use TROPHY_BULK_NET_WORTH.
+export const TROPHY_RECENT_MANAGRAMS_BY_USER = `select user_id,
+    greatest(sum(delta), 0) as amount
+  from (
+    select t.to_id as user_id, t.amount as delta from txns t where ${RECENT_MANAGRAM}
+    union all
+    select t.from_id, -t.amount from txns t where ${RECENT_MANAGRAM}
+  ) recent group by user_id`
+export const TROPHY_BULK_NET_WORTH = `floor(uphl.balance + uphl.investment_value
+  - coalesce(recent_managrams.amount, 0))`
 
 export const TROPHY_FRESH_PORTFOLIO_FILTER = `uphl.last_calculated between
   now() - make_interval(hours => ${NET_WORTH_SNAPSHOT_MAX_AGE_HOURS}) and now()`
@@ -34,17 +62,20 @@ export const trophyLikedCommentsQuery = (scope: 'user' | 'all') => `
   )
   select r.content_owner_id as user_id, count(*) as value
   from liked_ids r
+  -- Only comments on public markets and posts count, where likes traded
+  -- between two accounts can be seen and reported (Tod, 17 Dec).
   where exists (
     select 1 from contract_comments cc
     join contracts c on c.id = cc.contract_id
     where cc.comment_id = r.content_id and cc.user_id = r.content_owner_id
-      and not coalesce(c.deleted, false)
+      and c.visibility = 'public' and not coalesce(c.deleted, false)
       and not coalesce((cc.data->>'deleted')::boolean, false)
       and not coalesce((cc.data->>'hidden')::boolean, false)
   ) or exists (
     select 1 from old_post_comments pc
     join old_posts p on p.id = pc.post_id
     where pc.user_id = r.content_owner_id and pc.comment_id = r.content_id
+      and p.visibility = 'public'
       and not coalesce((pc.data->>'deleted')::boolean, false)
       and not coalesce((pc.data->>'hidden')::boolean, false)
   )
