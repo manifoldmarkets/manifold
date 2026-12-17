@@ -1642,11 +1642,13 @@ describe('other trophies', () => {
       rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token, created_time)
         values (${amount}, '${category}', '${from}', 'USER', '${to}', 'USER', '${token}',
           now() - interval '${age}')`)
-    // Own 2,000, plus 1,000 lent by managram, manalink and bounty award.
+    // Own 2,000, plus 1,000 lent by managram, manalink, bounty award and a
+    // cancelled bounty someone else topped up.
     await snapshot(3000)
     await send('MANA_PAYMENT', 'lender', 'u', 400)
     await send('MANALINK', 'lender', 'u', 200)
-    await send('BOUNTY_AWARDED', 'bounty-market', 'u', 400)
+    await send('BOUNTY_AWARDED', 'bounty-market', 'u', 250)
+    await send('BOUNTY_CANCELED', 'bounty-market', 'u', 150)
     // Not left out: an old gift still held, other tokens, self-sends, other categories.
     await send('MANA_PAYMENT', 'lender', 'u', 5000, '8 days')
     await send('MANA_PAYMENT', 'lender', 'u', 5000, '1 day', 'CASH')
@@ -1799,6 +1801,34 @@ describe('nightly trophy ranks', () => {
     // Ranked on the snapshot too, not the balance with the proceeds.
     expect((await trophiesOf('seller')).ranks).toEqual([
       { trophyId: 'net-worth', rank: 1, value: 400000 },
+    ])
+  })
+
+  it("leaves this week's managrams, manalinks and cancelled bounties out of nightly peaks and ranks", async () => {
+    await addUser('u', { data: { lastBetTime: Date.now() - DAY } })
+    await addUser('lender')
+    await db.exec(`
+      insert into user_portfolio_history_latest (user_id, balance, investment_value)
+        values ('u', 400000, 0);
+      insert into txns (amount, category, from_id, from_type, to_id, to_type, token, created_time)
+      values
+        (100000, 'MANA_PAYMENT', 'lender', 'USER', 'u', 'USER', 'M$', now() - interval '1 day'),
+        (20000, 'MANALINK', 'lender', 'USER', 'u', 'USER', 'M$', now() - interval '1 day'),
+        (30000, 'BOUNTY_CANCELED', 'm1', 'CONTRACT', 'u', 'USER', 'M$', now() - interval '1 day'),
+        (10000, 'BOUNTY_AWARDED', 'm1', 'CONTRACT', 'u', 'USER', 'M$', now() - interval '1 day'),
+        (50000, 'MANA_PAYMENT', 'lender', 'USER', 'u', 'USER', 'M$', now() - interval '8 days'),
+        (40000, 'MANA_PAYMENT', 'u', 'USER', 'lender', 'USER', 'M$', now() - interval '1 hour');
+    `)
+    await updateTrophyRanks()
+    // 400,000 less 150,000 received this week. Bounty awards are left out of
+    // the nightly sum only, and what was sent on is never added back.
+    expect(
+      await rows(
+        "select peak_net_worth from user_net_worth_peaks where user_id = 'u'"
+      )
+    ).toEqual([{ peak_net_worth: 250000 }])
+    expect((await trophiesOf('u')).ranks).toEqual([
+      { trophyId: 'net-worth', rank: 1, value: 250000 },
     ])
   })
 

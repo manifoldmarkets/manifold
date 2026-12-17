@@ -1,7 +1,8 @@
 import { NET_WORTH_SNAPSHOT_MAX_AGE_HOURS } from 'common/trophies'
 
 // Net Worth leaves out mana that other accounts sent this one in the last
-// 7 days, so mana lent for a claim doesn't count (Tod, 17 Dec). A gift
+// 7 days (managrams, manalinks, bounty awards and cancelled bounties, which
+// anyone can top up), so mana lent for a claim doesn't count (Tod, 17 Dec). A gift
 // counts once it has been held 7 days. Only receipts count, never what the
 // account sent on: the snapshot can be an hour old, and a later send would
 // cancel a receipt the snapshot still holds.
@@ -18,14 +19,20 @@ const received = (categories: string[]) => `t.category in (${categories
 export const TROPHY_SNAPSHOT_NET_WORTH = `floor(uphl.balance + uphl.investment_value - coalesce((
   select sum(t.amount) from txns t
   where t.to_id = uphl.user_id
-    and ${received(['MANA_PAYMENT', 'MANALINK', 'BOUNTY_AWARDED'])}), 0))`
+    and ${received([
+      'MANA_PAYMENT',
+      'MANALINK',
+      'BOUNTY_AWARDED',
+      'BOUNTY_CANCELED',
+    ])}), 0))`
 
 // Every account at once (nightly ranks and peaks, which pay nothing). Left
 // join this as recent_managrams on user_id, then use TROPHY_BULK_NET_WORTH.
 // Bounty awards are left out here: they would scan 100k+ rows every night.
+// Cancelled bounties are rare (819 rows on prod), so they stay in.
 export const TROPHY_RECENT_MANAGRAMS_BY_USER = `select t.to_id as user_id,
     sum(t.amount) as amount
-  from txns t where ${received(['MANA_PAYMENT', 'MANALINK'])}
+  from txns t where ${received(['MANA_PAYMENT', 'MANALINK', 'BOUNTY_CANCELED'])}
   group by t.to_id`
 export const TROPHY_BULK_NET_WORTH = `floor(uphl.balance + uphl.investment_value
   - coalesce(recent_managrams.amount, 0))`
