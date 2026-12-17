@@ -15,7 +15,6 @@ import {
   isAdminId,
   isHouseApiKeyAccountId,
   isModId,
-  isSweepstakesModId,
 } from 'common/envs/constants'
 import {
   getUnbannedPrivateUserByKey,
@@ -47,8 +46,10 @@ export type AuthedUser = {
   creds: JwtCredentials | KeyCredentials
 }
 
-// Staff overrides and money actions need a signed-in website session.
-// An API key alone is not enough: keys sit in bots and scripts and can leak.
+// An API key is an ordinary key, whoever holds it. Admins and mods can use one
+// to trade, create markets and comment like anyone else, but it carries none
+// of their powers: staff overrides and money actions need a signed-in website
+// session. Keys sit in bots and scripts and can leak.
 export const requireSignedInSession = (auth: AuthedUser, action: string) => {
   if (auth.creds.kind !== 'jwt') {
     throw new APIError(403, `Sign in on the website to ${action}.`)
@@ -59,8 +60,10 @@ export const requireSignedInSession = (auth: AuthedUser, action: string) => {
 export const hasModeratorSession = (auth: AuthedUser) =>
   auth.creds.kind === 'jwt' && (isAdminId(auth.uid) || isModId(auth.uid))
 
-// Even a fresh house key must not reach staff or sensitive account routes.
-// Handlers still check roles. Mixed routes check the session at the override.
+// Routes no key can call, a fresh house key included: staff routes and
+// sensitive account routes. Handlers still check roles. Mixed routes, where
+// staff can do more than the creator or member, check the session at the
+// override with requireSignedInSession or hasModeratorSession.
 export const requiresSignedInSession = (name: APIPath) =>
   name.startsWith('admin-') || SIGNED_IN_SESSION_ONLY.has(name)
 
@@ -120,19 +123,24 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   'update-mod-report',
 ])
 
-// Staff sign in on the website. House scripts can use short-lived keys
-// for market creation, subject to the same session checks as other keys.
-const isStaffId = (userId: string) =>
-  isAdminId(userId) || isModId(userId) || isSweepstakesModId(userId)
+// The admin routes the perp creation scripts call with a key. Only a house
+// account's short-lived key gets in. Any other admin's key is refused here,
+// as on every other admin route.
+const HOUSE_KEY_ROUTES: ReadonlySet<APIPath> = new Set<APIPath>([
+  'create-perp',
+  'get-known-oracle-feeds',
+])
 
-const STAFF_KEY_REFUSED =
-  "Admin and mod accounts can't use API keys. Sign in on the website, or use a separate account for bots."
+export const keyRefusedOnRoute = (name: APIPath, uid: string) =>
+  requiresSignedInSession(name) ||
+  (HOUSE_KEY_ROUTES.has(name) && !isHouseApiKeyAccountId(uid))
+
 const HOUSE_KEY_EXPIRED = `House account API keys work for ${HOUSE_API_KEY_LIFETIME_HOURS} hours. Make a new one in settings.`
 
-// lookupUser throws 403 only for valid credentials it refuses (a staff key, or
-// an expired house key).
-// Say so even on routes that allow anonymous calls, rather than quietly
-// answering as signed out. Missing or unknown credentials stay anonymous there.
+// lookupUser throws 403 only for a valid credential it refuses: an expired
+// house key. Say so even on routes that allow anonymous calls, rather than
+// quietly answering as signed out. Missing or unknown credentials stay
+// anonymous there.
 const isRefusedCredential = (e: unknown) =>
   e instanceof APIError && e.code === 403
 
@@ -223,20 +231,17 @@ const lookupUserInner = async (creds: Credentials): Promise<AuthedUser> => {
           'No private user exists with the provided API key.'
         )
       }
-      // Name the account, never the key. House keys expire whether or not the
-      // account is still an admin.
-      if (isHouseApiKeyAccountId(uid)) {
-        if (!(await isApiKeyFresh(key, HOUSE_API_KEY_LIFETIME_HOURS))) {
-          log.warn('Refused an expired house account API key', {
-            uid,
-          })
-          throw new APIError(403, HOUSE_KEY_EXPIRED)
-        }
-      } else if (isStaffId(uid)) {
-        log.warn('Refused API key for an admin or mod account', {
+      // A house key reaches the perp creation routes, so it lasts a day. It
+      // expires whether or not the account is still an admin. Name the
+      // account in the log, never the key.
+      if (
+        isHouseApiKeyAccountId(uid) &&
+        !(await isApiKeyFresh(key, HOUSE_API_KEY_LIFETIME_HOURS))
+      ) {
+        log.warn('Refused an expired house account API key', {
           uid,
         })
-        throw new APIError(403, STAFF_KEY_REFUSED)
+        throw new APIError(403, HOUSE_KEY_EXPIRED)
       }
       return { uid, creds }
     }
@@ -329,7 +334,10 @@ export const typedEndpoint = <N extends APIPath>(
     } catch (e) {
       if (authRequired || isRefusedCredential(e)) return next(e)
     }
-    if (authUser?.creds.kind === 'key' && requiresSignedInSession(name)) {
+    if (
+      authUser?.creds.kind === 'key' &&
+      keyRefusedOnRoute(name, authUser.uid)
+    ) {
       return next(
         new APIError(403, 'Sign in on the website to do this. API keys cannot.')
       )

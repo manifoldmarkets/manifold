@@ -1,5 +1,6 @@
-// Staff keys are refused at lookup except for short-lived house keys.
-// Session-only routes must refuse those keys too.
+// An admin's or mod's key is an ordinary key: it works on ordinary routes and
+// carries no staff powers. Session-only routes refuse every key, and the perp
+// creation routes take only a house account's short-lived key.
 jest.mock('firebase-admin', () => ({
   auth: () => ({
     verifyIdToken: jest.fn(async () => ({ user_id: 'admin' })),
@@ -72,10 +73,7 @@ const KEYS: Record<string, string> = {
   'key-house': 'house',
   'key-house-not-admin': 'house-not-admin',
 }
-const REFUSED = expect.objectContaining({
-  code: 403,
-  message: expect.stringContaining("Admin and mod accounts can't use API keys"),
-})
+const STAFF_KEYS = ['Key key-admin', 'Key key-mod', 'Key key-sweepstakes-mod']
 const EXPIRED = expect.objectContaining({
   code: 403,
   message: expect.stringContaining('House account API keys work for'),
@@ -215,10 +213,41 @@ describe('house accounts', () => {
 
   it("don't add a query for anyone else's key", async () => {
     await lookup('Key key-user')
-    await expect(lookup('Key key-admin')).rejects.toEqual(REFUSED)
+    await lookup('Key key-admin')
     expect(isApiKeyFresh).not.toHaveBeenCalled()
   })
 })
+
+it.each([
+  [
+    'create-perp',
+    {
+      question: 'Price?',
+      oracleFeedId: 'btc-usd',
+      maxLeverage: 5,
+      maxFundingRate: 0.01,
+      fundingSensitivity: 1,
+      maxOraclePriceAgeMs: 5000,
+      subsidyLong: 100,
+      subsidyShort: 100,
+    },
+  ],
+  ['get-known-oracle-feeds', {}],
+] as const)(
+  '%s takes a house key or a session, and no other key',
+  async (name, props) => {
+    for (const key of ['Key key-user', ...STAFF_KEYS]) {
+      const { handler, next } = await call(name, key, props)
+      expect(handler).not.toHaveBeenCalled()
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ code: 403 }))
+    }
+    for (const allowed of ['Key key-house', 'Bearer session']) {
+      const { handler, next } = await call(name, allowed, props)
+      expect(next).not.toHaveBeenCalled()
+      expect(handler).toHaveBeenCalledTimes(1)
+    }
+  }
+)
 
 it.each([
   ['ban-user', { userId: 'other', bans: { posting: true } }],
@@ -266,9 +295,9 @@ it.each([
   ['get-openrouter-lab-classifications', {}],
   ['update-post-comment', { postId: 'p', commentId: 'c', hidden: true }],
 ] as const)(
-  '%s stops both keys before the handler and admits sessions',
+  '%s stops every key before the handler and admits sessions',
   async (name, props) => {
-    for (const key of ['Key key-user', 'Key key-house']) {
+    for (const key of ['Key key-user', 'Key key-house', ...STAFF_KEYS]) {
       const { handler, next } = await call(name, key, props)
       expect(handler).not.toHaveBeenCalled()
       expect(next).toHaveBeenCalledWith(expect.objectContaining({ code: 403 }))
@@ -282,7 +311,7 @@ it.each([
 it('requires a session before deleting the account', async () => {
   const remove = (auth: string) =>
     invoke('me/delete', deleteMe, auth, { username: 'user' })
-  for (const key of ['Key key-user', 'Key key-house']) {
+  for (const key of ['Key key-user', 'Key key-house', ...STAFF_KEYS]) {
     expect(await remove(key)).toHaveBeenCalledWith(
       expect.objectContaining({ code: 403 })
     )
@@ -300,7 +329,7 @@ it('requires a session before deleting the account', async () => {
 it('requires a session before reclaiming a device', async () => {
   const register = (auth: string) =>
     invoke('set-push-token', setPushToken, auth, { pushToken: 'device' })
-  for (const key of ['Key key-user', 'Key key-house']) {
+  for (const key of ['Key key-user', 'Key key-house', ...STAFF_KEYS]) {
     expect(await register(key)).toHaveBeenCalledWith(
       expect.objectContaining({ code: 403 })
     )
@@ -347,22 +376,60 @@ it("accepts an ordinary account's key", async () => {
 })
 
 it.each(['admin', 'mod', 'sweepstakes-mod'])(
-  "refuses a %s account's key with a 403",
+  "accepts a %s account's key as an ordinary key",
   async (account) => {
-    await expect(lookup(`Key key-${account}`)).rejects.toEqual(REFUSED)
+    const authed = await lookup(`Key key-${account}`)
+    expect(authed.uid).toBe(account)
+    // Handlers read this to keep staff powers off keys.
+    expect(authed.creds.kind).toBe('key')
 
-    const { handler, next } = await call('me', `Key key-${account}`)
-    expect(handler).not.toHaveBeenCalled()
-    expect(next).toHaveBeenCalledWith(REFUSED)
+    for (const [name, props] of [
+      ['me', {}],
+      ['bet', { contractId: 'c', amount: 10, outcome: 'YES' }],
+      ['comment', { contractId: 'c', markdown: 'hello' }],
+      [
+        'market',
+        {
+          question: 'Who wins?',
+          outcomeType: 'BINARY',
+          liquidityTier: 100,
+          initialProb: 50,
+        },
+      ],
+    ] as const) {
+      const { handler, next } = await call(name, `Key key-${account}`, props)
+      expect(next).not.toHaveBeenCalled()
+      expect(handler).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          uid: account,
+          creds: expect.objectContaining({ kind: 'key' }),
+        }),
+        expect.anything()
+      )
+    }
   }
 )
 
-it('logs the refused account but never the key', async () => {
-  await expect(lookup('Key key-admin')).rejects.toEqual(REFUSED)
-  expect(log.warn).toHaveBeenCalledWith(
-    expect.any(String),
-    expect.objectContaining({ uid: 'admin' })
-  )
+it.each(['admin', 'mod', 'sweepstakes-mod'])(
+  "refuses a %s account's key on admin routes",
+  async (account) => {
+    for (const name of ['admin-delete-user', 'get-user-info'] as const) {
+      const { handler, next } = await call(name, `Key key-${account}`, {
+        userId: 'other',
+      })
+      expect(handler).not.toHaveBeenCalled()
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ code: 403 }))
+    }
+  }
+)
+
+it("logs an admin's key request, but never the key", async () => {
+  await lookup('Key key-admin')
+  expect(log.info).toHaveBeenCalledWith('Admin request', {
+    adminUid: 'admin',
+    authKind: 'key',
+  })
   const logged = JSON.stringify([
     jest.mocked(log.warn).mock.calls,
     jest.mocked(log.info).mock.calls,
@@ -385,10 +452,14 @@ it("keeps an admin's website session working and logged", async () => {
   expect(handler).toHaveBeenCalledTimes(1)
 })
 
-it('refuses a staff key even on routes that allow anonymous calls', async () => {
-  const { handler, next } = await call('comments', 'Key key-admin')
-  expect(handler).not.toHaveBeenCalled()
-  expect(next).toHaveBeenCalledWith(REFUSED)
+it('answers a staff key as that account on routes that allow anonymous calls', async () => {
+  const { handler, next } = await call('comments', 'Key key-mod')
+  expect(next).not.toHaveBeenCalled()
+  expect(handler).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ uid: 'mod' }),
+    expect.anything()
+  )
 })
 
 it('still answers an unknown key as signed out on those routes', async () => {
