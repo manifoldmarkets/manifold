@@ -125,6 +125,7 @@ import type { BdlOperatorPanel } from 'common/bdl/operator-panel'
 import { KickoffAdminView, KickoffMode } from 'common/sports-kickoff-liquidity'
 import { ScorePollingPanel } from 'common/sports-score-polling'
 import type { SportsProviderUsage } from 'common/sports-provider-usage'
+import type { DailyTopicStatus } from '../daily-topic'
 import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { LEARN_STEPS } from '../learn-steps'
@@ -3667,6 +3668,14 @@ export const API = (_apiTypeCheck = {
         userId: z.string().optional(),
       })
       .strict(),
+  },
+  'get-daily-topic-quest': {
+    method: 'GET',
+    visibility: 'private',
+    authed: true,
+    cache: 'private, no-store',
+    props: z.object({}).strict(),
+    returns: {} as { topic: DailyTopicStatus | null },
   },
   'get-browse-personalization': {
     method: 'GET',

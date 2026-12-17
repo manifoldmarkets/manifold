@@ -975,15 +975,13 @@ const txnTypeToDescription = (txnCategory: string) => {
   }
 }
 
-const questTypeToDescription = (questType: QuestType) => {
-  switch (questType) {
-    case 'SHARES':
-      return 'Sharing bonus'
-    case 'MARKETS_CREATED':
-      return 'Creation bonus'
-    case 'MARKETS_CREATED_3':
-      return '3-question creation bonus'
-    default:
-      return 'questType'
-  }
+const questBonusLabels: Record<QuestType, string> = {
+  BETTING_STREAK: 'Prediction streak bonus',
+  DAILY_TOPIC: 'Daily topic bonus',
+  SHARES: 'Sharing bonus',
+  MARKETS_CREATED: 'Creation bonus',
+  MARKETS_CREATED_3: '3-question creation bonus',
 }
+
+const questTypeToDescription = (questType: QuestType) =>
+  questBonusLabels[questType] ?? 'Quest reward'
