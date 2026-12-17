@@ -17,11 +17,12 @@ const received = (
 // Floor the sum in Postgres before a numeric can round up in JavaScript.
 // One account at a time: the portfolio row is aliased uphl. The 7 days run
 // back from the snapshot, so a receipt it holds stays out until a snapshot 7
-// days later. The snapshot is stamped after its balances are read (up to a
-// few minutes), so the window reaches back an extra hour. A stale snapshot
-// (which can't pay) looks back from 72 hours ago, and one stamped in the
-// future from now. The fixed bound below keeps the scan to the account's last
-// 10 days of receipts on txns_to_created_time: without it, prod chose the
+// days later. The snapshot is stamped after its balances are read (15 to 90
+// seconds on prod), so the window reaches back an extra hour; this assumes the
+// stamp trails the read by under an hour, which the writer doesn't enforce.
+// A stale snapshot (which can't pay) looks back from 72 hours ago, and one
+// stamped in the future from now. The fixed bound below keeps the scan to the account's last
+// 241 hours of receipts on txns_to_created_time: without it, prod chose the
 // category index and read 24k old bounty awards for one account (3.5 s).
 const OLDEST_FRESH_SNAPSHOT = `now() - make_interval(hours => ${NET_WORTH_SNAPSHOT_MAX_AGE_HOURS})`
 const SNAPSHOT_READ_MARGIN = `interval '1 hour'`

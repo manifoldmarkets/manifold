@@ -66,14 +66,14 @@ values
 
 - A portfolio snapshot older than 72 hours drops out of Net Worth ranks. In the production review, 2 of 63 accounts at M500,000 or more had stale snapshots. Neither had traded in the preceding 90 days.
 - The Net Worth peak shown includes today's fresh snapshot. It becomes permanent when you claim a Net Worth milestone or the nightly run records it. A dip before then can lower the displayed peak.
-- The portfolio writer read positions before it read cash, so a sale between those reads could count both the position and its proceeds. #4411 reads both in one snapshot and must be merged and deployed before this PR.
+- The portfolio writer read positions before it read cash, so a sale between those reads could count both the position and its proceeds. #4411 reads both in one snapshot and must be deployed, with a full pass, before this PR's API (Deploy step 7).
 - The writer updates its in-memory portfolio before the history insert succeeds. If the insert fails and the portfolio stays the same on the next run, the writer can advance `last_calculated` on the old row. Stale values can then pass the 72-hour freshness check for claims, peak recording and ranks. Prod logged no failed inserts from 3 Dec to 17 Dec. Follow-up: drop the cached portfolio when the insert fails.
 - Two legacy multiple-choice markets in production have `isResolved` set in their data and a null contract `resolution`. Profitable Markets skips both, so profitable holders receive no credit for either market.
 - The nav count and unlock toasts cover milestones that are reached and unclaimed. A milestone claimed before prizes existed has a prize to collect, and only its trophy card says so.
 - Trophy days bypass the 30-day holding cap. Higher days run as a free upgrade while paid time continues. Same-tier and lower-tier days extend the paid row at the ratio of monthly tier prices. With no paid plan, free days run highest tier first and then oldest. The `MEMBERSHIP_GRANTS` switch pauses both starts and extensions. See [Free membership days](../membership-grants.md).
 - Trophy grants settle quietly (`quietStart`). Once a user's parts settle, `writeCurrentExpiryNotice` can announce both the upgrade and the total extension. The grants sweep checks for missing delivery receipts independently of the trophy retry queue. The sweep only recovers applications older than ten minutes. Upgrades use the start notice for their expiry warning, even after paid access lapses. Other short free grants check the three-day window and skip warnings for same-tier handoffs.
 - A flagged or bonus-blocked account's prizes stay unrecorded and pay in full once its standing clears. Membership days already pending when an account is flagged or bonus-blocked wait too, and are granted once it clears.
-- Net Worth on the trophy page uses the latest portfolio snapshot, which is usually up to a day old: the minute job reaches about 1,350 accounts an hour, oldest first, and the daily full pass refreshes most accounts around 13:40 UTC. It can trail the profile, and a tier reached by trading shows once the account's turn comes.
+- Net Worth on the trophy page uses the latest portfolio snapshot, which is usually under a day old (a few accounts outside both jobs keep older ones): the minute job reaches about 1,350 accounts an hour, oldest first, and the daily full pass refreshes most accounts around 13:40 UTC. It can trail the profile, and a tier reached by trading shows once the account's turn comes.
 - For about 7 days after receiving mana from another account, the trophy's Net Worth reads lower than the profile's, even if the mana was passed on. This includes a creator's own refund from a cancelled bounty.
 - The page still offers a Net Worth claim on a snapshot over 72 hours old; the claim then explains that the account needs a trade first. Follow-up: return freshness and disable the button.
 - Unlock toasts for ladders other than Getting Started show at the first page change or focus at least 5 minutes after the last read, so they can come a while after the trade that reached them. Navigation reads those stats at most every 5 minutes, never right after a bet and never in a hidden tab, because they take seconds for the biggest accounts (Tod, 17 Dec). After a failed read, navigation waits 30 seconds before reading again, doubling up to 10 minutes. Getting Started stats are still read 30 seconds after a bet. `claim-trophy` reuses an account's stats from the last minute when they already reach the milestone asked for, and otherwise reads them again.
@@ -231,20 +231,22 @@ Live trade counters (`user_stats`) and the completed trade backfill are prerequi
 
 5. `2026112801_trophy_prizes.sql`, then `2026120210_trophy_starter_backfill.sql`. Both use a five-second lock timeout; rerun one if its lock times out.
 6. `2026121410_membership_payments.sql` on its own, then `2026121411_membership_payments_backfill.sql` separately, then `2026121412_membership_upgrade_notices.sql`.
-7. Merge #4411, then merge main into this branch. Deploy the API, then the main scheduler, from that same commit, before the launch time. #4411 changes only the portfolio writer, which runs on the main scheduler and in scripts, so the main scheduler built from this branch carries it. A snapshot from the old writer stays the latest for up to a day:
+7. Fix the portfolio snapshots before this API goes live. This branch's API is what makes Net Worth prizes claimable (only Getting Started and the held ladders wait for the launch time), and an old-writer snapshot can count a sold position twice. #4411 changes only the portfolio writer, which runs on the main scheduler and in scripts.
 
-   - The daily `update-stats` job starts at 12:20 UTC (4:20 AM Los Angeles) and, as its last step, recalculates every portfolio with a position in an open market (45,945 accounts, 13:40–13:57 UTC on 16 Dec). If the new writer is live on the main scheduler before 12:20 UTC, that pass replaces the old snapshots.
-   - A main scheduler deploy restarts the VM. One between 12:20 UTC and the end of the pass (about 14:00 UTC) kills that day's job, and it doesn't run again until the next day.
-   - Otherwise, after the last main scheduler deploy, run `backend/scripts/recalculate-all-uph.ts` once (about 17 minutes) from a checkout that includes #4411. It uses the local checkout's writer.
+   1. Merge #4411. Deploy the main scheduler from main at that merge.
+   2. Run one full pass with the new writer. If that deploy was before 12:20 UTC, the daily `update-stats` job does it: it starts at 12:20 UTC (4:20 AM Los Angeles) and, as its last step, recalculates every portfolio with a position in an open market (45,945 accounts, 13:40:45–13:57 UTC on 16 Dec). Otherwise, or to go sooner, run `backend/scripts/recalculate-all-uph.ts` (about 17 minutes) from a checkout of that merge: it uses the local checkout's writer. Either way, check that it logged `Completed processing. Results: …` with `Skipped chunks: 0`; a chunk that fails three times is skipped and the pass still returns.
+   3. With D the UTC start of that pass, list the fresh snapshots with positions that could pay and weren't rewritten. Expect a handful (3 against the 16 Dec pass); Tod decides on them:
 
-   Before launch, with D the time of that pass or script run, list the fresh snapshots with positions that could pay and weren't rewritten. Expect a handful (3 against the 16 Dec pass); Tod decides whether to launch:
+      ```
+      select user_id, last_calculated, balance + investment_value as net_worth
+      from user_portfolio_history_latest
+      where last_calculated >= now() - interval '72 hours' and last_calculated < 'D'
+        and investment_value <> 0 and balance + investment_value >= 2500;
+      ```
 
-   ```
-   select user_id, last_calculated, balance + investment_value as net_worth
-   from user_portfolio_history_latest
-   where last_calculated >= now() - interval '72 hours' and last_calculated < 'D'
-     and investment_value <> 0 and balance + investment_value >= 2500;
-   ```
+   4. Only then merge main into this branch and deploy the API, then the main scheduler, from that commit, before the launch time.
+
+   A main scheduler deploy restarts the VM. Either deploy between 12:20 UTC and about 14:00 UTC ends that day's `update-stats` run, which doesn't run again until the next day.
 
 8. Once every instance is new, set `MEMBERSHIP_GRANTS` back to true (the same statement with `true`). Free days, including Member's seven, wait while it is off. Rerun the payments backfill after the old writers have stopped. See `dev-docs/membership-grants.md`.
 9. At the launch time, run the Getting Started backfill (below).
