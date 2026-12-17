@@ -7,7 +7,18 @@ import { postMessageToNative } from 'web/lib/native/post-message'
 import dayjs from 'dayjs'
 import { formatMoney } from 'common/util/format'
 import { PUSH_NOTIFICATION_BONUS } from 'common/economy'
-import { starterTrophiesLaunched } from 'common/trophies'
+import {
+  PUSH_BONUS_MILESTONE,
+  getTrophyPrizeStanding,
+  resolveTrophyPrizeTier,
+  starterTrophiesLaunched,
+} from 'common/trophies'
+import {
+  MILESTONE_PRIZES,
+  applyPrizeStanding,
+  totalPrizes,
+} from 'common/trophy-prizes'
+import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
 import { api } from 'web/lib/api/api'
 import { useNativeMessages } from 'web/hooks/use-native-messages'
 import { nativeToWebMessageType } from 'common/native-message'
@@ -103,18 +114,23 @@ export function PushNotificationsModal(props: {
   const getsTrophy = starterTrophiesLaunched()
   const bonusEligible =
     hasFullBonusAccess(user) && !getsTrophy && !privateUser.pushToken
+  const reward = privateUser.pushToken
+    ? 0
+    : getsTrophy
+    ? getStayInTheLoopMana(user)
+    : bonusEligible
+    ? PUSH_NOTIFICATION_BONUS
+    : 0
 
   return (
     <Modal open={open} setOpen={setOpen}>
       <Col className="bg-canvas-0 text-ink-1000 w-full justify-start gap-3 rounded-md px-8 py-6">
         <span className="text-primary-700 mb-2 text-2xl font-semibold">
           Enable push notifications
-          {bonusEligible && (
+          {reward > 0 && (
             <>
               , earn{' '}
-              <span className={'text-teal-500'}>
-                {formatMoney(PUSH_NOTIFICATION_BONUS)}
-              </span>
+              <span className={'text-teal-500'}>{formatMoney(reward)}</span>
             </>
           )}
         </span>
@@ -124,11 +140,6 @@ export function PushNotificationsModal(props: {
             direct messages.
           </span>
         )}
-        {!showHowToEnableInSettings && getsTrophy && !privateUser.pushToken && (
-          <span className={'text-ink-700'}>
-            Enable notifications for the Stay in the Loop trophy.
-          </span>
-        )}
         {showHowToEnableInSettings ? (
           <Col className={'justify-between gap-2'}>
             <Col className={'gap-1 text-lg'}>
@@ -136,11 +147,11 @@ export function PushNotificationsModal(props: {
               <span>3. Search & tap Manifold</span>
               <span>2. Tap Notifications</span>
               <span>4. Tap Allow Notifications</span>
-              {bonusEligible && (
+              {reward > 0 && (
                 <span>
-                  5. We'll send you{' '}
+                  5. Earn{' '}
                   <span className={'font-semibold text-teal-500'}>
-                    {formatMoney(PUSH_NOTIFICATION_BONUS)}!
+                    {formatMoney(reward)}!
                   </span>
                 </span>
               )}
@@ -199,12 +210,12 @@ export function PushNotificationsModal(props: {
             >
               <span>
                 Enable notifications
-                {bonusEligible && (
+                {reward > 0 && (
                   <>
                     {' '}
                     for{' '}
                     <span className={'ml-1 text-teal-400'}>
-                      {formatMoney(PUSH_NOTIFICATION_BONUS)}
+                      {formatMoney(reward)}
                     </span>
                   </>
                 )}
@@ -215,4 +226,23 @@ export function PushNotificationsModal(props: {
       </Col>
     </Modal>
   )
+}
+
+// The mana that claiming Stay in the Loop pays this account, by the trophy
+// card's rules: none for bots, banned or bonus-blocked accounts.
+function getStayInTheLoopMana(user: User) {
+  if (user.isBot || BANNED_TRADING_USER_IDS.includes(user.id)) return 0
+  const { trophyId, milestoneId } = PUSH_BONUS_MILESTONE
+  const prize = MILESTONE_PRIZES[trophyId]?.[milestoneId]
+  if (!prize) return 0
+  const { mana } = applyPrizeStanding(
+    totalPrizes([prize]),
+    getTrophyPrizeStanding(
+      resolveTrophyPrizeTier({
+        entitlements: user.entitlements,
+        bonusEligibility: user.bonusEligibility,
+      })
+    )
+  )
+  return Number.isFinite(mana) && mana > 0 ? mana : 0
 }
