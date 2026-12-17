@@ -15,21 +15,23 @@ const received = (
   and t.created_time > ${since}`
 
 // Floor the sum in Postgres before a numeric can round up in JavaScript.
-// One account at a time: the portfolio row is aliased uphl. The lookup uses
-// txns_to_created_time, so bounty awards cost nothing extra here. The 7 days
-// run back from the snapshot, so a receipt it holds stays out until a snapshot
-// 7 days later. A stale snapshot (which can't pay) looks back from 72 hours
-// ago, so the scan never covers more than 10 days. The fixed 10-day bound
-// lets the planner pick txns_to_created_time: without it, prod chose the
+// One account at a time: the portfolio row is aliased uphl. The 7 days run
+// back from the snapshot, so a receipt it holds stays out until a snapshot 7
+// days later. The snapshot is stamped after its balances are read (up to a
+// few minutes), so the window reaches back an extra hour. A stale snapshot
+// (which can't pay) looks back from 72 hours ago, and one stamped in the
+// future from now. The fixed bound below keeps the scan to the account's last
+// 10 days of receipts on txns_to_created_time: without it, prod chose the
 // category index and read 24k old bounty awards for one account (3.5 s).
 const OLDEST_FRESH_SNAPSHOT = `now() - make_interval(hours => ${NET_WORTH_SNAPSHOT_MAX_AGE_HOURS})`
+const SNAPSHOT_READ_MARGIN = `interval '1 hour'`
 export const TROPHY_SNAPSHOT_NET_WORTH = `floor(uphl.balance + uphl.investment_value - coalesce((
   select sum(t.amount) from txns t
   where t.to_id = uphl.user_id
-    and t.created_time > ${OLDEST_FRESH_SNAPSHOT} - ${NET_WORTH_MANAGRAM_WINDOW}
+    and t.created_time > ${OLDEST_FRESH_SNAPSHOT} - ${NET_WORTH_MANAGRAM_WINDOW} - ${SNAPSHOT_READ_MARGIN}
     and ${received(
       ['MANA_PAYMENT', 'MANALINK', 'BOUNTY_AWARDED', 'BOUNTY_CANCELED'],
-      `greatest(uphl.last_calculated, ${OLDEST_FRESH_SNAPSHOT}) - ${NET_WORTH_MANAGRAM_WINDOW}`
+      `least(greatest(uphl.last_calculated, ${OLDEST_FRESH_SNAPSHOT}), now()) - ${NET_WORTH_MANAGRAM_WINDOW} - ${SNAPSHOT_READ_MARGIN}`
     )}), 0))`
 
 // Every account at once (nightly ranks and peaks, which pay nothing). Left
