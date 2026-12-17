@@ -16,6 +16,21 @@ runScript(async ({ pg }) => {
     throw new Error(
       `Set NEXT_PUBLIC_FIREBASE_ENV to ${destination} to use the destination's launch time.`
     )
+  // Refuse anything else, such as "--limit 100" without the =, rather than
+  // run unlimited.
+  const unknown = process.argv
+    .slice(2)
+    .filter(
+      (arg) =>
+        !['--apply', '--live'].includes(arg) &&
+        !/^--(concurrency|limit)=\d+$/.test(arg)
+    )
+  if (unknown.length)
+    throw new Error(
+      `Unknown options ${unknown.join(
+        ' '
+      )}. Use --apply, --live, --concurrency=N and --limit=N with whole numbers.`
+    )
   const apply = process.argv.includes('--apply')
   const start = STARTER_TROPHIES_START_TIME
   // A dry run can run before launch to time the run and count accounts.
