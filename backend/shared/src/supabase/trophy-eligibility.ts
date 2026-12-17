@@ -4,7 +4,7 @@ import { NET_WORTH_SNAPSHOT_MAX_AGE_HOURS } from 'common/trophies'
 // manalinks, bounty awards and cancelled bounties, which anyone can top up),
 // so mana lent for a claim doesn't count (Tod, 17 Dec). A gift counts once a
 // snapshot taken 7 days and an hour after it exists. Only receipts count,
-// never what the account sent on: the snapshot can be up to a day old, and a
+// never what the account sent on: a snapshot can be a day old or more, and a
 // later send would cancel a receipt the snapshot still holds.
 export const NET_WORTH_MANAGRAM_WINDOW = `interval '7 days'`
 const received = (
@@ -15,15 +15,18 @@ const received = (
   and t.created_time > ${since}`
 
 // Floor the sum in Postgres before a numeric can round up in JavaScript.
-// One account at a time: the portfolio row is aliased uphl. The 7 days run
-// back from the snapshot, so a receipt it holds stays out until a snapshot 7
-// days later. The snapshot is stamped after its balances are read (15 to 90
-// seconds on prod), so the window reaches back an extra hour; this assumes the
-// stamp trails the read by under an hour, which the writer doesn't enforce.
-// A stale snapshot (which can't pay) looks back from 72 hours ago, and one
-// stamped in the future from now. The fixed bound below keeps the scan to the account's last
-// 241 hours of receipts on txns_to_created_time: without it, prod chose the
-// category index and read 24k old bounty awards for one account (3.5 s).
+// One account at a time: the portfolio row is aliased uphl. The window runs
+// back 7 days and an hour from the snapshot's stamp, so a receipt the
+// snapshot holds stays out until a snapshot 7 days and an hour later. A
+// changed row is stamped after its balances are read (15 to 90 seconds in
+// four measured runs on prod), hence the extra hour; this assumes the stamp
+// trails the read by under an hour, which the writer doesn't enforce. An
+// unchanged row keeps its run's start time, before the read, which only
+// reaches further back. A stale snapshot (which can't pay) looks back from
+// 72 hours ago, and one stamped in the future from now. The fixed bound below
+// keeps the scan to the account's last 241 hours of receipts on
+// txns_to_created_time: without it, prod chose the category index and read
+// 24k old bounty awards for one account (3.5 s).
 const OLDEST_FRESH_SNAPSHOT = `now() - make_interval(hours => ${NET_WORTH_SNAPSHOT_MAX_AGE_HOURS})`
 const SNAPSHOT_READ_MARGIN = `interval '1 hour'`
 export const TROPHY_SNAPSHOT_NET_WORTH = `floor(uphl.balance + uphl.investment_value - coalesce((
