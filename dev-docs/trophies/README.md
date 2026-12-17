@@ -42,7 +42,7 @@ Ranked accounts must be people. Bots, deleted accounts, accounts in `BANNED_TRAD
 
 Markets Created uses `contracts.unique_bettor_count`, which includes bot traders. The streak rank reflects the last successful `mv_ach_txns_achievements` refresh.
 
-Equal scores share a rank and the next one is skipped (1, 2, 2, 4), so there can be more than one #1, five Megas or 25 Supers (Tod, 29 Nov). First place holds #1, ranks 2–5 hold Mega and ranks 6–25 hold Super. The prefix goes before the name of the milestone the score has reached, such as Mega Whale or Super Guardian Angel. Held titles appear automatically above the pins. A pinned trophy shows its title and that milestone's art too, except a Net Worth pin whose live tier has moved since the nightly run: it shows the live tier inside the title's ring. Titles last only while the rank is held. They require no claim and pay no prize.
+Equal scores share a rank and the next one is skipped (1, 2, 2, 4), so there can be more than one #1, five Megas or 25 Supers (Tod, 29 Nov). First place holds #1, ranks 2–5 hold Mega and ranks 6–25 hold Super. The prefix goes before the name of the milestone the score has reached, such as Mega Whale or Super Guardian Angel. A pinned trophy shows its title and that milestone's art, except a Net Worth pin whose live tier has moved since the nightly run: it shows the live tier inside the title's ring. Titles last only while the rank is held. They require no claim and pay no prize.
 
 | New table                | Contents                                                                    |
 | ------------------------ | --------------------------------------------------------------------------- |
