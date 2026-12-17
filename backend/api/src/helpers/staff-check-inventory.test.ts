@@ -48,7 +48,7 @@ const STAFF_CHECK =
 const STAFF_BY_DEFAULT =
   /\b(resolveMarketHelper|unresolveInTransaction|canUserAddGroupToMarket|getContractPrivacyWhereSQLFilter|createCommentOnContractNotification|getForYouSQL|basicSearchSQL|getSearchContractSQL|getSemanticSearchContractSQL)\(/
 const SESSION_CHECK =
-  /requireSignedInSession\(|hasModeratorSession\(|creds\??\.kind|\bstaffPowers\b|\bstaffOverrides\b/
+  /requireSignedInSession\(|requireSessionIfStaff\(|hasModeratorSession\(|creds\??\.kind|\bstaffPowers\b|\bstaffOverrides\b/
 
 // Files with a staff check that a key gains nothing from, and why.
 const REVIEWED: Record<string, string> = {

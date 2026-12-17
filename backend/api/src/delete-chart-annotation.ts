@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   authEndpoint,
   validate,
+  requireSessionIfStaff,
   requireSignedInSession,
 } from 'api/helpers/endpoint'
 import { throwErrorIfNotMod } from 'shared/helpers/auth'
@@ -32,9 +33,9 @@ export const deletechartannotation = authEndpoint(async (req, auth) => {
     requireSignedInSession(auth, "delete someone else's chart annotation")
   }
   // Only a mod's session can annotate someone else's market
-  // (create-chart-annotation.ts), so taking that note down takes one too.
+  // (create-chart-annotation.ts), so a mod takes that note down from one too.
   if (res.contract_creator_id !== auth.uid)
-    requireSignedInSession(auth, "change someone else's market chart")
+    requireSessionIfStaff(auth, "change someone else's market chart")
   await pg.none(`delete from chart_annotations where id = $1`, [id])
 
   return { success: true, id }

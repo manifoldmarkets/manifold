@@ -196,8 +196,12 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
         coverImageUrl,
         closeTime,
         visibility,
+        // Record who unlists a listed market, and a mod who unlists someone
+        // else's market again. The creator unlisting it again does not
+        // replace a mod's record, so the mod's unlisting stands.
         unlistedById:
-          visibility === 'unlisted' && currentVisibility !== 'unlisted'
+          visibility === 'unlisted' &&
+          (currentVisibility !== 'unlisted' || contract.creatorId !== auth.uid)
             ? auth.uid
             : undefined,
         addAnswersMode,

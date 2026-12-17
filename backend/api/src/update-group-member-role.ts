@@ -6,7 +6,7 @@ import {
   authEndpoint,
   validate,
   hasModeratorSession,
-  requireSignedInSession,
+  requireSessionIfStaff,
 } from './helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 
@@ -62,9 +62,9 @@ export const updatememberrole = authEndpoint(async (req, auth) => {
     }
 
     // An official sports topic is made by a sports job or a signed-in admin,
-    // never with an API key. Who runs it is set from a session too.
+    // never with an API key. An admin or mod sets who runs it from a session.
     if (isOfficialSportsGroupSlug(group.slug))
-      requireSignedInSession(auth, 'change an official sports topic')
+      requireSessionIfStaff(auth, 'change an official sports topic')
 
     const ret = await tx.one(
       `update group_members

@@ -195,6 +195,21 @@ describe('market visibility', () => {
     )
   })
 
+  it('records a moderator who unlists a market its creator had unlisted', async () => {
+    contract.unlistedById = mnxId
+    jest.mocked(updateContract).mockResolvedValue(contract)
+    await edit({ visibility: 'unlisted' }, MOD_IDS[1])
+    expect(updateContract).toHaveBeenCalledWith(
+      mockTx,
+      contract.id,
+      expect.objectContaining({
+        visibility: 'unlisted',
+        unlistedById: MOD_IDS[1],
+      }),
+      { broadcast: false }
+    )
+  })
+
   it('records the creator when their key unlists a public market', async () => {
     contract.visibility = 'public'
     await edit({ visibility: 'unlisted' }, mnxId, 'key')

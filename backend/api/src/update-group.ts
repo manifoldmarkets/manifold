@@ -6,7 +6,7 @@ import {
   authEndpoint,
   validate,
   hasModeratorSession,
-  requireSignedInSession,
+  requireSessionIfStaff,
 } from './helpers/endpoint'
 import { GroupAboutSchema, GroupNameSchema } from 'common/group'
 import { isOfficialSportsGroupSlug } from 'common/sports'
@@ -42,9 +42,9 @@ export const updategroup = authEndpoint(async (req, auth) => {
     [data.id]
   )
   // An official sports topic is made by a sports job or a signed-in admin,
-  // never with an API key. It is changed from a session too, whoever asks.
+  // never with an API key. An admin or mod changes it from a session too.
   if (group && isOfficialSportsGroupSlug(group.slug))
-    requireSignedInSession(auth, 'change an official sports topic')
+    requireSessionIfStaff(auth, 'change an official sports topic')
 
   if (data.name) {
     const existingName = await pg.oneOrNone(

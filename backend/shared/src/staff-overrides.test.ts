@@ -209,30 +209,30 @@ it.each([
     { groupId: 'g', memberId: 'other', role: 'admin' },
   ],
 ] as const)(
-  '%s takes a session on an official sports topic, for the account that runs it too',
+  '%s takes a session on an official sports topic, for the admin who runs it too',
   async (_, handler, body) => {
     pg.oneOrNone.mockResolvedValue({
       ...group,
       slug: 'ms-official-nba',
       role: 'admin',
     })
-    for (const auth of ['Key house', 'Key user']) {
-      await expect(call(handler, body, auth)).rejects.toMatchObject({
-        code: 403,
-        message: expect.stringMatching(/^Sign in on the website/),
-      })
-    }
+    await expect(call(handler, body)).rejects.toMatchObject({
+      code: 403,
+      message: expect.stringMatching(/^Sign in on the website/),
+    })
     expect(pg.none).not.toHaveBeenCalled()
     expect(update).not.toHaveBeenCalled()
     expect(pg.one).not.toHaveBeenCalled()
-    await call(handler, body, 'Bearer user')
+    await call(handler, body, 'Bearer house')
+    // An ordinary account that runs the topic keeps its key access.
+    await call(handler, body, 'Key user')
     // Another topic with a similar name is not official.
     pg.oneOrNone.mockResolvedValue({
       ...group,
       slug: 'ms-officially-fun',
       role: 'admin',
     })
-    await call(handler, body, 'Key user')
+    await call(handler, body)
   }
 )
 
@@ -243,14 +243,15 @@ it('takes a session to delete an official sports topic', async () => {
     slug: 'ms-official',
     role: 'admin',
   })
-  for (const auth of [key, owner])
-    await expect(remove(auth)).rejects.toMatchObject({
-      code: 403,
-      message: expect.stringMatching(/^Sign in on the website/),
-    })
+  await expect(remove(key)).rejects.toMatchObject({
+    code: 403,
+    message: expect.stringMatching(/^Sign in on the website/),
+  })
   expect(pg.none).not.toHaveBeenCalled()
-  await remove({ uid: 'user', creds: { kind: 'jwt' } } as AuthedUser)
-  expect(pg.none).toHaveBeenCalled()
+  await remove(session)
+  // An ordinary account that runs the topic keeps its key access.
+  await remove(owner)
+  expect(pg.none).toHaveBeenCalledTimes(4)
 })
 
 it("takes a session to delete a mod's note on someone else's chart, for the mod too", async () => {
@@ -268,6 +269,11 @@ it("takes a session to delete a mod's note on someone else's chart, for the mod 
   })
   await call(deletechartannotation, { id: 1 })
   expect(pg.none).toHaveBeenCalledTimes(2)
+  // An ordinary author's key still deletes its note when the market row is
+  // gone.
+  pg.one.mockResolvedValue({ creator_id: 'user', contract_creator_id: null })
+  await call(deletechartannotation, { id: 1 }, 'Key user')
+  expect(pg.none).toHaveBeenCalledTimes(3)
 })
 
 it('takes a session to rename an answer that a staff override added', async () => {

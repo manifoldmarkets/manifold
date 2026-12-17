@@ -60,6 +60,14 @@ export const requireSignedInSession = (auth: AuthedUser, action: string) => {
 export const hasModeratorSession = (auth: AuthedUser) =>
   auth.creds.kind === 'jwt' && (isAdminId(auth.uid) || isModId(auth.uid))
 
+// For something only staff set up (an official topic, a note a mod put on
+// someone else's chart): the admin or mod who owns it changes it from a
+// session too. An ordinary account's key is not affected.
+export const requireSessionIfStaff = (auth: AuthedUser, action: string) => {
+  if (isAdminId(auth.uid) || isModId(auth.uid))
+    requireSignedInSession(auth, action)
+}
+
 // Routes no key can call, a fresh house key included: staff routes and
 // sensitive account routes. Handlers still check roles. Mixed routes, where
 // staff can do more than the creator or member, check the session at the
