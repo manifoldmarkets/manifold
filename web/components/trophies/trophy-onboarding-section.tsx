@@ -14,7 +14,7 @@ import {
   getStarterMilestoneHint,
   isTrophyPrizePaused,
 } from 'common/trophies'
-import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
+import { createValueStore, useValueStore } from 'web/hooks/use-value-store'
 import { Button, buttonClass } from 'web/components/buttons/button'
 import { track } from 'web/lib/service/analytics'
 import { FollowTopicsModal } from './follow-topics-modal'
@@ -30,33 +30,36 @@ import {
   TrophyPrizeChip,
 } from './trophy-prize-chip'
 
-export function TrophyOnboardingSection(props: {
+// Summary and Trophies stay mounted together. Keep their arrows in sync
+// and remember the owner's pick when they return from a market.
+const pickedTrophy = createValueStore<{
   userId: string
-  starter: StarterStats
-  claims: TrophyClaim[]
-  rewarded: TrophyMilestoneRef[]
-  // The account's standing, to show what each milestone pays it.
-  prizeAccount: TrophyPrizeAccount | undefined
-  claimingId: string | null
-  onClaim: (trophyId: string, milestoneId: string) => void
-  className?: string
-}) {
-  const {
-    userId,
-    starter,
-    claims,
-    rewarded,
-    prizeAccount,
-    claimingId,
-    onClaim,
-    className,
-  } = props
-  // The trophy picked with the arrows. It stays picked as its milestones are
-  // claimed; once it's done, Next trophy goes back to the first one left.
-  const [pickedId, setPickedId] = usePersistentInMemoryState<string | null>(
-    null,
-    `trophies-next-trophy-${userId}`
-  )
+  trophyId: string
+} | null>(null)
+
+type OnboardingActions =
+  | { recommendationsOnly: true }
+  | {
+      recommendationsOnly?: false
+      claimingId: string | null
+      onClaim: (trophyId: string, milestoneId: string) => void
+    }
+
+export function TrophyOnboardingSection(
+  props: OnboardingActions & {
+    userId: string
+    starter: StarterStats
+    claims: TrophyClaim[]
+    rewarded: TrophyMilestoneRef[]
+    // The account's standing, to show what each milestone pays it.
+    prizeAccount: TrophyPrizeAccount | undefined
+    className?: string
+  }
+) {
+  const { userId, starter, claims, rewarded, prizeAccount, className } = props
+  const claim = props.recommendationsOnly ? null : props
+  const picked = useValueStore(pickedTrophy)
+  const pickedId = picked?.userId === userId ? picked.trophyId : null
   // A loaded quest list unlocks Claim. Keep the original lesson open
   // while the row underneath changes.
   const [info, setInfo] = useState<OnboardingMilestone>()
@@ -71,13 +74,12 @@ export function TrophyOnboardingSection(props: {
     remaining.findIndex((r) => r.definition.id === pickedId)
   )
   const next = remaining[index] ?? null
-  if (!ready.length && !next) return null
   const hint = next && getStarterMilestoneHint(next)
 
   const step = (by: 1 | -1) => {
     const to = remaining[index + by]
     if (!to || !next) return
-    setPickedId(to.definition.id)
+    pickedTrophy.set({ userId, trophyId: to.definition.id })
     track('trophies next trophy skipped', {
       from: next.definition.id,
       to: to.definition.id,
@@ -85,7 +87,9 @@ export function TrophyOnboardingSection(props: {
     })
   }
 
-  return (
+  // Keep open lessons and the topic picker mounted even when completing
+  // the step hides the recommendation on Summary.
+  const card = (next || (claim && ready.length > 0)) && (
     <section
       className={clsx(
         'border-ink-200 bg-canvas-0 rounded-xl border px-3 py-3 sm:px-4',
@@ -185,17 +189,19 @@ export function TrophyOnboardingSection(props: {
                   )}
                 </div>
               ) : (
-                <Button
-                  size="sm"
-                  disabled={
-                    !!claimingId ||
-                    !!(prize && membershipPreviewStatus(prize, prizeAccount))
-                  }
-                  onClick={() => onClaim(definition.id, milestone.id)}
-                  aria-label={`Claim ${milestone.name}`}
-                >
-                  Claim
-                </Button>
+                claim && (
+                  <Button
+                    size="sm"
+                    disabled={
+                      !!claim.claimingId ||
+                      !!(prize && membershipPreviewStatus(prize, prizeAccount))
+                    }
+                    onClick={() => claim.onClaim(definition.id, milestone.id)}
+                    aria-label={`Claim ${milestone.name}`}
+                  >
+                    Claim
+                  </Button>
+                )
               )}
               {next && hint && (
                 <div className="w-full">
@@ -214,6 +220,11 @@ export function TrophyOnboardingSection(props: {
           )
         })}
       </ul>
+    </section>
+  )
+  return (
+    <>
+      {card}
       {info && (
         <TrophyInfoModal
           definition={info.definition}
@@ -232,7 +243,7 @@ export function TrophyOnboardingSection(props: {
           setOpen={setTopicsOpen}
         />
       )}
-    </section>
+    </>
   )
 }
 

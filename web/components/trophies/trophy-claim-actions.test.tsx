@@ -244,6 +244,40 @@ test('full standing keeps the green reward chip', () => {
   assert.doesNotMatch(html, /No reward|Trophy rewards are paused/)
 })
 
+test('Summary shows only an actionable Next trophy, leaving claims in Trophies', () => {
+  const render = (claims: TrophyClaim[]) =>
+    renderToStaticMarkup(
+      <NativeContext.Provider
+        value={{ isNative: false, isIOS: false, platform: '', version: '' }}
+      >
+        <TrophyOnboardingSection
+          recommendationsOnly
+          userId="owner"
+          starter={EMPTY_STARTER_STATS}
+          claims={claims}
+          rewarded={[]}
+          prizeAccount={loaded}
+        />
+      </NativeContext.Provider>
+    )
+
+  // Newcomer is ready on signup. The recommendation appears after claiming.
+  assert.equal(render([]), '')
+  const next = render([
+    { trophyId: 'account-age', milestoneId: 'newcomer', claimedTime: 1 },
+  ])
+  assert.match(next, /Next trophy/)
+  assert.match(next, /Skip to the next trophy/)
+  assert.match(next, /<progress/)
+  assert.doesNotMatch(next, /Ready to claim|aria-label="Claim /)
+  const complete = ONBOARDING_MILESTONES.map(({ definition, milestone }) => ({
+    trophyId: definition.id,
+    milestoneId: milestone.id,
+    claimedTime: 1,
+  }))
+  assert.equal(render(complete), '')
+})
+
 test('Ready to claim and Next trophy explain paused rewards and still allow claims', () => {
   const web = { isNative: false, isIOS: false, platform: '', version: '' }
   const owner = { ...loaded, standing: getTrophyPrizeStanding('reduced') }

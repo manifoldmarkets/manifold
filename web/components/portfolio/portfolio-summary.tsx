@@ -3,9 +3,12 @@ import clsx from 'clsx'
 import { User } from 'common/user'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useIsAuthorized, usePrivateUser, useUser } from 'web/hooks/use-user'
+import { useTrophyPrizeAccount } from 'web/hooks/use-trophy-prize-account'
+import { useUserTrophies } from 'web/hooks/use-user-trophies'
 import { LoadingContractRow } from '../contract/contracts-table'
 import { Col } from '../layout/col'
 import { Search } from '../search'
+import { TrophyOnboardingSection } from '../trophies/trophy-onboarding-section'
 import { PortfolioValueSection } from './portfolio-value-section'
 import { useEffect } from 'react'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
@@ -53,6 +56,10 @@ export const PortfolioSummary = (props: { user: User; className?: string }) => {
         portfolio={portfolioData}
       />
 
+      {isCurrentUser && isAuthed && (
+        <ProfileNextTrophy key={user.id} userId={user.id} />
+      )}
+
       {isCurrentUser && (
         <Col className={clsx('border-ink-300 mb-6 mt-2 gap-2 border-t')}>
           <div className="text-ink-800 mx-2 pt-4 text-xl font-semibold lg:mx-0">
@@ -86,5 +93,22 @@ export const PortfolioSummary = (props: { user: User; className?: string }) => {
         </Col>
       )}
     </Col>
+  )
+}
+
+function ProfileNextTrophy({ userId }: { userId: string }) {
+  const { trophies } = useUserTrophies(userId, 'if-stale')
+  const snapshot = useTrophyPrizeAccount(!!trophies?.starter)
+  if (!trophies?.starter) return null
+
+  return (
+    <TrophyOnboardingSection
+      recommendationsOnly
+      userId={userId}
+      starter={trophies.starter}
+      claims={trophies.claims}
+      rewarded={trophies.rewarded}
+      prizeAccount={snapshot?.account}
+    />
   )
 }
