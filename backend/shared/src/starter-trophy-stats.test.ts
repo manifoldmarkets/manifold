@@ -35,6 +35,8 @@ import { createStreakFreezeUsedNotification } from 'shared/create-notification'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { resetBettingStreaksInternal } from 'scheduler/jobs/reset-betting-streaks'
 
+// Booting PGlite can pass jest's 5 s hook limit on a slow runner.
+jest.setTimeout(30_000)
 const pgp = pgPromise()
 let db: PGlite
 const parsers = {
