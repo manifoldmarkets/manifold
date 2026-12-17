@@ -303,6 +303,79 @@ it.each([false, true])(
   }
 )
 
+const savePost = (props: object, auth: AuthedUser) =>
+  updatePost(
+    API['update-post'].props.parse({ id: 'post', ...props }),
+    auth,
+    req
+  )
+const savedPosts = () =>
+  jest.mocked(updateData).mock.calls.map(([, , , data]) => data)
+
+it.each(['isAnnouncement', 'isChangeLog'] as const)(
+  'requires a session to edit a post with %s, for its author too',
+  async (flag) => {
+    jest.mocked(getPost).mockResolvedValue({
+      id: 'post',
+      creatorId: 'house',
+      [flag]: true,
+    } as never)
+    for (const props of [{ title: 'New title' }, { visibility: 'unlisted' }])
+      await expect(savePost(props, key)).rejects.toMatchObject(forbidden)
+    expect(updateData).not.toHaveBeenCalled()
+    await savePost({ title: 'New title' }, session)
+    expect(savedPosts()).toEqual([{ id: 'post', title: 'New title' }])
+  }
+)
+
+it("lets a staff key edit its owner's ordinary post", async () => {
+  jest
+    .mocked(getPost)
+    .mockResolvedValue({ id: 'post', creatorId: 'house' } as never)
+  await savePost({ title: 'New title' }, key)
+  expect(savedPosts()).toEqual([{ id: 'post', title: 'New title' }])
+})
+
+it("keeps a mod's unlisting when the author edits the post or unlists it again", async () => {
+  jest.mocked(getPost).mockResolvedValue({
+    id: 'post',
+    creatorId: 'user',
+    visibility: 'unlisted',
+    unlistedById: 'mod',
+  } as never)
+  await savePost({ title: 'New title' }, owner)
+  await savePost({ visibility: 'unlisted' }, owner)
+  expect(savedPosts()).toEqual([
+    { id: 'post', title: 'New title' },
+    { id: 'post', visibility: 'unlisted' },
+  ])
+  await expect(savePost({ visibility: 'public' }, owner)).rejects.toMatchObject(
+    forbidden
+  )
+  expect(updateData).toHaveBeenCalledTimes(2)
+})
+
+it('records who unlists a post', async () => {
+  jest.mocked(getPost).mockResolvedValue({
+    id: 'post',
+    creatorId: 'user',
+    visibility: 'public',
+  } as never)
+  await savePost({ visibility: 'unlisted' }, owner)
+  // A mod unlists a post its author had unlisted, so the author can't relist.
+  jest.mocked(getPost).mockResolvedValue({
+    id: 'post',
+    creatorId: 'user',
+    visibility: 'unlisted',
+    unlistedById: 'user',
+  } as never)
+  await savePost({ visibility: 'unlisted' }, session)
+  expect(savedPosts()).toEqual([
+    { id: 'post', visibility: 'unlisted', unlistedById: 'user' },
+    { id: 'post', visibility: 'unlisted', unlistedById: 'house' },
+  ])
+})
+
 it('allows author edits but requires a session for moderator edits', async () => {
   pg.oneOrNone.mockResolvedValue({ userId: 'user', id: 'c' })
   const edit = (auth: AuthedUser) =>

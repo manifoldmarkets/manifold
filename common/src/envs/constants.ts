@@ -413,9 +413,10 @@ export const NEW_USER_HERLPER_IDS = [
 ]
 
 // House accounts whose API keys local scripts use (perp creation, election and
-// AI market series). They're admins, and the API refuses admin and mod keys,
-// but keys for these work until HOUSE_API_KEY_LIFETIME_HOURS after they're
-// made. Make a new key for each run.
+// AI market series). An admin's or mod's key is an ordinary key with none of
+// their powers. A house account's key also reaches the perp creation routes,
+// so it only works until HOUSE_API_KEY_LIFETIME_HOURS after it's made. Make a
+// new key for each run.
 export const HOUSE_API_KEY_ACCOUNT_IDS: readonly string[] = [
   'IPTOzEqrpkWmEzh6hwvAyY9PqFb2', // ManifoldMarkets (prod)
   'vuI5upWB8yU00rP7yxj95J2zd952', // ManifoldPolitics (prod)

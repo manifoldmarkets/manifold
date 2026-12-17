@@ -272,6 +272,35 @@ test.each([
   }
 )
 
+test.each([
+  ['a moderator', MOD],
+  ['an admin', admin],
+])(
+  'a mod comment takes a session to edit, for %s who wrote it too',
+  async (_, uid) => {
+    const modComment = { ...comment, userId: uid, isModComment: true }
+    jest.mocked(getComment).mockResolvedValue(modComment)
+    const run = (auth: AuthedUser) =>
+      editComment(
+        API['edit-comment'].props.parse({
+          contractId: 'market',
+          commentId: 'c1',
+          content: formatted,
+        }),
+        auth,
+        req
+      )
+    await expect(run(keyFor(uid))).rejects.toMatchObject({ code: 403 })
+    expect(updateData).not.toHaveBeenCalled()
+    await run(as(uid))
+    expect(updateData).toHaveBeenCalledTimes(1)
+    // Their ordinary comments stay editable with a key.
+    jest.mocked(getComment).mockResolvedValue({ ...comment, userId: uid })
+    await run(keyFor(uid))
+    expect(updateData).toHaveBeenCalledTimes(2)
+  }
+)
+
 test('a house key can hide on its own market without hiding on Yap', async () => {
   linked = { id: 'mc-c1' }
   jest.mocked(getContract).mockResolvedValue({ ...contract, creatorId: admin })

@@ -39,6 +39,11 @@ export const editComment: APIHandler<'edit-comment'> =
           throw new APIError(403, 'User is not the creator of the comment.')
         requireSignedInSession(auth, "edit someone else's comment")
       }
+      // A mod comment keeps its label when it is edited, so the new text
+      // still speaks as a moderator. Editing one needs a session, for its
+      // author too.
+      if (comment.isModComment)
+        requireSignedInSession(auth, 'edit a mod comment')
 
       // An edit made on the market follows the market's rules and stores the
       // document as written. If the comment is also on Yap, its copy there is

@@ -6,10 +6,13 @@ import {
 } from 'common/top-level-post'
 export async function getPost(
   pg: SupabaseDirectClient,
-  postId: string
+  postId: string,
+  forUpdate = false
 ): Promise<TopLevelPost | null> {
   const row = await pg.oneOrNone(
-    `SELECT data, importance_score, boosted FROM old_posts WHERE id = $1`,
+    `SELECT data, importance_score, boosted FROM old_posts WHERE id = $1 ${
+      forUpdate ? 'for update' : ''
+    }`,
     [postId],
     convertPost
   )

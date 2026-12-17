@@ -825,6 +825,8 @@ async function getGroupCheckPermissions(
       userId,
       group,
       membership,
+      // The creator of a new market needs no staff role to add a topic.
+      staffPowers: false,
     })
   ) {
     throw new APIError(
