@@ -244,7 +244,7 @@ Live trade counters (`user_stats`) and the completed trade backfill are prerequi
         and investment_value <> 0 and balance + investment_value >= 2500;
       ```
 
-   4. Only then merge main into this branch and deploy the API, then the main scheduler, from that commit, before the launch time.
+   4. Merge main into this branch (this can happen earlier). Only after steps 2 and 3, deploy the API, then the main scheduler, from that commit, before the launch time.
 
    A main scheduler deploy restarts the VM. Either deploy between 12:20 UTC and about 14:00 UTC ends that day's `update-stats` run, which doesn't run again until the next day.
 
