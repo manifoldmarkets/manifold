@@ -61,7 +61,10 @@ runScript(async ({ pg }) => {
   let accounts = 0
   let milestones = 0
   let processed = 0
-  const failed: string[] = []
+  // Accounts whose last attempt failed; a later success removes one.
+  const failed = new Set<string>()
+  let failedInARow = 0
+  const MAX_FAILED_IN_A_ROW = 50
   const startedAt = Date.now()
   const byTrophy: Record<string, number> = Object.fromEntries(
     PRELAUNCH_HELD_LADDER_IDS.map((id) => [id, 0])
@@ -101,6 +104,8 @@ runScript(async ({ pg }) => {
     const backfill = async (id: string) => {
       try {
         const recorded = await backfillStarterTrophies(pg, id, source, apply)
+        failed.delete(id)
+        failedInARow = 0
         if (!recorded) return
         accounts++
         milestones += recorded.length
@@ -108,11 +113,18 @@ runScript(async ({ pg }) => {
           byTrophy[trophyId] = (byTrophy[trophyId] ?? 0) + 1
       } catch (error) {
         // Keep going: the account has no marker, so a rerun retries it.
-        failed.push(id)
+        // A run of failures means something is wrong, such as a dropped
+        // connection, so stop rather than fail every account after it.
+        failed.add(id)
+        failedInARow++
         console.error(
           `Failed ${id}:`,
           error instanceof Error ? error.message : String(error)
         )
+        if (failedInARow >= MAX_FAILED_IN_A_ROW)
+          throw new Error(
+            `${MAX_FAILED_IN_A_ROW} accounts failed in a row, so the run stopped. Fix the cause, then run again: it resumes where it stopped.`
+          )
       } finally {
         processed++
       }
@@ -147,7 +159,7 @@ runScript(async ({ pg }) => {
           processed,
           accounts,
           milestones,
-          failed: failed.length,
+          failed: failed.size,
           perSecond: Math.round((processed / seconds) * 10) / 10,
         })
         if (processed >= limit) break passLoop
@@ -160,10 +172,10 @@ runScript(async ({ pg }) => {
       byTrophy,
       seconds: Math.round((Date.now() - startedAt) / 1000),
     })
-    if (failed.length) {
+    if (failed.size) {
       console.error(
-        `${failed.length} accounts failed and have no marker; run again to retry them:`,
-        failed
+        `${failed.size} accounts failed and have no marker; run again to retry them:`,
+        [...failed]
       )
       process.exitCode = 1
     }

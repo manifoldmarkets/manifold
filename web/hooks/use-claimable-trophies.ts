@@ -18,11 +18,10 @@ export function useClaimableTrophies(freshMs?: number) {
     'if-stale',
     freshMs
   )
-  const {
-    achievements,
-    loading: loadingAchievements,
-    retry: refreshAchievements,
-  } = useUserAchievements(user?.id, freshMs)
+  const { achievements, loading: loadingAchievements } = useUserAchievements(
+    user?.id,
+    freshMs
+  )
   const ready = useMemo(
     () =>
       trophies && (achievements || trophies.starter)
@@ -40,6 +39,5 @@ export function useClaimableTrophies(freshMs?: number) {
     trophies,
     ready,
     loading: loadingAchievements || loadingTrophies,
-    refreshAchievements,
   }
 }

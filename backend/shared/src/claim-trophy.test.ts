@@ -1621,12 +1621,16 @@ describe('other trophies', () => {
     expect(Object.keys(await prizeRows('u', 'net-worth'))).toEqual(['minnow'])
   })
 
-  it('leaves mana received by managram in the last 7 days out of Net Worth', async () => {
+  it('leaves mana other accounts sent in the last 7 days out of Net Worth', async () => {
     await addUser('u')
     await addUser('lender')
-    await rows(
-      "insert into user_portfolio_history_latest (user_id, balance, investment_value) values ('u', 3000, 0)"
-    )
+    const snapshot = (balance: number, age = '1 minute') =>
+      rows(
+        `insert into user_portfolio_history_latest (user_id, balance, investment_value, last_calculated)
+         values ('u', ${balance}, 0, now() - interval '${age}')
+         on conflict (user_id) do update set balance = excluded.balance,
+           last_calculated = excluded.last_calculated`
+      )
     const send = (
       category: string,
       from: string,
@@ -1638,10 +1642,12 @@ describe('other trophies', () => {
       rows(`insert into txns (amount, category, from_id, from_type, to_id, to_type, token, created_time)
         values (${amount}, '${category}', '${from}', 'USER', '${to}', 'USER', '${token}',
           now() - interval '${age}')`)
-    // A recent managram or manalink is left out: 3000 - 400 - 200 = 2400.
+    // Own 2,000, plus 1,000 lent by managram, manalink and bounty award.
+    await snapshot(3000)
     await send('MANA_PAYMENT', 'lender', 'u', 400)
     await send('MANALINK', 'lender', 'u', 200)
-    // Not left out: an old managram, other tokens, self-sends, other categories.
+    await send('BOUNTY_AWARDED', 'bounty-market', 'u', 400)
+    // Not left out: an old gift still held, other tokens, self-sends, other categories.
     await send('MANA_PAYMENT', 'lender', 'u', 5000, '8 days')
     await send('MANA_PAYMENT', 'lender', 'u', 5000, '1 day', 'CASH')
     await send('MANA_PAYMENT', 'u', 'u', 5000)
@@ -1649,11 +1655,27 @@ describe('other trophies', () => {
     await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
       code: 403,
     })
-    expect(await loadLive('u')).toMatchObject({ netWorth: 2400 })
-    // Sending mana on nets it out, never below zero.
-    await send('MANA_PAYMENT', 'u', 'lender', 150)
-    expect(await loadLive('u')).toMatchObject({ netWorth: 2550 })
-    await send('MANA_PAYMENT', 'u', 'lender', 10000)
+    expect(await loadLive('u')).toMatchObject({ netWorth: 2000 })
+
+    // Sending the loan back doesn't cancel it, whether or not a snapshot
+    // has caught up with the send.
+    await send('MANA_PAYMENT', 'u', 'lender', 1000, '1 minute')
+    expect(await loadLive('u')).toMatchObject({ netWorth: 2000 })
+    await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
+      code: 403,
+    })
+    await snapshot(2000)
+    await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
+      code: 403,
+    })
+
+    // A snapshot over 72 hours old can't pay, even at the tier.
+    await snapshot(9000, '73 hours')
+    await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
+      code: 409,
+    })
+    // Fresh again: 7,500 less the 1,000 received this week.
+    await snapshot(7500)
     const { newlyClaimed } = await claim('u', 'net-worth', 'minnow')
     expect(newlyClaimed.map((c) => c.milestoneId)).toEqual(['minnow'])
   })
@@ -1780,7 +1802,7 @@ describe('nightly trophy ranks', () => {
     ])
   })
 
-  it('reports an old snapshot without raising the stored peak or qualifying for a rank', async () => {
+  it('reports an old snapshot without paying, raising the stored peak or qualifying for a rank', async () => {
     await addUser('stale', { data: { lastBetTime: Date.now() - DAY } })
     await db.exec(`
       insert into user_portfolio_history_latest (user_id, balance, investment_value, last_calculated)
@@ -1791,7 +1813,10 @@ describe('nightly trophy ranks', () => {
       netWorth: 600000,
       peakNetWorth: 500000,
     })
-    await claim('stale', 'net-worth', 'whale')
+    await expect(claim('stale', 'net-worth', 'whale')).rejects.toMatchObject({
+      code: 409,
+    })
+    expect(await claimRows('stale')).toEqual([])
     await updateTrophyRanks()
     expect(
       await rows('select peak_net_worth from user_net_worth_peaks')

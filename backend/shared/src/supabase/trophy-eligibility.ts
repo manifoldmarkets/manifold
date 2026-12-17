@@ -1,33 +1,32 @@
 import { NET_WORTH_SNAPSHOT_MAX_AGE_HOURS } from 'common/trophies'
 
-// Net Worth leaves out mana received by managram or manalink in this window,
-// less what the account sent the same way and never below zero, so borrowed
-// mana can't claim a tier and then be sent back (Tod, 17 Dec). In effect a
-// gift counts once it has been held 7 days. Bounty awards (one a week on
-// prod) and transfers made through trades are not covered.
+// Net Worth leaves out mana that other accounts sent this one in the last
+// 7 days, so mana lent for a claim doesn't count (Tod, 17 Dec). A gift
+// counts once it has been held 7 days. Only receipts count, never what the
+// account sent on: the snapshot can be an hour old, and a later send would
+// cancel a receipt the snapshot still holds.
 export const NET_WORTH_MANAGRAM_WINDOW = `interval '7 days'`
-const RECENT_MANAGRAM = `t.category in ('MANA_PAYMENT', 'MANALINK')
+const received = (categories: string[]) => `t.category in (${categories
+  .map((c) => `'${c}'`)
+  .join(', ')})
   and t.token = 'M$' and t.amount > 0 and t.to_id <> t.from_id
   and t.created_time > now() - ${NET_WORTH_MANAGRAM_WINDOW}`
 
 // Floor the sum in Postgres before a numeric can round up in JavaScript.
-// One account at a time: the portfolio row is aliased uphl.
-export const TROPHY_SNAPSHOT_NET_WORTH = `floor(uphl.balance + uphl.investment_value - (
-  select greatest(coalesce(sum(
-    case when t.to_id = uphl.user_id then t.amount else -t.amount end), 0), 0)
-  from txns t
-  where ${RECENT_MANAGRAM}
-    and (t.to_id = uphl.user_id or t.from_id = uphl.user_id)))`
+// One account at a time: the portfolio row is aliased uphl. The lookup uses
+// txns_to_created_time, so bounty awards cost nothing extra here.
+export const TROPHY_SNAPSHOT_NET_WORTH = `floor(uphl.balance + uphl.investment_value - coalesce((
+  select sum(t.amount) from txns t
+  where t.to_id = uphl.user_id
+    and ${received(['MANA_PAYMENT', 'MANALINK', 'BOUNTY_AWARDED'])}), 0))`
 
-// Every account at once (nightly ranks and peaks). Left join this as
-// recent_managrams on user_id, then use TROPHY_BULK_NET_WORTH.
-export const TROPHY_RECENT_MANAGRAMS_BY_USER = `select user_id,
-    greatest(sum(delta), 0) as amount
-  from (
-    select t.to_id as user_id, t.amount as delta from txns t where ${RECENT_MANAGRAM}
-    union all
-    select t.from_id, -t.amount from txns t where ${RECENT_MANAGRAM}
-  ) recent group by user_id`
+// Every account at once (nightly ranks and peaks, which pay nothing). Left
+// join this as recent_managrams on user_id, then use TROPHY_BULK_NET_WORTH.
+// Bounty awards are left out here: they would scan 100k+ rows every night.
+export const TROPHY_RECENT_MANAGRAMS_BY_USER = `select t.to_id as user_id,
+    sum(t.amount) as amount
+  from txns t where ${received(['MANA_PAYMENT', 'MANALINK'])}
+  group by t.to_id`
 export const TROPHY_BULK_NET_WORTH = `floor(uphl.balance + uphl.investment_value
   - coalesce(recent_managrams.amount, 0))`
 
