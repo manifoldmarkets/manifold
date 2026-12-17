@@ -696,7 +696,8 @@ export const resolvePseudoNumericSchema = z.union([
   z.object({
     outcome: z.literal('MKT'),
     value: z.number(),
-    probabilityInt: z.number().gte(0).lte(100),
+    // Ignored: the server works this out from value and the market's range.
+    probabilityInt: z.number().gte(0).lte(100).optional(),
   }),
 ])
 
