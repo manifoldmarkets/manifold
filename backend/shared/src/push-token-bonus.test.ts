@@ -203,7 +203,7 @@ describe('the push notification bonus', () => {
     async (createdTime) => {
       await addAccount('new', createdTime)
       expect(await pushEnabled('new')).toBe(0)
-      await setToken('new', 'token-new')
+      await setToken('new', 'ExponentPushToken[token-new]')
       expect(await bonusTxns('new')).toEqual([])
       expect(createPushNotificationBonusNotification).not.toHaveBeenCalled()
       // The token is saved, and the trophy's stat sees it.
@@ -214,12 +214,12 @@ describe('the push notification bonus', () => {
   it('is still paid once before launch', async () => {
     jest.spyOn(trophies, 'starterTrophiesLaunched').mockReturnValue(false)
     await addAccount('old', START - 1)
-    await setToken('old', 'token-old')
+    await setToken('old', 'ExponentPushToken[token-old]')
     expect(await bonusTxns('old')).toEqual([
       { amount: PUSH_NOTIFICATION_BONUS },
     ])
     expect(createPushNotificationBonusNotification).toHaveBeenCalledTimes(1)
-    await setToken('old', 'token-old-2')
+    await setToken('old', 'ExponentPushToken[token-old-2]')
     expect(await bonusTxns('old')).toHaveLength(1)
     expect(createPushNotificationBonusNotification).toHaveBeenCalledTimes(1)
   })
@@ -230,7 +230,7 @@ describe('the push notification bonus', () => {
       ['new', START + 1],
     ] as const) {
       await addAccount(id, createdTime, { bonusEligibility: 'ineligible' })
-      await setToken(id, `token-${id}`)
+      await setToken(id, `ExponentPushToken[token-${id}]`)
       expect(await bonusTxns(id)).toEqual([])
     }
   })
@@ -238,8 +238,8 @@ describe('the push notification bonus', () => {
   it("moves a device's token to the account that registered it last", async () => {
     await addAccount('first', START)
     await addAccount('second', START)
-    await setToken('first', 'device-token')
-    await setToken('second', 'device-token')
+    await setToken('first', 'ExponentPushToken[device-token]')
+    await setToken('second', 'ExponentPushToken[device-token]')
     expect(await pushEnabled('first')).toBe(0)
     expect(await pushEnabled('second')).toBe(1)
   })
