@@ -4,8 +4,10 @@ import {
   Contract,
   MarketContract,
   MultiContract,
+  PseudoNumericContract,
   isMultiCpmm,
 } from 'common/contract'
+import { getPseudoProbability } from 'common/pseudo-numeric'
 import { getPerpPositionTotalCost } from 'common/perps/pnl'
 import {
   getContract,
@@ -231,7 +233,7 @@ export const resolveMarketMain: APIHandler<
   return { message: 'success' }
 }
 
-function getResolutionParams(
+export function getResolutionParams(
   contract: Contract,
   props: ValidatedAPIParams<'market/:contractId/resolve'>
 ) {
@@ -270,8 +272,18 @@ function getResolutionParams(
       resolutions: undefined,
     }
   } else if (outcomeType === 'PSEUDO_NUMERIC') {
+    const params = validate(resolvePseudoNumericSchema, props)
+    if (params.outcome === 'CANCEL') {
+      return { ...params, resolutions: undefined }
+    }
+    // The market shows `value` as its result, so pay out at the probability
+    // `value` maps to rather than trusting a separately sent probabilityInt.
+    const { min, max, isLogScale } = contract as PseudoNumericContract
     return {
-      ...validate(resolvePseudoNumericSchema, props),
+      outcome: params.outcome,
+      value: params.value,
+      probabilityInt:
+        100 * getPseudoProbability(params.value, min, max, isLogScale),
       resolutions: undefined,
     }
   } else if (isMultiChoice || outcomeType === 'NUMBER') {
