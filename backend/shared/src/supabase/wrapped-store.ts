@@ -10,6 +10,7 @@ import {
 
 // Bump for formula/state changes or to repair historical re-resolutions.
 export const WRAPPED_VERSION = 1
+const COMMIT_LAG_MS = 15 * MINUTE_MS
 const configuredLimit = Number(process.env.WRAPPED_FULL_CONCURRENCY)
 const fullLimit =
   Number.isSafeInteger(configuredLimit) && configuredLimit > 0
@@ -27,9 +28,9 @@ type Outcome =
   | { status: 'pending' }
   | { status: 'failed'; error: unknown }
 
-function needsWrappedRefresh(year: number, through: number, now: number) {
+function needsWrappedRefresh(year: number, through: number, cutoff: number) {
   const end = Date.UTC(year + 1, 0)
-  return through < end && (now >= end || now - through >= 10 * MINUTE_MS)
+  return through < end && (cutoff >= end || cutoff - through >= 10 * MINUTE_MS)
 }
 
 // Transaction-scoped locks survive neither a rollback nor a lost connection.
@@ -57,11 +58,11 @@ async function computeWrapped(
   tx: SupabaseTransaction,
   user: string,
   year: number,
-  now: number,
+  cutoff: number,
   prior?: { stats: WrappedStats; state: WrappedState }
 ) {
   if (!prior) await tx.none("set local statement_timeout = '5min'")
-  const { sql, params } = wrappedQuery(user, year, now, prior)
+  const { sql, params } = wrappedQuery(user, year, cutoff, prior)
   const row = await tx.one<WrappedRow>(sql, params)
   return wrappedResult(row, year, params.end)
 }
@@ -78,10 +79,13 @@ export async function getStoredWrapped(
     if (mode === 'sample') await tx.none('set transaction read only')
     if (!(await tryLock(tx, 'wrapped.user', user + ':' + year)))
       return { status: 'pending' }
+    // Resolutions, bets and bonuses can be timestamped before they commit.
+    // Use the same delayed cutoff for refresh cadence and year-end finalization.
+    const cutoff = Math.max(Date.UTC(year, 0), Date.now() - COMMIT_LAG_MS)
     // The timing sample shares both locks, but needs no migrated table.
     if (mode === 'sample') {
       if (!(await takeSlot(tx))) return { status: 'pending' }
-      return (await computeWrapped(tx, user, year, Date.now())).stats
+      return (await computeWrapped(tx, user, year, cutoff)).stats
     }
     const key = { user, year, version: WRAPPED_VERSION }
     const entry = await tx.oneOrNone<Entry>(
@@ -91,12 +95,12 @@ export async function getStoredWrapped(
       from user_wrapped where user_id = $[user] and year = $[year]`,
       key
     )
-    const now = Date.now()
     if (
       entry?.stats &&
       entry.through &&
       (mode === 'backfill' ||
-        !needsWrappedRefresh(year, Date.parse(entry.through), now))
+        entry.cooling ||
+        !needsWrappedRefresh(year, Date.parse(entry.through), cutoff))
     )
       return entry.stats
     if (entry?.cooling)
@@ -125,7 +129,7 @@ export async function getStoredWrapped(
                 ).state,
               }
             : undefined
-        const result = await computeWrapped(inner, user, year, now, prior)
+        const result = await computeWrapped(inner, user, year, cutoff, prior)
         await inner.none(
           `
           insert into user_wrapped (user_id, year, version, stats, state, computed_through, computed_at)
@@ -149,7 +153,7 @@ export async function getStoredWrapped(
           failures = user_wrapped.failures + 1, retry_after = excluded.retry_after`,
         { ...key, seconds }
       )
-      return { status: 'failed', error }
+      return entry?.stats ?? { status: 'failed', error }
     }
   })
 }

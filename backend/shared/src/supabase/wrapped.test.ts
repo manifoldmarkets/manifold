@@ -67,6 +67,15 @@ insert into user_follows values ('writer','2026-01-01Z');
 insert into contract_perp_events values ('writer','2026-01-01Z','yes','open','{}'),
   ('writer','2026-01-01Z','yes','close','{"reason":"flip"}');
 `)
+  await db.exec(
+    readFileSync(
+      resolve(
+        __dirname,
+        '../../../supabase/migrations/2026121901_user_wrapped.sql'
+      ),
+      'utf8'
+    )
+  )
 })
 afterAll(async () => db.close())
 
@@ -270,16 +279,16 @@ function fixturePool(busy?: 'wrapped.user' | 'wrapped.full') {
   } as unknown as SupabaseDirectClientTimeout
 }
 
+async function readWithoutTxns(user: string) {
+  await db.exec('alter table txns rename to unavailable')
+  try {
+    return await getStoredWrapped(fixturePool(), user, 2026)
+  } finally {
+    await db.exec('alter table unavailable rename to txns')
+  }
+}
+
 it('guards the private store, retries failures and only finalizes once', async () => {
-  await db.exec(
-    readFileSync(
-      resolve(
-        __dirname,
-        '../../../supabase/migrations/2026121901_user_wrapped.sql'
-      ),
-      'utf8'
-    )
-  )
   const { rows } = await db.query(
     "select relrowsecurity from pg_class where relname='user_wrapped'"
   )
@@ -298,35 +307,107 @@ it('guards the private store, retries failures and only finalizes once', async (
       })
     }
     expect(await getStoredWrapped(pg, 'a', 2026, 'sample')).toMatchObject({
+      end: '2026-12-31T23:43:00.000Z',
       trades: 2,
     })
-    expect((await db.query('select * from user_wrapped')).rows).toHaveLength(0)
-    await db.exec('alter table txns rename to unavailable')
-    expect(await getStoredWrapped(pg, 'a', 2026)).toMatchObject({
-      status: 'failed',
-    })
-    await db.exec('alter table unavailable rename to txns')
+    expect(
+      (await db.query("select from user_wrapped where user_id = 'a'")).rows
+    ).toHaveLength(0)
+    expect(await readWithoutTxns('a')).toMatchObject({ status: 'failed' })
     expect(await getStoredWrapped(pg, 'a', 2026)).toMatchObject({
       status: 'failed',
     })
     await db.exec(
-      "update user_wrapped set retry_after = now() - interval '1 minute'"
+      "update user_wrapped set retry_after = now() - interval '1 minute' where user_id = 'a'"
     )
     const first = await getStoredWrapped(pg, 'a', 2026)
     expect(first).toMatchObject({ trades: 2 })
     now.mockReturnValue(start + 60000)
     expect(await getStoredWrapped(pg, 'a', 2026)).toEqual(first)
     now.mockReturnValue(Date.UTC(2027, 0))
+    expect(await getStoredWrapped(pg, 'a', 2026)).toEqual(first)
+    now.mockReturnValue(Date.UTC(2027, 0, 1, 0, 14))
     expect(await getStoredWrapped(pg, 'a', 2026, 'backfill')).toEqual(first)
+    expect(await getStoredWrapped(pg, 'a', 2026)).toMatchObject({
+      end: '2026-12-31T23:59:00.000Z',
+      trades: 2,
+    })
+    now.mockReturnValue(Date.UTC(2027, 0, 1, 0, 15))
     const final = await getStoredWrapped(fixturePool('wrapped.full'), 'a', 2026)
     expect(final).toEqual(await recap('a'))
     expect(final).toMatchObject({ trades: 3 })
     await db.exec(
-      'update user_wrapped set stats = stats || \'{"trades":99}\'::jsonb'
+      `update user_wrapped set stats = stats || '{"trades":99}'::jsonb where user_id = 'a'`
     )
     expect(await getStoredWrapped(pg, 'a', 2026)).toMatchObject({ trades: 99 })
-    await db.exec('update user_wrapped set version=0')
+    await db.exec("update user_wrapped set version=0 where user_id = 'a'")
     expect(await getStoredWrapped(pg, 'a', 2026)).toEqual(final)
+  } finally {
+    now.mockRestore()
+  }
+})
+
+it('serves the stored snapshot on refresh failure and during cooldown, then retries', async () => {
+  const pg = fixturePool()
+  const now = jest
+    .spyOn(Date, 'now')
+    .mockReturnValue(Date.UTC(2026, 0, 1, 0, 5))
+  try {
+    const first = await getStoredWrapped(pg, 'e', 2026)
+    expect(first).toMatchObject({ end: '2026-01-01T00:00:00.000Z' })
+    now.mockReturnValue(Date.UTC(2026, 0, 1, 1))
+    expect(await readWithoutTxns('e')).toEqual(first)
+    expect(await getStoredWrapped(pg, 'e', 2026)).toEqual(first)
+    await db.exec(
+      "update user_wrapped set retry_after = now() where user_id = 'e'"
+    )
+    expect(await getStoredWrapped(pg, 'e', 2026)).toMatchObject({
+      end: '2026-01-01T00:45:00.000Z',
+    })
+  } finally {
+    now.mockRestore()
+  }
+})
+
+it('counts a resolution, bet and bonus committed after the previous snapshot', async () => {
+  await db.exec(`
+    insert into users values ('lag','lag','2025-01-01Z');
+    insert into contracts(id,resolution,resolution_time) values ('open',null,null);
+    insert into contract_bets(user_id,contract_id,created_time,amount) values
+      ('lag','open','2026-06-01T11:00Z',10);
+  `)
+  const pg = fixturePool()
+  const now = jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 5, 1, 12))
+  try {
+    const first = await getStoredWrapped(pg, 'lag', 2026, 'backfill')
+    expect(first).toMatchObject({
+      end: '2026-06-01T11:45:00.000Z',
+      trades: 1,
+      wins: 0,
+      picks: null,
+      bonuses: null,
+    })
+    // These transactions started before noon but were invisible at first read.
+    await db.exec(`
+      update contracts set resolution = 'YES', resolution_time = '2026-06-01T11:54Z' where id = 'open';
+      insert into user_contract_metrics values ('open','lag',30,null);
+      insert into contract_bets(user_id,contract_id,created_time,amount) values
+        ('lag','yes','2026-06-01T11:45Z',5);
+      insert into txns(to_id,category,amount,token,created_time) values
+        ('lag','REFERRAL',7,'M$','2026-06-01T11:53Z');
+    `)
+    now.mockReturnValue(Date.UTC(2026, 5, 1, 12, 9))
+    expect(await getStoredWrapped(pg, 'lag', 2026)).toEqual(first)
+    now.mockReturnValue(Date.UTC(2026, 5, 1, 12, 10))
+    const refreshed = await getStoredWrapped(pg, 'lag', 2026)
+    expect(refreshed).toMatchObject({
+      end: '2026-06-01T11:55:00.000Z',
+      trades: 2,
+      wins: 1,
+      picks: { total: 1, correct: 1 },
+      bonuses: { total: 7, payments: 1 },
+    })
+    expect(refreshed).toEqual(await recap('lag', Date.UTC(2026, 5, 1, 11, 55)))
   } finally {
     now.mockRestore()
   }
