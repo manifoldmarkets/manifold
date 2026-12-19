@@ -1,7 +1,8 @@
 import { DownloadIcon, ShareIcon } from '@heroicons/react/outline'
 import { useEffect, useRef, useState } from 'react'
 import { tradingStyle, WrappedStats } from 'common/wrapped'
-import { Crane, sparkle } from './sky'
+import { Crane } from './crane'
+import { sparkle } from './sky'
 import { number } from './stories'
 
 // A small allowlist for export. Never serialize the full page or its market links.
@@ -175,7 +176,7 @@ export function Finale({ s, username }: { s: WrappedStats; username: string }) {
             fill="none"
             stroke="#ffbffd"
           />
-          <g transform="translate(192 62) scale(.52)">
+          <g transform="translate(196 -5) scale(14.5)">
             <Crane id="cardWing" />
           </g>
           <path d={sparkle} transform="translate(210 171)" fill="#ffdf98" />

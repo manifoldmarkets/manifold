@@ -1,57 +1,4 @@
-// The same folded bird is used on the cover and the exported recap card.
-// Keep its fills inline so that the SVG can be saved without a stylesheet.
-export function Crane({ id }: { id: string }) {
-  const folds = [
-    ['#ffb1ed', '#9639ef', 'M102 302 275 40 304 276Z'],
-    ['#8043eb', '#401bad', 'M275 40 392 292 303 283Z'],
-    ['#f5f3ff', '#9975ff', 'M237 325 553 130 473 398Z'],
-    ['#b5a4ff', '#4923c4', 'M553 130 558 197 473 398Z'],
-    ['#fffaff', '#bba7ff', 'M553 130 639 201 558 197Z'],
-    ['#a394ff', '#7044d6', 'M558 197 639 201 551 218Z'],
-    ['#d4ccff', '#8565ff', 'M16 278 261 264 324 424Z'],
-    ['#6a34ee', '#321598', 'M16 278 268 348 324 424Z'],
-    ['#ffffff', '#c7baff', 'M101 100 473 398 310 441Z'],
-    ['#bba5ff', '#7650f9', 'M101 100 310 441 202 366Z'],
-    ['#8972ff', '#4c23cb', 'M202 366 310 441 276 450Z'],
-    ['#f6f2ff', '#946eff', 'M276 450 310 441 473 398Z'],
-  ]
-  return (
-    <g>
-      <defs>
-        {folds.map(([light, dark], i) => (
-          <linearGradient
-            key={i}
-            id={id + i}
-            x1="0"
-            y1="0"
-            x2={i % 2 ? '25%' : '85%'}
-            y2="100%"
-          >
-            <stop stopColor={light} />
-            <stop offset="1" stopColor={dark} />
-          </linearGradient>
-        ))}
-      </defs>
-      {folds.map(([, , d], i) => (
-        <path
-          key={i}
-          d={d}
-          fill={`url(#${id + i})`}
-          stroke="#f7f3ff"
-          strokeOpacity=".32"
-          strokeWidth=".7"
-        />
-      ))}
-      <path
-        d="M101 100 473 398 310 441 M237 209 275 40 M413 217 553 130 639 201"
-        stroke="white"
-        fill="none"
-        strokeOpacity=".75"
-        strokeWidth="1.5"
-      />
-    </g>
-  )
-}
+import { Crane } from './crane'
 
 export const sparkle = 'M0 -22 Q2 -2 17 0 Q2 2 0 22 Q-2 2 -17 0 Q-2 -2 0 -22Z'
 
@@ -164,7 +111,7 @@ export function Flight() {
         strokeWidth="1.5"
       />
       <g className="wrapped-float">
-        <g transform="translate(11 119) rotate(-9 335 252)">
+        <g transform="translate(45 10) scale(26.8)">
           <Crane id="wing" />
         </g>
       </g>
