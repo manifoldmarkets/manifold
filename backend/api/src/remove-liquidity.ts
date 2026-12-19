@@ -1,13 +1,20 @@
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { removeContractLiquidityInTx } from 'shared/remove-contract-liquidity'
 import { APIError, type APIHandler } from './helpers/endpoint'
+import { requireSignedInSessionForCashMarket } from './helpers/cash-market-session'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
 export const removeLiquidity: APIHandler<'market/:contractId/remove-liquidity'> =
   onlyUsersWhoCanPerformAction(
     'removeLiquidity',
-    async ({ contractId, amount }, auth) =>
-      removeContractLiquidity(contractId, amount, auth.uid)
+    async ({ contractId, amount }, auth) => {
+      await requireSignedInSessionForCashMarket(
+        auth,
+        contractId,
+        'withdraw liquidity'
+      )
+      return removeContractLiquidity(contractId, amount, auth.uid)
+    }
   )
 
 // Withdraws `totalAmount` of a market's liquidity for `userId`, who has to be

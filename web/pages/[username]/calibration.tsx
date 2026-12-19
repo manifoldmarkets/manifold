@@ -11,6 +11,7 @@ import { Page } from 'web/components/layout/page'
 import { SEO } from 'web/components/SEO'
 import { SizedContainer } from 'web/components/sized-container'
 import { getFullUserByUsername } from 'web/lib/supabase/users'
+import { APIError } from 'web/lib/api/api'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import {
   formatMoney,
@@ -33,7 +34,13 @@ export const getStaticProps = async (props: {
   }
 }) => {
   const { username } = props.params
-  const user = await getFullUserByUsername(username)
+  // A renamed or anonymized user's old username no longer resolves. Without
+  // this, regeneration would fail and keep serving the old profile.
+  const user = await getFullUserByUsername(username).catch((e) => {
+    if (e instanceof APIError && e.code === 404) return null
+    throw e
+  })
+  if (!user) return { notFound: true, revalidate: 60 }
 
   return {
     props: {

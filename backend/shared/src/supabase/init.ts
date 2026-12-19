@@ -6,7 +6,12 @@ import * as pgPromise from 'pg-promise'
 import { IDatabase, ITask } from 'pg-promise'
 import { IClient } from 'pg-promise/typescript/pg-subset'
 import { getMonitoringContext } from 'shared/monitoring/context'
+import {
+  isLogCountFlush,
+  OPS_LOG_COUNTS_TAG,
+} from 'shared/monitoring/log-counts'
 import { FAST_TICK_TX_TAG } from 'shared/perps/oracle-tick-bounds'
+import { DIGEST_TAG } from 'shared/monitoring/log-counts'
 import { METRICS_INTERVAL_MS } from 'shared/monitoring/metric-writer'
 import { LOCAL_ONLY, isProd, log, metrics } from '../utils'
 export { type SupabaseClient } from 'common/supabase/utils'
@@ -19,8 +24,27 @@ export const pgp = pgPromise({
     // transactWithRetries. Log one line instead of the full client/event
     // dump (the entire pg client state), and keep them below the ERROR
     // severity that GCP log-based alerts page on.
+    //
+    // Deadlocks (40P01) likewise: every retry helper (transactWithRetries,
+    // retrySerializationFailures, the importance score's) runs them again,
+    // and reports the last failure itself, so an ERROR here would email for
+    // a deadlock its retry already recovered. Not scoped to those helpers'
+    // work: this handler runs on pg's socket callbacks, where the caller's
+    // async context isn't reliably there to ask, and a deadlock nobody
+    // retries still reaches its caller as a thrown error (an API 500, a job
+    // crash), which reports it, as a 40001 does. Unlike the perp engine's
+    // routine serialization failures, deadlocks are counted in the digest.
     if (err?.code === '40001') {
-      log.warn(`pg serialization failure (retried): ${err.message}`)
+      log.warn(
+        `pg serialization failure (retried or reported by its caller): ${err.message}`
+      )
+      return
+    }
+    if (err?.code === '40P01') {
+      log.warn(
+        `pg deadlock (retried or reported by its caller): ${err.message}`,
+        DIGEST_TAG
+      )
       return
     }
     // The fast oracle tick sets its own lock/statement timeouts and treats
@@ -38,6 +62,10 @@ export const pgp = pgPromise({
       )
       return
     }
+    // The ops digest's own reads and writes report their failures quietly
+    // themselves (a missing ops_log_counts table before its migration runs).
+    // A flush's failed pool checkout has no ctx, hence isLogCountFlush.
+    if (e?.ctx?.tag === OPS_LOG_COUNTS_TAG || isLogCountFlush()) return
     log.error('pgPromise background error', {
       error: err,
       event: e,

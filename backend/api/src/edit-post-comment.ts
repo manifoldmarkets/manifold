@@ -7,6 +7,7 @@ import { getPost } from 'shared/supabase/posts' // TODO: Need this function
 import { PostComment } from 'common/comment'
 import { revalidatePost } from './create-post-comment'
 import { JSONContent } from '@tiptap/core'
+import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
 interface EditProps {
   commentId: string
@@ -83,26 +84,26 @@ async function _editPostCommentInternal(props: EditProps, authId: string) {
   return { updatedComment, post }
 }
 
-export const editPostComment: APIHandler<'edit-post-comment'> = async (
-  props,
-  auth
-) => {
-  const { content } = props
-  if (!content) {
-    throw new APIError(400, 'Must provide content')
-  }
-  const { post } = await _editPostCommentInternal(
-    { ...props, content: content },
-    auth.uid
-  )
+// Editing a comment is posting, as in edit-comment.ts, so a posting ban
+// applies.
+export const editPostComment: APIHandler<'edit-post-comment'> =
+  onlyUsersWhoCanPerformAction('comment', async (props, auth) => {
+    const { content } = props
+    if (!content) {
+      throw new APIError(400, 'Must provide content')
+    }
+    const { post } = await _editPostCommentInternal(
+      { ...props, content: content },
+      auth.uid
+    )
 
-  return {
-    result: { success: true },
-    continue: async () => {
-      await revalidatePost(post!)
-    },
-  }
-}
+    return {
+      result: { success: true },
+      continue: async () => {
+        await revalidatePost(post!)
+      },
+    }
+  })
 
 export const updatePostComment: APIHandler<'update-post-comment'> = async (
   props,

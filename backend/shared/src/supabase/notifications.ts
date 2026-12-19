@@ -2,8 +2,9 @@ import { Notification } from 'common/notification'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 import { bulkInsert } from 'shared/supabase/utils'
 import { broadcast } from 'shared/websockets/server'
+import { websocketTopic } from 'common/api/websocket-topics'
 
-export const insertNotificationToSupabase = async (
+export const insertNotificationRow = async (
   notification: Notification,
   pg: SupabaseDirectClient
 ) => {
@@ -11,13 +12,23 @@ export const insertNotificationToSupabase = async (
     `insert into public.user_notifications (user_id, notification_id, data)
      values ($1, $2, $3)
      on conflict do nothing
-     returning 1 as inserted`,
-    [notification.userId, notification.id, notification],
-    (r) => r?.inserted as 1 | undefined
+     returning 1`,
+    [notification.userId, notification.id, notification]
   )
-  if (inserted) {
-    broadcast(`user-notifications/${notification.userId}`, { notification })
-  }
+  return !!inserted
+}
+
+export const broadcastNotification = (notification: Notification) =>
+  broadcast(websocketTopic('user-notifications/:userId', notification.userId), {
+    notification,
+  })
+
+export const insertNotificationToSupabase = async (
+  notification: Notification,
+  pg: SupabaseDirectClient
+) => {
+  if (await insertNotificationRow(notification, pg))
+    broadcastNotification(notification)
 }
 
 export const bulkInsertNotifications = async (
@@ -36,8 +47,6 @@ export const bulkInsertNotifications = async (
   )
   // Useful for admin notifs as broadcasting 100k notifications probably broke the site
   if (!skipBroadcast) {
-    notifications.forEach((notification) =>
-      broadcast(`user-notifications/${notification.userId}`, { notification })
-    )
+    notifications.forEach(broadcastNotification)
   }
 }

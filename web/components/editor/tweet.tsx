@@ -8,7 +8,8 @@ export const DisplayTweet = TiptapTweet.extend({
   renderReact: (attrs: any) => <TweetComponent {...attrs} />,
 })
 
-function TweetComponent(attrs: any) {
+function TweetComponent(attrs: { tweetId?: unknown }) {
+  if (typeof attrs.tweetId !== 'string') return null
   // Remove the leading 't' from the tweet id
   const tweetId = attrs.tweetId.slice(1)
 

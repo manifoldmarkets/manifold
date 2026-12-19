@@ -58,6 +58,18 @@ export const rollingAvgOfDays = (arr: Point[], period: number) =>
       : []
   })
 
+// rollingAvg for a series that can skip days: the average of the points in
+// the `period` calendar days to each point, so a gap never pulls older days
+// in. Fewer points than `period` average over what there is.
+export const rollingAvgWithinDays = (arr: Point[], period: number) =>
+  arr.map(({ x }, i) => {
+    const from = Date.parse(x) - (period - 1) * DAY_MS
+    const window = arr
+      .slice(Math.max(0, i - period + 1), i + 1)
+      .filter((p) => Date.parse(p.x) >= from)
+    return { x, y: average(window.map((p) => p.y)) }
+  })
+
 export const rollingSum = (arr: Point[], period: number) =>
   arr.map(({ x }, i) => {
     const start = Math.max(0, i - period + 1)
@@ -78,9 +90,12 @@ export const rollingRatio = (
   period: number
 ): Point[] =>
   days.flatMap(({ x }, i) => {
+    // The `period` calendar days to this one: a day with no row at all must
+    // not pull an older day into the window.
+    const from = Date.parse(x) - (period - 1) * DAY_MS
     const window = days
       .slice(Math.max(0, i - period + 1), i + 1)
-      .filter((d) => d.num != null)
+      .filter((d) => d.num != null && Date.parse(d.x) >= from)
     const den = sum(window.map((d) => d.den))
     if (window.length === 0 || den <= 0) return []
     const y = sum(window.map((d) => d.num!)) / den

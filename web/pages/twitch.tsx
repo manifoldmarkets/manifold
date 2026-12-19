@@ -20,11 +20,12 @@ import {
   getDockURLForUser,
   getOverlayURLForUser,
   linkTwitchAccountRedirect,
+  TWITCH_LINKING_PAUSED_MESSAGE,
   updateBotEnabledForUser,
 } from 'web/lib/twitch/link-twitch-account'
 import { copyToClipboard } from 'web/lib/util/copy'
 import { formatMoney } from 'common/util/format'
-import { REFERRAL_AMOUNT, STARTING_BALANCE } from 'common/economy'
+import { REFERRAL_AMOUNT, getStartingBalance } from 'common/economy'
 import { ENV_CONFIG, TRADE_TERM, TRADING_TERM } from 'common/envs/constants'
 import { CopyLinkRow } from 'web/components/buttons/copy-link-button'
 import { api } from 'web/lib/api/api'
@@ -77,9 +78,9 @@ function ButtonGetStarted(props: {
 
       setLoading(true)
 
-      linkTwitchAccountRedirect(user, privateUser).then(() => {
-        setLoading(false)
-      })
+      linkTwitchAccountRedirect(user, privateUser)
+        .catch((e) => toast.error(e instanceof Error ? e.message : String(e)))
+        .finally(() => setLoading(false))
     }
   }, [user, privateUser, waitingForUser])
 
@@ -100,7 +101,11 @@ function ButtonGetStarted(props: {
       await promise
     } catch (e) {
       console.error(e)
-      toast.error('Failed to sign up. Please try again later.')
+      toast.error(
+        e instanceof Error && e.message === TWITCH_LINKING_PAUSED_MESSAGE
+          ? e.message
+          : 'Failed to sign up. Please try again later.'
+      )
     } finally {
       setLoading(false)
     }
@@ -172,7 +177,7 @@ function TwitchPlaysManifoldMarkets(props: {
         <div>
           Instead of Twitch channel points we use our own play money, mana (
           {ENV_CONFIG.moneyMoniker}). All viewers start with{' '}
-          {formatMoney(STARTING_BALANCE)} and can earn more for free by{' '}
+          {formatMoney(getStartingBalance())} and can earn more for free by{' '}
           {TRADING_TERM} well.
         </div>
       </Col>

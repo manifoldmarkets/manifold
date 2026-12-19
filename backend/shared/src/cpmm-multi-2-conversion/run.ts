@@ -247,6 +247,8 @@ export const REDIRECT_SOURCES = [
   '/news/:newsSlug*',
   '/:username/portfolio',
   '/browse',
+  // The route check includes every source in next.config, including cache headers.
+  '/trophy-badges/:path*',
 ]
 const redirectParts = REDIRECT_SOURCES.map((source) =>
   source.split('/').filter((part) => part.length > 0)

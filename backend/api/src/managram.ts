@@ -12,7 +12,11 @@ import {
 } from 'shared/supabase/users'
 import { insertTxns } from 'shared/txn/run-txn'
 import { getUser, getUsers } from 'shared/utils'
-import { APIError, type APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 import { UserBan } from 'common/user'
 
@@ -43,6 +47,11 @@ export const managram: APIHandler<'managram'> = onlyUsersWhoCanPerformAction(
     }
     if (!isAdminId(fromId) && token === 'CASH') {
       throw new APIError(403, 'You cannot send cash.')
+    }
+    // Admin-only powers (cash, amounts under 10 including negative ones that
+    // debit the recipients) need a signed-in admin, not just an API key.
+    if (token === 'CASH' || amount < 10) {
+      requireSignedInSession(auth, 'send this managram')
     }
     if (toIds.includes(fromId)) {
       throw new APIError(400, 'Cannot send mana to yourself.')

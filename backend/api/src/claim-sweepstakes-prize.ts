@@ -1,4 +1,8 @@
-import { APIHandler, APIError } from 'api/helpers/endpoint'
+import {
+  APIHandler,
+  APIError,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { SweepstakesPrize, getPrizeForRank } from 'common/sweepstakes'
 import { getUser } from 'shared/utils'
@@ -7,6 +11,9 @@ import { canEnterPrizeDrawings } from 'common/user'
 export const claimSweepstakesPrize: APIHandler<
   'claim-sweepstakes-prize'
 > = async (props, auth) => {
+  // The wallet recorded here receives the prize, so a leaked API key must not
+  // be enough to set it.
+  requireSignedInSession(auth, 'claim a prize')
   const { sweepstakesNum, walletAddress } = props
   const pg = createSupabaseDirectClient()
 

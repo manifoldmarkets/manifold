@@ -48,6 +48,7 @@ import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
 import { addGroupToContract } from 'shared/update-group-contracts-internal'
 import { broadcastNewComment } from 'shared/websockets/helpers'
 import { publishSportsLiveScore } from 'shared/publish-sports-live-score'
+import { reportTournamentSettlements } from 'shared/sports-settlement-alerts'
 import { ContractComment } from 'common/comment'
 import { millisToTs } from 'common/supabase/utils'
 import { removeUndefinedProps } from 'common/util/object'
@@ -121,6 +122,15 @@ export const ACTIVE_SPORTS_MARKET_FILTER = `token = 'MANA'
     and resolution is distinct from 'CANCEL'`
 
 export interface ResolveLogEntry {
+  // The market, so a failed settlement can be named in an alert.
+  contractId?: string
+  // For a resolution that threw: whether its transaction had committed (it
+  // paid out, and a later step failed) or not (nothing paid).
+  committed?: boolean
+  // For a market this run found already resolved to a different outcome (by
+  // the other path, or by hand): that outcome, as its answer's text when it
+  // is one. `result` is then the winner this run read.
+  otherOutcome?: string
   question: string
   result: string
   status: 'resolved' | 'skipped' | 'error'
@@ -585,6 +595,7 @@ export async function resolveTournamentMarketsForMatches(
       skipped++
       log.push({
         question: market.question,
+        contractId: market.id,
         result: 'Match not finished yet',
         status: 'skipped',
       })
@@ -596,6 +607,7 @@ export async function resolveTournamentMarketsForMatches(
       skipped++
       log.push({
         question: market.question,
+        contractId: market.id,
         result: 'No winner recorded',
         status: 'skipped',
       })
@@ -620,6 +632,7 @@ export async function resolveTournamentMarketsForMatches(
           : 'Draw'
       log.push({
         question: market.question,
+        contractId: market.id,
         result: `No answer matching "${winningText}"`,
         status: 'error',
       })
@@ -630,12 +643,14 @@ export async function resolveTournamentMarketsForMatches(
       resolved++
       log.push({
         question: market.question,
+        contractId: market.id,
         result: `Would resolve → ${winningAnswer.text}`,
         status: 'resolved',
       })
       continue
     }
 
+    let committed = false
     try {
       const contractRow = await pg.oneOrNone<{
         data: any
@@ -648,6 +663,7 @@ export async function resolveTournamentMarketsForMatches(
         errors++
         log.push({
           question: market.question,
+          contractId: market.id,
           result: 'Contract not found in DB',
           status: 'error',
         })
@@ -655,10 +671,18 @@ export async function resolveTournamentMarketsForMatches(
       }
 
       const contract = convertContract(contractRow) as CPMMMultiContract
-      await resolveMarketHelper(contract, creatorUser, creatorUser, {
-        outcome: winningAnswer.id,
-        resolutions: { [winningAnswer.id]: 100 },
-      })
+      await resolveMarketHelper(
+        contract,
+        creatorUser,
+        creatorUser,
+        {
+          outcome: winningAnswer.id,
+          resolutions: { [winningAnswer.id]: 100 },
+        },
+        (state) => {
+          if (state === 'committed') committed = true
+        }
+      )
       // Store final score (+ how it was decided) for dashboard display. fullTime
       // is the post-ET aggregate; for a shootout we also store the penalty score
       // so the card can show e.g. "1–1 · 4–2 pens" instead of a bare 1–1 next to
@@ -696,20 +720,127 @@ export async function resolveTournamentMarketsForMatches(
       resolved++
       log.push({
         question: market.question,
+        contractId: market.id,
         result: winningAnswer.text,
         status: 'resolved',
       })
     } catch (e) {
+      // The live poller and the backstop can race on one market. The one
+      // that loses fails before committing ("Contract is already resolved",
+      // or a serialization failure on the locked read): if the market is
+      // resolved now, the other path settled it. The same outcome is no
+      // failure; a different one (another final read, or a resolution by
+      // hand) is.
+      const stored = committed
+        ? undefined
+        : await readStoredResolution(pg, market.id)
+      if (stored && paysOnlyTo(stored, winningAnswer.id)) {
+        resolved++
+        log.push({
+          question: market.question,
+          contractId: market.id,
+          result: `${winningAnswer.text} (settled by another run)`,
+          status: 'resolved',
+        })
+        continue
+      }
       errors++
       log.push({
         question: market.question,
-        result: e instanceof Error ? e.message : String(e),
+        contractId: market.id,
+        committed,
+        ...(stored
+          ? {
+              otherOutcome: describeResolution(stored, market.answers),
+              result: winningAnswer.text,
+            }
+          : { result: e instanceof Error ? e.message : String(e) }),
         status: 'error',
       })
     }
   }
 
   return { resolved, skipped, errors, log }
+}
+
+type StoredResolution = {
+  resolution: string
+  // The payout split of a market resolved to several answers (or MKT), by
+  // answer ID.
+  resolutions?: Record<string, unknown>
+}
+
+// A market's resolution now, with its payout split: undefined if it has
+// none, or if it can't be read (then the failure is reported as it was).
+async function readStoredResolution(
+  pg: SupabaseDirectClient,
+  contractId: string
+): Promise<StoredResolution | undefined> {
+  try {
+    const row = await pg.oneOrNone<{
+      resolution: string | null
+      resolutions: Record<string, unknown> | null
+    }>(
+      `select resolution, data->'resolutions' as resolutions
+       from contracts where id = $1`,
+      [contractId]
+    )
+    if (!row?.resolution) return undefined
+    return {
+      resolution: row.resolution,
+      ...(row.resolutions ? { resolutions: row.resolutions } : {}),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+// The answers a split pays, with their positive weights.
+const paidAnswers = (stored: StoredResolution) =>
+  Object.entries(stored.resolutions ?? {}).filter(
+    (e): e is [string, number] =>
+      typeof e[1] === 'number' && Number.isFinite(e[1]) && e[1] > 0
+  )
+
+// Whether a stored resolution pays as this run's would: all of it to the
+// winner, as the answer itself or as a split (CHOOSE_MULTIPLE or MKT) that
+// gives the winner everything.
+const paysOnlyTo = (stored: StoredResolution, answerId: string) => {
+  if (stored.resolution === answerId) return true
+  if (stored.resolution !== 'CHOOSE_MULTIPLE' && stored.resolution !== 'MKT')
+    return false
+  const paid = paidAnswers(stored)
+  return paid.length === 1 && paid[0][0] === answerId
+}
+
+// A share of a split, in words: to one decimal place, so every positive
+// share shows (under 0.05% reads <0.1%, and with any other answer paid, a
+// share that rounds to all of it reads >99.9%, however small the rest).
+const describeShare = (share: number, paidCount: number) => {
+  const rounded = Math.round(share * 10) / 10
+  if (rounded <= 0) return '<0.1%'
+  if (rounded >= 100 && paidCount > 1) return '>99.9%'
+  return `${rounded}%`
+}
+
+// A stored resolution in words: an answer's text, or a split's answers and
+// shares.
+const describeResolution = (
+  stored: StoredResolution,
+  answers: { id: string; text: string }[]
+) => {
+  const text = (id: string) => answers.find((a) => a.id === id)?.text ?? id
+  const isSplit =
+    stored.resolution === 'CHOOSE_MULTIPLE' || stored.resolution === 'MKT'
+  const paid = isSplit ? paidAnswers(stored) : []
+  if (paid.length === 0) return text(stored.resolution)
+  const total = paid.reduce((sum, [, weight]) => sum + weight, 0)
+  return `${stored.resolution} (${paid
+    .map(
+      ([id, weight]) =>
+        `${text(id)} ${describeShare((weight / total) * 100, paid.length)}`
+    )
+    .join(', ')})`
 }
 
 // Backstop cron path: fetch all matches, keep the terminal ones, resolve. We
@@ -1116,6 +1247,9 @@ export async function pollAndStoreLiveScores(
   if (terminal.length > 0) {
     const r = await resolveTournamentMarketsForMatches(config, terminal)
     resolved = r.resolved
+    // Each market that didn't settle ERRORs by name, as on the backstop: a
+    // tick that resolves nothing is otherwise a quiet, successful run.
+    reportTournamentSettlements(config.footballDataCode, r.log)
   }
 
   return { updated, resolved, polled: true }

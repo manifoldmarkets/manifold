@@ -1,4 +1,8 @@
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { type TxnData, runTxnInBetQueue } from 'shared/txn/run-txn'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { CASH_TO_MANA_CONVERSION_RATE } from 'common/envs/constants'
@@ -8,6 +12,8 @@ export const convertCashToMana: APIHandler<'convert-cash-to-mana'> = async (
   { amount },
   auth
 ) => {
+  // Spends redeemable cash; the mana it makes can be sent to anyone.
+  requireSignedInSession(auth, 'convert prize cash')
   const pg = createSupabaseDirectClient()
 
   await pg.tx(async (tx) => {
