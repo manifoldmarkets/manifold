@@ -181,9 +181,9 @@ Why the orders need nothing done to them:
   commits. A trade that waited for it executes on the market as
   `cpmm-multi-2` and fills the same orders the same way. A multi-bet (two or
   more answers, API only) takes the same lock, and one that waited is then
-  refused with a 400, as on every `cpmm-multi-2` market. `multi-sell` reads the market
-  without that lock; its writes are serializable and retried on a conflict.
-  Cancelling and expiry don't take the market's lock either. The conversion
+  refused with a 400, as on every `cpmm-multi-2` market. `multi-sell` takes
+  the same lock before it reads anything (#4467), so one that waited reads the
+  market as `cpmm-multi-2`. Cancelling and expiry don't take the market's lock either. The conversion
   reads the orders' `is_filled` and `is_cancelled`, to count them, and writes
   no order. So the audit event's `restingOrders` is the count when the market
   was screened: an order cancelled or expired after that, before the commit,
