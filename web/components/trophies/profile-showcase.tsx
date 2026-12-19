@@ -256,9 +256,11 @@ export function getProfileShowcase(
 ) {
   const claims = trophies?.claims ?? []
   const stats = getTrophyDisplayStats(achievements, trophies)
-  const badgeStats = trophies?.starterTradeStatsUntracked
-    ? omit(stats, STARTER_TRADE_STAT_KEYS)
-    : stats
+  // Only a tracked owner's starter stats contain actual trade counts.
+  const badgeStats =
+    trophies?.starter && !trophies.starterTradeStatsUntracked
+      ? stats
+      : omit(stats, STARTER_TRADE_STAT_KEYS)
   const netWorth = getNetWorthStatus(stats, claims)
   const held = getHeldTrophyTitles(trophies?.ranks ?? [])
   const maxPins = getMaxShowcasePins(countClaimedMilestones(claims))

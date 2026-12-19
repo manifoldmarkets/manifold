@@ -64,7 +64,7 @@ const netWorthPin = (
   )!
 }
 
-test('an untracked trade pin hides the owner count and keeps the visitor threshold', () => {
+test('only a tracked owner sees a trade count on a pin or its tooltip', () => {
   const data = trophies({
     claims: [
       { trophyId: 'starter-trades', milestoneId: 'hat-trick', claimedTime: 1 },
@@ -72,12 +72,13 @@ test('an untracked trade pin hides the owner count and keeps the visitor thresho
     starter: { ...EMPTY_STARTER_STATS, starterTrades: 25 },
   })
   const badge = (patch: Partial<UserTrophies>) =>
-    getProfileShowcase({ ...data, ...patch }).badges[0]
+    getProfileShowcase({ ...data, ...patch }).pinnedBadges[0]
   assert.equal(badge({}).stat, '25')
-  const own = badge({ starterTradeStatsUntracked: true })
-  assert.equal(own.stat, '')
-  assert.equal(own.detail, 'First Trades')
-  assert.equal(badge({ starter: null }).stat, '3')
+  assert.equal(badge({}).detail, 'First Trades: 25 trades')
+  const untracked = badge({ starterTradeStatsUntracked: true })
+  assert.equal(untracked.stat, '')
+  assert.equal(untracked.detail, 'First Trades')
+  assert.deepEqual(badge({ starter: null }), untracked)
 })
 
 test('a ranked Net Worth pin shows its title while the stats load', () => {

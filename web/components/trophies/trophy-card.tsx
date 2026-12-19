@@ -111,10 +111,7 @@ export function TrophyGrid(props: {
             rewarded={rewarded}
             paidPrizes={props.paidPrizes}
             isOwnProfile={isOwnProfile}
-            statUntracked={
-              props.starterTradeStatsUntracked &&
-              isStarterTradeStat(def.statKey)
-            }
+            starterTradeStatsUntracked={props.starterTradeStatsUntracked}
             prizeAccount={prizeAccount}
             onClaim={onClaim}
             claimingId={claimingId}
@@ -132,7 +129,7 @@ const EMPTY_SET: Set<string> = new Set()
 
 export function TrophyCard(props: {
   definition: TrophyDefinition
-  statUntracked?: boolean
+  starterTradeStatsUntracked?: boolean
   rank?: TrophyRank
   previousBestNetWorth?: TrophyMilestone | null
   progress: ComputedTrophyProgress
@@ -254,6 +251,10 @@ export function TrophyCard(props: {
   // Net Worth can fall below a tier claimed earlier; other stats count a
   // claimed tier as done.
   const done = isReached || (isClaimed && !isNetWorth)
+  // Public claims and the 500-trade rule both supply thresholds as progress.
+  const hideTradeCount =
+    isStarterTradeStat(definition.statKey) &&
+    (!isOwnProfile || props.starterTradeStatsUntracked)
   // Member keeps its lifetime count in the title instead of a capped fraction,
   // once there is at least one paid month. Before that, show the target.
   const months =
@@ -417,7 +418,7 @@ export function TrophyCard(props: {
             )
           : !months && (
               <span className="text-ink-500 text-center text-xs">
-                {isOwnProfile && props.statUntracked ? (
+                {hideTradeCount ? (
                   <span className="inline-flex items-center gap-1">
                     <CheckCircleIcon className="h-3.5 w-3.5" />
                     Done

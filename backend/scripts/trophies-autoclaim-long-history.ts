@@ -3,8 +3,13 @@
 // from accounts that crossed 500 since then.
 // Dry run: yarn --cwd=backend/scripts ts-node trophies-autoclaim-long-history.ts
 // Apply:   yarn --cwd=backend/scripts ts-node trophies-autoclaim-long-history.ts --apply
+// Retry the first apply with --apply --ids-file="<printed path>" before deploy.
 
 import { ENV } from 'common/envs/constants'
+import {
+  loadAutoclaimCandidates,
+  parseAutoclaimOptions,
+} from 'shared/autoclaim-long-history-options'
 import {
   autoclaimLongHistoryStarterTrophies,
   getLongHistoryStarterCandidates,
@@ -20,32 +25,23 @@ runScript(async ({ pg }) => {
       `Set NEXT_PUBLIC_FIREBASE_ENV to ${destination} to use the destination's launch time.`
     )
 
-  const args = process.argv.slice(2)
-  const unknown = args.filter(
-    (arg) => arg !== '--apply' && !/^--(concurrency|limit)=\d+$/.test(arg)
-  )
-  if (unknown.length)
-    throw new Error(
-      `Unknown options ${unknown.join(
-        ' '
-      )}. Use --apply, --concurrency=N and --limit=N.`
-    )
-  const option = (name: string) => {
-    const arg = args.find((arg) => arg.startsWith(`--${name}=`))
-    if (!arg) return undefined
-    const n = Number(arg.split('=')[1])
-    if (!Number.isSafeInteger(n) || n < 1)
-      throw new Error(`--${name} takes a positive whole number.`)
-    return n
-  }
-  const apply = args.includes('--apply')
-  const concurrency = Math.min(option('concurrency') ?? 8, 20)
-  const limit = option('limit')
+  const options = parseAutoclaimOptions(process.argv.slice(2))
+  const { apply, concurrency } = options
 
-  await assertStarterStatsReadable(pg)
-  // Take the list once, most recently active first. This also checks launch.
-  const candidates = await getLongHistoryStarterCandidates(pg, limit)
-  console.log({ apply, concurrency, candidates: candidates.length })
+  // Saved IDs skip selection. Otherwise, run the file guard before any SQL.
+  if (options.idsFile) await assertStarterStatsReadable(pg)
+  const { ids, idsFile } = await loadAutoclaimCandidates(
+    options,
+    async (limit) => {
+      await assertStarterStatsReadable(pg)
+      return getLongHistoryStarterCandidates(pg, limit)
+    }
+  )
+  if (apply)
+    console.log(
+      `For any retry, pass --apply --ids-file="${idsFile}" before deploying the API.`
+    )
+  console.log({ apply, concurrency, candidates: ids.length })
 
   const startedAt = Date.now()
   const byMilestone: Record<string, number> = {}
@@ -66,8 +62,8 @@ runScript(async ({ pg }) => {
     seconds: Math.round((Date.now() - startedAt) / 1000),
   })
   const worker = async () => {
-    while (!stopped && next < candidates.length) {
-      const { id } = candidates[next++]
+    while (!stopped && next < ids.length) {
+      const id = ids[next++]
       try {
         const recorded = await autoclaimLongHistoryStarterTrophies(
           pg,
@@ -102,7 +98,12 @@ runScript(async ({ pg }) => {
     { ...progress(), byMilestone }
   )
   if (failed.length) {
-    console.error('Fix failures and retry before deploying the API.', failed)
+    console.error(
+      apply
+        ? `Fix failures and retry with --apply --ids-file="${idsFile}" before deploying the API.`
+        : 'Fix failures and retry before deploying the API.',
+      failed
+    )
     process.exitCode = 1
   }
 })

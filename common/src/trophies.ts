@@ -1078,8 +1078,9 @@ export function withoutUnstartedRetired(
   })
 }
 
-// Visitor cards and pins can show the highest threshold already public in
-// the claims. Only Member also publishes its live count after a claim.
+// Use claimed thresholds for public progress. The 500-trade rule can unlock
+// trade steps below their target, so visitors see Done and no pin count for
+// those five trophies. Only Member publishes its live count after a claim.
 export function getPublicStarterStats(
   claims: TrophyClaim[],
   memberMonths?: number

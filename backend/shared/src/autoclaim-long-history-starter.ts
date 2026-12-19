@@ -58,9 +58,28 @@ const POST_LAUNCH_TRADES = `
   select exists (select 1 from market_days where sold >= $[minAmount] - 1e-6) as sold,
     exists (select 1 from market_days where filled) as filled`
 
-// Once before deploying the 500-trade rule (Tod, 19 Dec). The launch
-// backfill already recorded steps reached before launch. Leave any other
-// steps the first bets now show for the owner to claim with a prize.
+// The launch backfill already recorded steps reached before launch. Leave
+// steps the first 500 bets now show payable, including later fills. Beyond
+// that window only orders placed and sales made since launch can qualify.
+async function getMissingSteps(
+  pg: Pick<SupabaseDirectClient, 'one'>,
+  params: { userId: string; launchTime: Date }
+) {
+  const raw = await getStarterBetStats(pg, params.userId)
+  const { sold, filled } = await pg.one<{ sold: boolean; filled: boolean }>(
+    POST_LAUNCH_TRADES,
+    { ...params, minAmount: STARTER_MIN_TRADE_AMOUNT }
+  )
+  return TROPHY_DEFINITIONS.flatMap(({ id, statKey, milestones }) => {
+    if (!isStarterTradeStat(statKey)) return []
+    if (statKey === 'starterSells' && sold) return []
+    if (statKey === 'starterLimitOrders' && filled) return []
+    return milestones
+      .filter((m) => raw[statKey] < m.threshold)
+      .map((m) => ({ trophy_id: id, milestone_id: m.id }))
+  })
+}
+
 export async function autoclaimLongHistoryStarterTrophies(
   pg: SupabaseDirectClient,
   userId: string,
@@ -70,21 +89,8 @@ export async function autoclaimLongHistoryStarterTrophies(
   const candidate = `${CANDIDATES} and u.id = $[userId]`
   if (!(await pg.oneOrNone(candidate, params))) return []
 
-  // Finish both bet reads before locking the account so trades never wait on them.
-  const raw = await getStarterBetStats(pg, userId)
-  const { sold, filled } = await pg.one<{ sold: boolean; filled: boolean }>(
-    POST_LAUNCH_TRADES,
-    { ...params, minAmount: STARTER_MIN_TRADE_AMOUNT }
-  )
-  const missing = TROPHY_DEFINITIONS.flatMap(({ id, statKey, milestones }) => {
-    if (!isStarterTradeStat(statKey)) return []
-    if (statKey === 'starterSells' && sold) return []
-    if (statKey === 'starterLimitOrders' && filled) return []
-    return milestones
-      .filter((m) => raw[statKey] < m.threshold)
-      .map((m) => ({ trophy_id: id, milestone_id: m.id }))
-  })
-  if (!missing.length) return []
+  // Skip complete accounts without locking and warm both reads for the rest.
+  if (!(await getMissingSteps(pg, params)).length) return []
 
   return pg.tx(async (tx) => {
     const locked = await tx.oneOrNone(
@@ -92,6 +98,10 @@ export async function autoclaimLongHistoryStarterTrophies(
       params
     )
     if (!locked) return []
+
+    // A sale or fill may have committed while we waited for the user lock.
+    const missing = await getMissingSteps(tx, params)
+    if (!missing.length) return []
 
     const rows = `jsonb_to_recordset($[missing:json]) as m(trophy_id text, milestone_id text)`
     if (!apply)

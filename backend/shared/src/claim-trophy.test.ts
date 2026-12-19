@@ -682,6 +682,66 @@ describe('the trophy launch backfill', () => {
     const run = (apply: boolean) =>
       autoclaimLongHistoryStarterTrophies(pg(), 'old', apply)
 
+    // PGlite has one connection. Commit the trade after the pre-read, just
+    // before the transaction that locks the account starts.
+    const runWithTradeBeforeLock = async (
+      apply: boolean,
+      trade: () => Promise<unknown>
+    ) => {
+      const transaction = jest
+        .spyOn(pg(), 'tx')
+        .mockImplementationOnce(async (...args) => {
+          await trade()
+          return client.tx(...args)
+        })
+      try {
+        return await run(apply)
+      } finally {
+        transaction.mockRestore()
+      }
+    }
+
+    it.each([false, true])(
+      'keeps a sale after the pre-read payable (apply=%s)',
+      async (apply) => {
+        await fillWindow()
+        await backfillStarterTrophies(pg(), 'old', pg(), true)
+        const recorded = await runWithTradeBeforeLock(apply, () =>
+          bet('old', 'm1', -10, 0)
+        )
+        const ids = recorded.map((m) => m.milestoneId)
+        expect(ids).toContain('limit-order')
+        expect(ids).not.toContain('first-sale')
+        if (!apply) expect(await rewardRows('old')).toHaveLength(1)
+        const sale = await claim('old', 'starter-sells', 'first-sale')
+        expect(sale.prize.mana).toBe(50)
+      }
+    )
+
+    it.each([-2, 0])(
+      'keeps a limit order filled after the pre-read payable (placed on day %i)',
+      async (day) => {
+        await fillWindow()
+        // Day -2 is inside the first 500. Day 0 is outside, after launch.
+        await rows(
+          `insert into contract_bets (bet_id, user_id, contract_id, amount, created_time, data)
+           values ('order', 'old', 'm1', 0, $1, '{"limitProb":0.4}')`,
+          [at(day)]
+        )
+        await backfillStarterTrophies(pg(), 'old', pg(), true)
+        const recorded = await runWithTradeBeforeLock(true, () =>
+          rows(`update contract_bets set amount = 0.1 where bet_id = 'order'`)
+        )
+        const ids = recorded.map((m) => m.milestoneId)
+        expect(ids).toContain('first-sale')
+        expect(ids).not.toContain('limit-order')
+        expect(
+          (await claim('old', 'starter-limit-orders', 'limit-order')).prize
+            .membership
+        ).toMatchObject([{ tier: 'basic', days: 1, grantedDays: 1 }])
+      }
+    )
+
     it('only records missing steps, once, leaving raw progress payable', async () => {
       await addUser('old', { createdTime: oldSignup })
       await bet('old', 'm1', 10, -1)

@@ -109,6 +109,51 @@ test('untracked trade cards show Done and keep the claim button', () => {
   assert.match(html, /3\/3 markets/)
 })
 
+test('visitors see Done on all five claimed trade cards and keep other counts', () => {
+  const claims = [
+    ['starter-trades', 'hat-trick'],
+    ['starter-markets', 'cartographer'],
+    ['starter-days', 'ten-days'],
+    ['starter-sells', 'first-sale'],
+    ['starter-limit-orders', 'limit-order'],
+    ['starter-views', 'look-around'],
+  ].map(([trophyId, milestoneId]) => ({
+    trophyId,
+    milestoneId,
+    claimedTime: 1,
+  }))
+  const stats = getTrophyDisplayStats(undefined, {
+    ranks: [],
+    storedPeakNetWorth: null,
+    claims,
+    starter: null,
+  })
+  assert.equal(stats.starterMarkets, 50)
+  const definitions = claims.map(
+    ({ trophyId }) => getTrophyDefinition(trophyId)!
+  )
+  const grid = renderToStaticMarkup(
+    <TrophyGrid
+      isOwnProfile={false}
+      definitions={definitions}
+      progressList={definitions.map((def) => computeTrophyProgress(def, stats))}
+      ranks={[]}
+      claimedIdsByTrophy={
+        new Map(
+          definitions.map((def) => [
+            def.id,
+            getClaimedMilestoneIds(claims, def.id),
+          ])
+        )
+      }
+      rewarded={[]}
+    />
+  )
+  assert.equal(grid.match(/Done/g)?.length, 5)
+  assert.doesNotMatch(grid, /50\/50 markets|3\/3 trades|10\/10 days|1\/1 /)
+  assert.match(grid, /3\/3 markets/)
+})
+
 test('lessons offer an action, then a claim with no prize or progress counter', () => {
   for (const [id, action] of [
     ['starter-quests', 'Open quests'],
