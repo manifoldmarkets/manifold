@@ -16,7 +16,7 @@ export const getTxns: APIHandler<'txns'> = async (props) => {
   return await getTxnsMain(props)
 }
 
-type TxnsProps = {
+export const getTxnsMain = async (props: {
   token?: string
   offset: number
   limit: number
@@ -26,20 +26,7 @@ type TxnsProps = {
   fromId?: string
   category?: string
   ignoreCategories?: string[]
-}
-
-export const getTxnsMain = async (props: TxnsProps) => {
-  const pg = createSupabaseDirectClient()
-  return await pg.map(getTxnsSql(props), undefined, (row) =>
-    toPublicTxn(convertTxn(row))
-  )
-}
-
-// Newest first, whatever the filters. An index that ends in created_time
-// gives that order without a sort: one each by sender, by recipient and by
-// category (txns_category_created_time), and created_time alone for a time
-// window with no other filter (txns_created_time).
-export const getTxnsSql = (props: TxnsProps) => {
+}) => {
   const {
     token,
     offset,
@@ -52,7 +39,9 @@ export const getTxnsSql = (props: TxnsProps) => {
     ignoreCategories,
   } = props
 
-  return renderSql(
+  const pg = createSupabaseDirectClient()
+
+  const query = renderSql(
     select('*'),
     from('txns'),
 
@@ -66,4 +55,6 @@ export const getTxnsSql = (props: TxnsProps) => {
     orderBy('created_time desc'),
     limit(limitValue, offset)
   )
+
+  return await pg.map(query, undefined, (row) => toPublicTxn(convertTxn(row)))
 }

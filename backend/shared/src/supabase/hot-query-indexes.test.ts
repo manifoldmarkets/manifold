@@ -1,4 +1,4 @@
-// migrations/2026121901_hot_query_indexes.sql adds seven indexes, each for one
+// migrations/2026121901_hot_query_indexes.sql adds four indexes, each for one
 // statement that scanned or sorted a whole table. An index helps only while
 // its columns, expressions and predicate stay what the statement asks for,
 // and nothing fails when they drift apart: the statement just goes back to
@@ -13,7 +13,6 @@ import { PGlite } from '@electric-sql/pglite'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 
-import { getTxnsSql } from 'api/get-txns'
 import { MARKETS_WITH_PENDING_LIQUIDITY_SQL } from 'scheduler/jobs/drizzle-liquidity'
 import { pgp } from 'shared/supabase/init'
 import { getSearchContractSQL } from 'shared/supabase/search-contracts'
@@ -27,9 +26,6 @@ const migration = readFileSync(
 )
 
 const INDEXES: { name: string; table: string }[] = [
-  { name: 'txns_rare_token_created_time', table: 'txns' },
-  { name: 'txns_category_created_time', table: 'txns' },
-  { name: 'txns_created_time', table: 'txns' },
   { name: 'contracts_open_liquidity_sort', table: 'contracts' },
   { name: 'contracts_pending_subsidy', table: 'contracts' },
   { name: 'answers_pending_subsidy', table: 'answers' },
@@ -46,20 +42,6 @@ const plan = async (sql: string) => {
 beforeAll(async () => {
   db = new PGlite()
   await db.exec(`
-    create table txns (
-      id text primary key, data jsonb not null default '{}',
-      created_time timestamptz not null default now(),
-      from_id text not null, from_type text not null default 'USER',
-      to_id text not null, to_type text not null default 'USER',
-      amount numeric not null default 1, category text not null,
-      token text not null default 'M$'
-    );
-    -- The indexes prod already has on these columns.
-    create index txns_category_native on txns (category);
-    create index txns_category_to_id on txns (category, to_id);
-    create index txns_from_created_time on txns (from_id, created_time);
-    create index txns_to_created_time on txns (to_id, created_time);
-
     create table contracts (
       id text primary key, data jsonb not null default '{}',
       creator_id text not null default 'creator',
@@ -100,19 +82,6 @@ beforeAll(async () => {
       contract_id text not null, liquidity_id text not null,
       data jsonb not null, primary key (contract_id, liquidity_id)
     );
-
-    insert into txns (id, from_id, to_id, category, created_time)
-    select 't' || n, 'u' || (n % 50), 'u' || (n % 70),
-      case when n % 3 = 0 then 'MANA_PAYMENT'
-        when n % 10 = 1 then 'REFERRAL'
-        else 'CONTRACT_RESOLUTION_PAYOUT' end,
-      timestamptz '2026-01-01 00:00:00+00' + n * interval '1 minute'
-    from generate_series(1, 3000) n;
-
-    insert into txns (id, from_id, to_id, category, token, created_time)
-    select 'cash' || n, 'u1', 'u2', 'MANA_PAYMENT', 'CASH',
-      timestamptz '2025-01-01 00:00:00+00' + n * interval '1 minute'
-    from generate_series(1, 60) n;
 
     insert into contracts (id, data, mechanism, close_time, resolution_time)
     select 'm' || n,
@@ -160,16 +129,7 @@ describe('the migration', () => {
     ),
   ].map(([, name, table]) => ({ name, table }))
 
-  it('keeps CASH and CHARITY requests from walking the time index between builds', () => {
-    const names = created.map(({ name }) => name)
-    const timeIndex = names.indexOf('txns_created_time')
-    expect(timeIndex).toBeGreaterThanOrEqual(0)
-    const earlier = names.slice(0, timeIndex)
-    expect(earlier).toContain('txns_rare_token_created_time')
-    expect(earlier).toContain('txns_category_created_time')
-  })
-
-  it('builds exactly these seven indexes, each without blocking writers', async () => {
+  it('builds exactly these four indexes, each without blocking writers', async () => {
     expect(created).toEqual(INDEXES)
     // No other statement, and none that would hold a lock on a table.
     const sql = migration.replace(/^--.*$/gm, '')
@@ -215,105 +175,6 @@ describe('the migration', () => {
       })
     }
   )
-})
-
-describe('GET /v0/txns', () => {
-  const page = { offset: 0, limit: 100 }
-
-  it('pages a time window from txns_created_time, with no sort', async () => {
-    const sql = getTxnsSql({
-      ...page,
-      after: Date.parse('2026-01-01T10:00:00Z'),
-      before: Date.parse('2026-01-02T10:00:00Z'),
-    })
-    const after = await plan(sql)
-    expect(after).toContain('Index Scan using txns_created_time')
-    expect(after).not.toContain('Sort')
-
-    const { rows } = await db.query<{ id: string }>(sql)
-    expect(rows).toHaveLength(100)
-    // 10:00 on 2 January is minute 2,040 of the year: newest first below it.
-    expect(rows.slice(0, 3).map((row) => row.id)).toEqual([
-      't2039',
-      't2038',
-      't2037',
-    ])
-  })
-
-  it('pages the newest txns with no filter the same way', async () => {
-    const after = await plan(getTxnsSql(page))
-    expect(after).toContain('Index Scan using txns_created_time')
-    expect(after).not.toContain('Sort')
-  })
-
-  it('lists the newest CASH txns from the rare token index without sorting', async () => {
-    const sql = getTxnsSql({ token: 'CASH', limit: 50, offset: 0 })
-    // On this small table the time index can also give the requested order.
-    // Set it aside to check that the partial index alone can do the job.
-    await db.exec('begin; drop index txns_created_time;')
-    try {
-      const after = await plan(sql)
-      expect(after).toContain('Index Scan using txns_rare_token_created_time')
-      expect(after).not.toContain('Sort')
-
-      const mana = getTxnsSql({ token: 'M$', limit: 50, offset: 0 })
-      expect(await plan(mana)).not.toContain('txns_rare_token_created_time')
-    } finally {
-      await db.exec('rollback')
-    }
-
-    expect(await plan(sql)).not.toContain('Sort')
-    const { rows } = await db.query<{ id: string }>(sql)
-    expect(rows).toHaveLength(50)
-    expect(rows[0].id).toBe('cash60')
-    expect(rows[49].id).toBe('cash11')
-  })
-
-  it('lists one category from txns_category_created_time, with no sort', async () => {
-    const sql = getTxnsSql({ ...page, category: 'REFERRAL' })
-    // On a table this small the planner may as well walk the time index, or
-    // sort what the older category indexes find. With those set aside, the
-    // new index has to give the category's rows already in order.
-    await db.exec(`
-      begin;
-      drop index txns_created_time;
-      drop index txns_category_native;
-      drop index txns_category_to_id;
-    `)
-    try {
-      const after = await plan(sql)
-      expect(after).toContain('Index Scan using txns_category_created_time')
-      expect(after).toContain(`Index Cond: (category = 'REFERRAL'::text)`)
-      expect(after).not.toContain('Sort')
-    } finally {
-      await db.exec(`rollback`)
-    }
-
-    const { rows } = await db.query<{ id: string }>(sql)
-    expect(rows).toHaveLength(100)
-    expect(rows.slice(0, 3).map((row) => row.id)).toEqual([
-      't2981',
-      't2971',
-      't2951',
-    ])
-  })
-
-  it.each(['REFERRAL', 'MANA_PAYMENT'])(
-    'needs no sort for %s with every index in place',
-    async (category) => {
-      const after = await plan(getTxnsSql({ ...page, category }))
-      expect(after).toMatch(
-        /Index Scan using txns_(category_)?created_time on txns/
-      )
-      expect(after).not.toContain('Sort')
-    }
-  )
-
-  it('still reads one account from the index it had', async () => {
-    const after = await plan(getTxnsSql({ ...page, toId: 'u7' }))
-    expect(after).toContain('txns_to_created_time')
-    expect(after).not.toContain('Sort')
-  })
 })
 
 describe('market search sorted by liquidity', () => {

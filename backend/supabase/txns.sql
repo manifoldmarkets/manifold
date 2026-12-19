@@ -31,10 +31,6 @@ alter table txns enable row level security;
 drop policy if exists "public read" on txns;
 
 -- Indexes
-drop index if exists txns_category_created_time;
-
-create index txns_category_created_time on public.txns using btree (category, created_time desc);
-
 drop index if exists txns_category_native;
 
 create index txns_category_native on public.txns using btree (category);
@@ -47,10 +43,6 @@ drop index if exists txns_category_to_id_from_id;
 
 create index txns_category_to_id_from_id on public.txns using btree (category, to_id, from_id);
 
-drop index if exists txns_created_time;
-
-create index txns_created_time on public.txns using btree (created_time desc);
-
 drop index if exists txns_from_created_time;
 
 create index txns_from_created_time on public.txns using btree (from_id, created_time);
@@ -62,12 +54,6 @@ create index txns_kickoff_action_key on public.txns using btree ((((data -> 'dat
 drop index if exists txns_pkey;
 
 create unique index txns_pkey on public.txns using btree (id);
-
-drop index if exists txns_rare_token_created_time;
-
-create index txns_rare_token_created_time on public.txns using btree (token, created_time desc)
-where
-  (token <> 'M$'::text);
 
 drop index if exists txns_to_created_time;
 
