@@ -239,7 +239,7 @@ export function ContractRow(props: {
   )
 
   return (
-    <Col className=" w-full sm:mb-0.5">
+    <Col data-welcome-row="" className=" w-full sm:mb-0.5">
       <Link
         href={contractPath(contract)}
         {...marketTipProps(contract)}

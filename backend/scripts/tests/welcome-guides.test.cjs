@@ -16,6 +16,79 @@ global.document = dom.window.document
 global.IS_REACT_ACT_ENVIRONMENT = true
 window.matchMedia = () => ({ matches: false })
 
+const { chooseMarketExample, marketShortcut } = load(
+  'web/components/onboarding/market-tip.ts',
+  {
+    'common/contract': {},
+    'common/welcome-picks': {},
+    'web/lib/welcome-rollout': {},
+  },
+  { document, window }
+)
+
+function feedRow(parent, id, rank, top, sibling = false) {
+  const row = document.createElement('div')
+  row.dataset.welcomeRow = ''
+  const question = document.createElement('a')
+  question.dataset.welcomeMarket = id
+  question.dataset.welcomeRank = String(rank)
+  row.append(question)
+  const bet = document.createElement('button')
+  bet.dataset.welcomeTip = 'discover'
+  const hidden = bet.cloneNode()
+  const actions = sibling ? row : question
+  actions.append(hidden, bet)
+  question.getBoundingClientRect = bet.getBoundingClientRect = () => ({
+    top,
+    bottom: top + 40,
+    width: 200,
+    height: 40,
+    left: 10,
+    right: 210,
+  })
+  parent.append(row)
+  return { question, bet, row }
+}
+
+test('the shortcut belongs to the selected question across nested and sibling layouts', (t) => {
+  const feed = document.createElement('div')
+  document.body.append(feed)
+  t.after(() => feed.remove())
+  const first = feedRow(feed, 'other', 4, 100)
+  const missing = feedRow(feed, 'no-action', 0, 160)
+  missing.bet.remove()
+  const disabled = feedRow(feed, 'disabled', 0, 210)
+  disabled.bet.disabled = true
+  const target = feedRow(feed, 'moon', 1, 260, true)
+  const { example } = chooseMarketExample(false)
+  assert.equal(example.question, target.question)
+  assert.equal(marketShortcut(example), target.bet)
+  feed.prepend(target.row)
+  assert.equal(marketShortcut(example), target.bet)
+  target.question.dataset.welcomeMarket = 'different'
+  assert.equal(marketShortcut(example), undefined)
+  target.row.remove()
+  assert.equal(marketShortcut(example), undefined)
+  assert.equal(marketShortcut(chooseMarketExample(false).example), first.bet)
+})
+
+test('prefer an in-view pair, only offer a nearby fallback on first load, never jump to a distant row', (t) => {
+  const feed = document.createElement('div')
+  document.body.append(feed)
+  t.after(() => feed.remove())
+  feedRow(feed, 'far', 0, 3 * window.innerHeight)
+  assert.equal(chooseMarketExample(true), undefined)
+  const next = feedRow(feed, 'near', 0, window.innerHeight + 10)
+  assert.equal(chooseMarketExample(false), undefined)
+  const initial = chooseMarketExample(true)
+  assert.equal(initial.inView, false)
+  assert.equal(initial.example.question, next.question)
+  const visible = feedRow(feed, 'visible', 4, 100)
+  assert.equal(chooseMarketExample(true).example.question, visible.question)
+  visible.row.setAttribute('inert', '')
+  assert.equal(chooseMarketExample(false), undefined)
+})
+
 const day = 86400000
 const common = load('common/src/onboarding.ts', {
   './ab-test': load('common/src/ab-test.ts', {

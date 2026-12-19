@@ -245,7 +245,24 @@ it('prioritizes a useful visible example for tips without requiring a custom fee
   const ranks = [demo, thin, extreme, choices[0], noisy].map((c) =>
     welcomeTipRank(c, now)
   )
-  expect(ranks).toEqual([0, 2, 4, 7, 9])
+  expect(ranks).toEqual([2, 6, undefined, undefined, undefined])
+  expect(welcomeTipRank(moon, now)).toBe(0)
+  expect(welcomeTipRank(moon, now)).toBeLessThan(welcomeTipRank(demo, now)!)
+})
+
+it('never promotes a fixture, private, stale or conditional question as a tour fallback', () => {
+  for (const c of [
+    multi('hello99', [0.5, 0.5]),
+    binary('a', { question: 'a' }),
+    binary('demo', { question: 'Will the test conditional parent pay?' }),
+    binary('QA', { question: 'Will my new account work?' }),
+    binary('market', { question: 'If it rains, will the match go ahead?' }),
+    binary('stale', { question: 'Will it snow in 2020?' }),
+    binary('hidden', { visibility: 'unlisted' }),
+    binary('closed', { closeTime: now }),
+    binary('untraded', { uniqueBettorCount: 0 }),
+  ])
+    expect(welcomeTipRank(c, now)).toBeUndefined()
 })
 
 it('skips old sports fixtures with a future close and checks both named sides', () => {

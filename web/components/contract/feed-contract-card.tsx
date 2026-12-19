@@ -250,7 +250,7 @@ export function FeedContractCard(props: {
           </Row>
         </Row>
 
-        <Col className={clsx(size === 'xs' ? '' : 'gap-4')}>
+        <Col data-welcome-row="" className={clsx(size === 'xs' ? '' : 'gap-4')}>
           {/* Title is link to contract for open in new tab and a11y */}
           <Link
             className="hover:text-primary-700 grow items-start transition-colors sm:text-lg"

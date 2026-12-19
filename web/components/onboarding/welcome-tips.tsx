@@ -28,6 +28,11 @@ import { usePrivateUser, useUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
 import { track } from 'web/lib/service/analytics'
 import { beginTipsReplay, endTipsReplay, tipsReplay } from './tips-replay'
+import {
+  chooseMarketExample,
+  marketShortcut,
+  MarketExample,
+} from './market-tip'
 import styles from './welcome-tips.module.css'
 
 const messages = {
@@ -69,7 +74,13 @@ const messages = {
   },
 }
 
-type Active = { tip: WelcomeTip; anchor: HTMLElement }
+type Active = { tip: WelcomeTip; anchor: HTMLElement; example?: MarketExample }
+
+function stillMatches({ tip, example, anchor }: Active) {
+  if (!example) return true
+  const shortcut = marketShortcut(example)
+  return tip === 'market' ? !!shortcut : shortcut === anchor
+}
 
 function visible(anchor: HTMLElement) {
   if (!anchor.isConnected || anchor.closest('[inert], [aria-hidden="true"]'))
@@ -103,7 +114,7 @@ function anchors(tip: WelcomeTip) {
   )
 }
 
-function findAnchor(tip: WelcomeTip) {
+function findAnchor(tip: Exclude<WelcomeTip, 'market' | 'discover'>) {
   const targets = anchors(tip)
   if ((tip === 'linked' || tip === 'independent') && !targets.length) {
     // The persistent format badge ships separately. Without it, use the question.
@@ -112,23 +123,7 @@ function findAnchor(tip: WelcomeTip) {
     )
     if (title) targets.push(title)
   }
-  if (tip !== 'market') return targets.find(visible)
-  // Prefer a fully visible question, never scrolling the feed to pick one.
-  let best: HTMLElement | undefined
-  for (const target of targets) {
-    const rank = Number(target.dataset.welcomeRank)
-    if (best && rank >= Number(best.dataset.welcomeRank)) continue
-    const box = target.getBoundingClientRect()
-    if (
-      box.top < 44 ||
-      box.bottom > window.innerHeight - 68 ||
-      !visible(target)
-    )
-      continue
-    best = target
-    if (rank === 0) break
-  }
-  return best ?? targets.find(visible)
+  return targets.find(visible)
 }
 
 function priceTarget({ tip, anchor }: Active) {
@@ -185,7 +180,8 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
   const events = replay
     ? tipsReplay(owner)?.shown ?? replayStart
     : account?.welcomeTips
-  const lastMarket = useRef<HTMLElement>()
+  const nextExample = useRef<MarketExample>()
+  const scrolled = useRef(false)
   const [active, setActive] = useState<Active>()
   const [skipped, setSkipped] = useState(false)
   const alive = useRef(true)
@@ -210,7 +206,6 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
     const { anchor } = active
     anchor.classList.add(styles.target)
     anchor.dataset.welcomeActive = ''
-    if (active.tip === 'market') lastMarket.current = anchor
     // Following the pointer is as good as pressing Got it. Never intercept
     // the user's click or prevent the target's own action.
     const dismiss = () => setActive(undefined)
@@ -261,7 +256,8 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
         tip === 'sides'
       )
         return onMarket
-      if (tip === 'market' || tip === 'discover') return onFeed
+      if (tip === 'discover') return onFeed && !!nextExample.current
+      if (tip === 'market') return onFeed
       return !onMarket
     })
     if (!active && !remaining.length && !hiddenTip.current) return
@@ -269,6 +265,7 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
     // Let Headless UI finish removing inert and restoring focus before
     // claiming a tip. An impression belongs to the settled page.
     let ready = !!active
+    let waitedForFeed = false
     const check = () => {
       // A backgrounded WebView can report a 1px viewport during resume.
       // It hasn't actually scrolled away from its target.
@@ -290,6 +287,10 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
           setActive(undefined)
           return
         }
+        if (!stillMatches(active)) {
+          setActive(undefined)
+          return
+        }
         if (!visible(active.anchor)) {
           if (active.anchor.isConnected) hiddenTip.current = active
           setActive(undefined)
@@ -305,27 +306,47 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
           hidden.tip === 'balance'
             ? findAnchor(hidden.tip) ?? hidden.anchor
             : hidden.anchor
-        if (!anchor.isConnected) hiddenTip.current = undefined
+        if (!anchor.isConnected || !stillMatches(hidden))
+          hiddenTip.current = undefined
         else if (visible(anchor)) {
           hiddenTip.current = undefined
-          setActive({ tip: hidden.tip, anchor })
+          setActive({ ...hidden, anchor })
           return
         } else if (!document.querySelector('[role="dialog"]')) return
       }
       // The balance and quest icons mount before the feed. Wait for the
       // question instead of showing a nav tip while the markets are loading.
-      const next = () => {
+      const next = (): Active | undefined => {
         for (const tip of remaining) {
           if (claimed.current.has(tip)) continue
-          const nearby =
-            tip === 'discover'
-              ? lastMarket.current?.querySelector<HTMLElement>(
-                  '[data-welcome-tip="discover"]'
-                )
-              : undefined
-          const anchor = nearby && visible(nearby) ? nearby : findAnchor(tip)
+          if (tip === 'market') {
+            const pick = chooseMarketExample(
+              !scrolled.current && window.scrollY === 0
+            )
+            if (!pick) {
+              if (!waitedForFeed) return
+              continue
+            }
+            const { example, inView } = pick
+            if (!inView) {
+              scrolled.current = true
+              example.question.scrollIntoView({
+                block: 'center',
+                inline: 'nearest',
+              })
+            }
+            if (!visible(example.question)) return
+            return { tip, anchor: example.question, example }
+          }
+          if (tip === 'discover') {
+            const example = nextExample.current
+            nextExample.current = undefined
+            const anchor = example && marketShortcut(example)
+            if (anchor && visible(anchor)) return { tip, anchor, example }
+            continue
+          }
+          const anchor = findAnchor(tip)
           if (anchor) return { tip, anchor }
-          if (tip === 'market') return
         }
       }
       const candidate = next()
@@ -338,7 +359,12 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
         : api('record-welcome-tip', { event: tip })
       void impression
         .then(({ recorded }) => {
-          if (alive.current && recorded && anchor.isConnected) {
+          if (
+            alive.current &&
+            recorded &&
+            anchor.isConnected &&
+            stillMatches(candidate)
+          ) {
             if (tip === 'bet' && !anchor.closest('[role="dialog"]')) {
               const box = anchor.getBoundingClientRect()
               if (box.bottom > window.innerHeight - 160 || box.top < 180)
@@ -349,7 +375,7 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
             // before the claim returned. Keep the claim without repeating it.
             if (!anchor.hasAttribute('data-welcome-read')) {
               if (!replay) track('welcome tip shown', { tip })
-              setActive({ tip, anchor })
+              setActive(candidate)
               // Keep the guard until React commits the active tip.
               return
             }
@@ -376,7 +402,13 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['inert', 'aria-hidden'],
+      attributeFilter: [
+        'inert',
+        'aria-hidden',
+        'data-welcome-market',
+        'data-welcome-tip',
+        'disabled',
+      ],
     })
     window.addEventListener('resize', check)
     document.addEventListener('scroll', schedule, true)
@@ -385,8 +417,17 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       ready = true
       check()
     }, 300)
+    // An empty or filtered feed must not block the rest of the tour.
+    const fallback =
+      remaining.includes('market') && !active
+        ? setTimeout(() => {
+            waitedForFeed = true
+            check()
+          }, 3000)
+        : undefined
     return () => {
       clearTimeout(timer)
+      clearTimeout(fallback)
       observer.disconnect()
       window.removeEventListener('resize', check)
       document.removeEventListener('scroll', schedule, true)
@@ -408,6 +449,7 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
     whileElementsMounted: autoUpdate,
     placement:
       active?.tip === 'market' ||
+      active?.tip === 'discover' ||
       active?.tip === 'chance' ||
       active?.tip === 'linked' ||
       active?.tip === 'independent'
@@ -417,7 +459,18 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
     // fade-in owns transform even after it finishes. Position via top and left.
     transform: false,
     middleware: [
-      offset(14),
+      // On phones the shortcut sits below the question. If the note flips
+      // above the button, leave the whole question readable as well.
+      offset(({ placement, rects }) => {
+        if (
+          placement !== 'top' ||
+          active?.tip !== 'discover' ||
+          !active.example
+        )
+          return 14
+        const title = active.example.question.getBoundingClientRect()
+        return 14 + Math.max(0, rects.reference.y - title.top)
+      }),
       flip({ padding: 8 }),
       shift({ padding: 8, crossAxis: true }),
       arrow({ element: arrowRef, padding: 10 }),
@@ -433,13 +486,9 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       : undefined
   const nextTarget =
     follow && !claimed.current.has(follow) && !events?.includes(follow)
-      ? (follow === 'discover'
-          ? active.anchor.querySelector<HTMLElement>(
-              '[data-welcome-tip="discover"]'
-            )
-          : undefined) ??
-        findAnchor(follow) ??
-        anchors(follow)[0]
+      ? follow === 'discover'
+        ? active.example && marketShortcut(active.example)
+        : findAnchor(follow) ?? anchors(follow)[0]
       : undefined
   // The order form can leave only 80px above the question on a short phone.
   const ticket = active.tip === 'bet'
@@ -519,6 +568,8 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
           disabled={saving}
           onClick={() => {
             setError(false)
+            if (active.tip === 'market' && nextTarget)
+              nextExample.current = active.example
             if (nextTarget && !visible(nextTarget))
               nextTarget.scrollIntoView({ block: 'center', inline: 'nearest' })
             setActive(undefined)

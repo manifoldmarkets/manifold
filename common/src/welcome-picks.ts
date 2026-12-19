@@ -112,15 +112,25 @@ function suitableQuestion(c: Contract, year: number) {
   )
 }
 
-// Guide B points to the existing feed. Favor an active, legible example
-// without reordering the feed or scrolling away from the user's position.
+// Guide B teaches the binary shortcut. A bad example should never win just
+// because all the better questions are below the fold.
 export function welcomeTipRank(c: Contract, now: number) {
   const year = new Date(now).getUTCFullYear()
-  if (!suitableQuestion(c, year)) return 9
-  if (c.outcomeType !== 'BINARY') return 7
-  const rank = welcomeQuestionRank(c.question, year)
-  if (!welcomePick(c, now, 1)) return 4 + rank
-  return (c.uniqueBettorCount >= 10 ? 0 : 2) + rank
+  if (
+    c.outcomeType !== 'BINARY' ||
+    !suitableQuestion(c, year) ||
+    welcomeQuestionRank(c.question, year) !== 0 ||
+    /\b(?:test|testing|qa|dev|conditional|if|unless|assuming|I|my|me)\b/i.test(
+      c.question
+    ) ||
+    !welcomePick(c, now, 1)
+  )
+    return
+  const familiar = everyday.test(c.question) || politics.test(c.question)
+  const direct = /^(?:will|can|is|does|has|are|do)\b/i.test(c.question)
+  return (
+    (c.uniqueBettorCount >= 10 ? 0 : 4) + (familiar ? 0 : 2) + (direct ? 0 : 1)
+  )
 }
 
 // The Sports spotlight ranks by volume. Apply it within time windows so
