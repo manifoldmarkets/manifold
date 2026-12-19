@@ -17,6 +17,8 @@ import { compareTwoStrings } from 'string-similarity'
 import { setStoredContent } from 'web/components/editor/utils'
 import { useTextEditor } from 'web/components/widgets/editor'
 import { useListGroupsBySlug } from 'web/hooks/use-group-supabase'
+import { useAPIGetter } from 'web/hooks/use-api-getter'
+import { getLocalTimezoneShort } from 'client-common/lib/time'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import {
   api,
@@ -140,6 +142,17 @@ export function NewContractPanel(props: {
   const [formState, setFormState] = usePersistentLocalState<FormState>(
     getDefaultFormState(),
     'new-contract-form'
+  )
+
+  const { data: conditionalParents } = useAPIGetter(
+    'markets-by-ids',
+    { ids: formState.condition ? [formState.condition.contractId] : [] },
+    undefined,
+    `create-condition-${formState.condition?.contractId ?? 'none'}`,
+    !!formState.condition
+  )
+  const conditionalParent = conditionalParents?.find(
+    (market) => market.id === formState.condition?.contractId
   )
 
   // Fetch groups from slugs when duplicating a market
@@ -1652,6 +1665,27 @@ export function NewContractPanel(props: {
           <h2 className="text-primary-700 text-xl font-semibold">
             Set Close Date
           </h2>
+          {formState.condition && (
+            <div className="text-ink-600 bg-canvas-50 rounded-md px-3 py-2 text-sm">
+              {conditionalParent ? (
+                conditionalParent.closeTime ? (
+                  <>
+                    Conditional parent closes{' '}
+                    <span className="text-ink-900 font-semibold">
+                      {dayjs(conditionalParent.closeTime).format(
+                        'MMM D, YYYY [at] h:mm A'
+                      )}{' '}
+                      {getLocalTimezoneShort()}
+                    </span>
+                  </>
+                ) : (
+                  'The conditional parent has no close date.'
+                )
+              ) : (
+                'Loading the conditional parent’s close date…'
+              )}
+            </div>
+          )}
           <CloseTimeSection
             inheritedCloseTimePending={isLinkedCloseTimePending(formState)}
             closeDate={formState.closeDate}

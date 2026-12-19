@@ -99,6 +99,91 @@ describe('conditional markets', () => {
     ).toBe('failed')
   })
 
+  it.each(['NUMBER', 'MULTI_NUMERIC', 'DATE'] as const)(
+    'offers the actual answer ranges of a linked %s market',
+    (outcomeType) => {
+      const market = {
+        ...binary,
+        mechanism: 'cpmm-multi-2',
+        outcomeType,
+        shouldAnswersSumToOne: true,
+        answers: [
+          { id: 'a', text: 'First range' },
+          { id: 'b', text: 'Second range' },
+        ],
+      } as unknown as Contract
+      const condition = { contractId: market.id, outcome: 'b' }
+      expect(getConditionOptions(market)).toContainEqual({
+        outcome: 'b',
+        label: 'Second range',
+        answerId: undefined,
+      })
+      expect(getConditionStatus(market, condition)).toBe('pending')
+      expect(
+        getConditionStatus(
+          {
+            ...market,
+            isResolved: true,
+            resolution: 'b',
+            resolutions: { b: 100 },
+          } as Contract,
+          condition
+        )
+      ).toBe('met')
+      expect(
+        getConditionStatus(
+          {
+            ...market,
+            isResolved: true,
+            resolution: 'a',
+            resolutions: { a: 100 },
+          } as Contract,
+          condition
+        )
+      ).toBe('failed')
+    }
+  )
+
+  it.each(['MULTIPLE_CHOICE', 'MULTI_NUMERIC', 'DATE'] as const)(
+    'offers separate YES, NO and N/A conditions for each independent %s answer',
+    (outcomeType) => {
+      const market = {
+        ...binary,
+        mechanism: 'cpmm-multi-2',
+        outcomeType,
+        shouldAnswersSumToOne: false,
+        answers: [
+          { id: 'a', text: 'First answer' },
+          { id: 'b', text: 'Second answer' },
+        ],
+      } as unknown as Contract
+      expect(
+        getConditionOptions(market)
+          .filter((option) => option.answerId === 'b')
+          .map((option) => option.outcome)
+      ).toEqual(['YES', 'NO', 'CANCEL'])
+      const condition = { contractId: market.id, answerId: 'b', outcome: 'NO' }
+      expect(getConditionStatus(market, condition)).toBe('pending')
+      const resolved = {
+        ...market,
+        answers: [
+          { id: 'a', text: 'First answer' },
+          {
+            id: 'b',
+            text: 'Second answer',
+            resolution: 'NO',
+            resolutionTime: 1,
+          },
+        ],
+      } as unknown as Contract
+      expect(getConditionStatus(resolved, condition)).toBe('met')
+      expect(
+        getConditionStatus(resolved, { ...condition, outcome: 'YES' })
+      ).toBe('failed')
+      expect(getConditionStatus(market, condition)).toBe('pending')
+    }
+  )
+
   it('evaluates independent answers before the whole market resolves', () => {
     const market = {
       ...binary,

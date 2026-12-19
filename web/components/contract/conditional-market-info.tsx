@@ -1,9 +1,15 @@
 import { LinkIcon } from '@heroicons/react/solid'
+import clsx from 'clsx'
 import { ReactNode, useEffect, useMemo, useState } from 'react'
 import { getBetPointsBetween } from 'common/bets'
 import { getEndDate } from '../charts/helpers'
 import { HistoryPoint } from 'common/chart'
-import { Contract, contractPath, isMultiCpmm } from 'common/contract'
+import {
+  Contract,
+  contractPath,
+  isMultiCpmm,
+  renderResolution,
+} from 'common/contract'
 import {
   getConditionOutcomeLabel,
   getConditionStatus,
@@ -17,6 +23,7 @@ import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useLiveContract } from 'web/hooks/use-contract'
 
 import { ConditionOverlayContext } from './condition-overlay-context'
+import { getTextColor } from './text-color'
 
 export function useConditionalSource(contract: Contract) {
   const condition = contract.condition
@@ -28,6 +35,30 @@ export function useConditionalSource(contract: Contract) {
     !!condition
   )
   return data?.find((c) => c.id === condition?.contractId)
+}
+
+function getConditionResolution(
+  source: Contract,
+  condition: StoredMarketCondition
+) {
+  const answer =
+    condition.answerId && isMultiCpmm(source)
+      ? source.answers.find((a) => a.id === condition.answerId)
+      : undefined
+  const outcome =
+    answer?.resolution ?? (source.isResolved ? source.resolution : undefined)
+  const time = answer?.resolutionTime ?? source.resolutionTime
+  if (!outcome || time === undefined) return undefined
+  const label =
+    isMultiCpmm(source) && !condition.answerId && outcome !== 'CANCEL'
+      ? source.answers.find(
+          (a) => source.resolutions?.[a.id] === 100 || a.id === outcome
+        )?.text ?? 'Multiple outcomes'
+      : renderResolution(
+          outcome,
+          answer?.resolutionProbability ?? source.resolutionProbability
+        )
+  return { outcome, time, label }
 }
 
 export function ConditionalMarketRule(props: {
@@ -54,6 +85,19 @@ function ConditionalRule(props: { contract: Contract; source?: Contract }) {
   const displaySource = source ?? condition.source
   const outcomeLabel = getConditionOutcomeLabel(source, condition)
   const status = source ? getConditionStatus(source, condition) : undefined
+  const resolution = source && getConditionResolution(source, condition)
+  const failed = contract.conditionCancelled || status === 'failed'
+  const met = status === 'met'
+  const sourceLink = displaySource ? (
+    <a
+      href={contractPath(displaySource)}
+      className="text-primary-700 font-semibold hover:underline"
+    >
+      {displaySource.question}
+    </a>
+  ) : (
+    <span className="font-semibold">the source market</span>
+  )
   return (
     <Col className="border-primary-300 bg-canvas-50 mt-2 gap-1 rounded-lg border px-3 py-2.5">
       <Row className="items-center gap-1.5">
@@ -61,29 +105,41 @@ function ConditionalRule(props: { contract: Contract; source?: Contract }) {
         <span className="text-primary-700 text-sm font-semibold">
           Conditional market
         </span>
-        <span className="text-ink-500 ml-auto text-xs">
-          {contract.conditionCancelled || status === 'failed'
+        <span
+          className={clsx(
+            'ml-auto text-right font-semibold',
+            resolution ? 'text-sm' : 'text-xs',
+            resolution
+              ? getTextColor({ resolution: resolution.outcome })
+              : 'text-ink-500'
+          )}
+        >
+          {resolution
+            ? `Resolved ${resolution.label}`
+            : failed
             ? 'Condition failed'
-            : status === 'met'
-            ? 'Condition met'
             : 'Awaiting source resolution'}
         </span>
       </Row>
       <div className="text-ink-900 text-sm leading-relaxed">
-        Only resolves normally if{' '}
-        {displaySource ? (
-          <a
-            href={contractPath(displaySource)}
-            className="text-primary-700 font-semibold hover:underline"
-          >
-            {displaySource.question}
-          </a>
+        {failed ? (
+          <>
+            The condition that {sourceLink} resolves to <b>{outcomeLabel}</b>{' '}
+            has failed, so this market{' '}
+            {contract.isResolved ? 'resolved' : 'resolves'} <b>N/A</b>.
+          </>
+        ) : met ? (
+          <>
+            {sourceLink} resolved to <b>{outcomeLabel}</b>. The condition has
+            been met, so this market resolves normally.
+          </>
         ) : (
-          <span className="font-semibold">the source market</span>
-        )}{' '}
-        resolves to <span className="font-bold">{outcomeLabel}</span>.{' '}
-        Otherwise, this market automatically resolves{' '}
-        <span className="font-bold">N/A</span>.
+          <>
+            Only resolves normally if {sourceLink} resolves to{' '}
+            <b>{outcomeLabel}</b>. Otherwise, this market automatically resolves{' '}
+            <b>N/A</b>.
+          </>
+        )}
       </div>
     </Col>
   )
@@ -131,6 +187,7 @@ function ConditionDetails(props: {
   const answer = isMultiCpmm(source)
     ? source.answers.find((a) => a.id === answerId)
     : undefined
+  const resolution = getConditionResolution(source, condition)
   const [history, setHistory] = useState<HistoryPoint[]>()
   const [error, setError] = useState(false)
 
@@ -170,24 +227,42 @@ function ConditionDetails(props: {
     if (!overlay || !history || source.visibility !== 'public') return undefined
     const probability =
       isMultiCpmm(source) && answerId
-        ? getAnswerProbability(source, answerId)
+        ? source.shouldAnswersSumToOne &&
+          source.isResolved &&
+          source.resolutions
+          ? (source.resolutions[answerId] ?? 0) / 100
+          : getAnswerProbability(source, answerId)
         : source.outcomeType === 'BINARY'
-        ? getProbability(source)
+        ? source.resolution === 'YES'
+          ? 1
+          : source.resolution === 'NO'
+          ? 0
+          : source.resolution === 'MKT'
+          ? source.resolutionProbability ?? getProbability(source)
+          : getProbability(source)
         : undefined
     if (probability === undefined) return undefined
     const ordered = [...history].sort((a, b) => a.x - b.x)
     const end =
-      answer?.resolutionTime ??
+      resolution?.time ??
       getEndDate(source) ??
       Math.max(Date.now(), ordered[ordered.length - 1]?.x ?? 0)
     return [
       ...ordered,
       { x: Math.max(end, ordered[ordered.length - 1]?.x ?? 0), y: probability },
     ]
-  }, [overlay, history, source, answerId, answer?.resolutionTime])
+  }, [overlay, history, source, answerId, resolution?.time])
 
   return (
-    <ConditionOverlayContext.Provider value={points}>
+    <ConditionOverlayContext.Provider
+      value={{
+        points,
+        resolution: resolution && {
+          time: resolution.time,
+          label: resolution.label,
+        },
+      }}
+    >
       <Row className="flex-wrap items-center gap-x-3 gap-y-1">
         <Checkbox
           label="Overlay source graph"

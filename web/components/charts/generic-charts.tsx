@@ -1,4 +1,7 @@
-import { useConditionOverlay } from '../contract/condition-overlay-context'
+import {
+  useConditionOverlay,
+  useConditionOverlayResolution,
+} from '../contract/condition-overlay-context'
 import { useEvent } from 'client-common/hooks/use-event'
 import clsx from 'clsx'
 import { DistributionPoint, HistoryPoint, Point, ValueKind } from 'common/chart'
@@ -913,7 +916,7 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
 
   return (
     <>
-      <SVGChart
+      <SVGChart<Date, TooltipProps<P>>
         w={w}
         h={h}
         xAxis={xAxis}
@@ -1164,7 +1167,7 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
 
   return (
     <>
-      <SVGChart
+      <SVGChart<Date, TooltipProps<P>>
         w={w}
         h={h}
         xAxis={xAxis}
@@ -1286,6 +1289,7 @@ function ConditionalOverlayLine(props: {
 }) {
   const { xScale, yScale, hoverX } = props
   const points = useConditionOverlay()
+  const resolution = useConditionOverlayResolution()
   if (!points?.length) return null
 
   const [start, end] = props.xScale.domain().map((date) => date.getTime())
@@ -1300,6 +1304,14 @@ function ConditionalOverlayLine(props: {
     visiblePoints.push({ ...lastVisible, x: end })
   }
 
+  const resolutionProbability =
+    resolution &&
+    getConditionalOverlayProbability(visiblePoints, resolution.time)
+  const resolutionX = resolution && xScale(resolution.time)
+  const resolutionY =
+    resolutionProbability === undefined
+      ? undefined
+      : yScale(resolutionProbability)
   const hoverProbability =
     hoverX === undefined
       ? undefined
@@ -1316,6 +1328,26 @@ function ConditionalOverlayLine(props: {
         strokeWidth={2}
         strokeDasharray="5 4"
       />
+      {resolution && resolutionX !== undefined && resolutionY !== undefined && (
+        <g>
+          <circle
+            cx={resolutionX}
+            cy={resolutionY}
+            r={4}
+            className="fill-primary-500 stroke-canvas-0"
+            strokeWidth={1}
+          />
+          <text
+            x={resolutionX + (resolutionX < 90 ? 7 : -7)}
+            y={resolutionY + (resolutionY < 20 ? 14 : -8)}
+            textAnchor={resolutionX < 90 ? 'start' : 'end'}
+            className="fill-primary-600 text-xs font-semibold"
+          >
+            Resolved
+            {resolution.label.length <= 12 ? ` ${resolution.label}` : ''}
+          </text>
+        </g>
+      )}
       {hoverX !== undefined && hoverProbability !== undefined && (
         <circle
           cx={hoverX}

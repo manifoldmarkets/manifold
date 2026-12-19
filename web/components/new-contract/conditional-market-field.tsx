@@ -2,7 +2,7 @@ import { LinkIcon, XIcon } from '@heroicons/react/solid'
 import { QuestionMarkCircleIcon } from '@heroicons/react/outline'
 import { useState } from 'react'
 import { toast } from 'react-hot-toast'
-import { Contract, contractPath } from 'common/contract'
+import { Contract, contractPath, isMultiCpmm } from 'common/contract'
 import {
   getConditionOptions,
   getConditionStatus,
@@ -13,6 +13,7 @@ import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { Modal } from 'web/components/layout/modal'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
+import { api } from 'web/lib/api/api'
 import { ChoicesToggleGroup } from 'web/components/widgets/choices-toggle-group'
 import { Tooltip } from 'web/components/widgets/tooltip'
 
@@ -27,7 +28,7 @@ export function ConditionalMarketField(props: {
     'markets-by-ids',
     { ids: condition ? [condition.contractId] : [] },
     undefined,
-    undefined,
+    `create-condition-${condition?.contractId ?? 'none'}`,
     !!condition
   )
   const source =
@@ -46,9 +47,31 @@ export function ConditionalMarketField(props: {
       o.outcome === condition?.outcome && o.answerId === condition?.answerId
   )
 
-  function pick(contracts: Contract[]) {
-    const market = contracts[0]
-    if (!market) return
+  const independent =
+    source && isMultiCpmm(source) && !source.shouldAnswersSumToOne
+  const availableAnswers =
+    independent && isMultiCpmm(source)
+      ? source.answers.filter((answer) =>
+          options.some((option) => option.answerId === answer.id)
+        )
+      : []
+  const answerOptions = independent
+    ? options.filter((option) => option.answerId === condition?.answerId)
+    : []
+
+  async function pick(contracts: Contract[]) {
+    const selectedMarket = contracts[0]
+    if (!selectedMarket) return
+    // Search results can omit answers. Get the full market before selecting an outcome.
+    const market = await api('markets-by-ids', { ids: [selectedMarket.id] })
+      .then((markets) =>
+        markets.find((market) => market.id === selectedMarket.id)
+      )
+      .catch(() => undefined)
+    if (!market) {
+      toast.error('Could not load the market. Please try again.')
+      return
+    }
     const first = getConditionOptions(market).find(
       (option) =>
         getConditionStatus(market, { contractId: market.id, ...option }) ===
@@ -117,10 +140,68 @@ export function ConditionalMarketField(props: {
             </button>
           </Row>
           <Col className="gap-1">
+            {independent && availableAnswers.length > 0 && (
+              <>
+                <span className="text-ink-700 text-sm font-medium">
+                  {source.outcomeType === 'DATE'
+                    ? 'Date outcome'
+                    : source.outcomeType === 'MULTI_NUMERIC'
+                    ? 'Numeric outcome'
+                    : 'Answer'}
+                </span>
+                <ChoicesToggleGroup
+                  ariaLabel="Choose a conditional answer"
+                  currentChoice={condition.answerId}
+                  choicesMap={Object.fromEntries(
+                    availableAnswers.map((answer, index) => [
+                      availableAnswers.some(
+                        (other, otherIndex) =>
+                          otherIndex !== index && other.text === answer.text
+                      )
+                        ? `${answer.text} (${index + 1})`
+                        : answer.text,
+                      answer.id,
+                    ])
+                  )}
+                  setChoice={(value) => {
+                    const option =
+                      options.find(
+                        (option) =>
+                          option.answerId === value &&
+                          option.outcome === condition.outcome
+                      ) ?? options.find((option) => option.answerId === value)
+                    if (option && source)
+                      onChange({
+                        contractId: source.id,
+                        outcome: option.outcome,
+                        answerId: option.answerId,
+                      })
+                  }}
+                  className="max-h-48 w-full flex-col overflow-y-auto"
+                  toggleClassName="!px-3 !py-1.5 text-left"
+                />
+              </>
+            )}
             <span className="text-ink-700 text-sm font-medium">
               Required resolution
             </span>
-            {options.length ? (
+            {independent && answerOptions.length ? (
+              <ChoicesToggleGroup
+                ariaLabel="Required source resolution"
+                currentChoice={condition.outcome}
+                choicesMap={Object.fromEntries(
+                  answerOptions.map((option) => [
+                    option.outcome === 'CANCEL' ? 'N/A' : option.outcome,
+                    option.outcome,
+                  ])
+                )}
+                setChoice={(value) =>
+                  onChange({ ...condition, outcome: String(value) })
+                }
+                className="w-fit"
+                toggleClassName="!px-3 !py-1.5 text-sm text-left"
+              />
+            ) : !independent && options.length ? (
               <ChoicesToggleGroup
                 ariaLabel="Required source resolution"
                 currentChoice={selected === -1 ? undefined : selected}
@@ -147,7 +228,7 @@ export function ConditionalMarketField(props: {
                 className={
                   source?.outcomeType === 'BINARY'
                     ? 'w-fit'
-                    : 'w-full flex-wrap'
+                    : 'max-h-48 w-full flex-col overflow-y-auto'
                 }
                 toggleClassName="!px-3 !py-1.5 text-sm text-left"
               />
@@ -179,7 +260,8 @@ export function ConditionalMarketField(props: {
             Choose a source market
           </span>
           <span className="text-ink-500 text-sm">
-            Select a market whose outcome is required for yours to resolve.
+            Select a binary, multiple choice, set, numeric, or date market whose
+            outcome is required for yours to resolve.
           </span>
           <SelectMarkets
             maxSelections={1}
