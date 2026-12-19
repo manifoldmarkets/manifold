@@ -49,6 +49,7 @@ import { useUserAchievements } from 'web/hooks/use-user-achievements'
 import {
   refreshUserTrophies,
   setShowcasePins,
+  type UserTrophies,
   useUserTrophies,
 } from 'web/hooks/use-user-trophies'
 
@@ -80,33 +81,12 @@ export function ProfileShowcase(props: {
   const [pickerMessage, setPickerMessage] = useState<string | null>(null)
   const [request, setRequest] = useState<ShowcasePickerRequest | null>(null)
 
-  const claims = trophies?.claims ?? []
-  const stats = getTrophyDisplayStats(achievements, trophies)
-  const netWorth = getNetWorthStatus(stats, claims)
-  const held = getHeldTrophyTitles(trophies?.ranks ?? [])
-  const maxPins = getMaxShowcasePins(countClaimedMilestones(claims))
-
   const savedPins = trophies?.pins
-  const league = trophies?.league
-  // Older API responses omit the league. Keep its saved pin editable.
-  const leagueBadges = league
-    ? getLeagueBadges(league, leagueInfo)
-    : league === undefined && savedPins?.includes(LEAGUE_SHOWCASE_PIN)
-    ? [LEAGUE_PLACEHOLDER_BADGE]
-    : []
-  const badges = sortBadges([
-    ...getTrophyBadges(stats, claims, held, netWorth),
-    ...leagueBadges,
-  ])
-  const badgeById = new Map(badges.map((b) => [b.id, b]))
-
-  // Saved pins, minus ones that can no longer show.
-  // null: never set, so show the best badges. []: the user removed them all.
-  const pins =
-    savedPins == null
-      ? badges.slice(0, maxPins).map((b) => b.id)
-      : savedPins.filter((id) => badgeById.has(id)).slice(0, maxPins)
-  const pinnedBadges = pins.flatMap((id) => badgeById.get(id) ?? [])
+  const { badges, pins, pinnedBadges, maxPins } = getProfileShowcase(
+    trophies,
+    achievements,
+    leagueInfo
+  )
 
   const savePins = (next: string[]) => setShowcasePins(userId, next)
 
@@ -249,7 +229,7 @@ export function ProfileShowcase(props: {
 
 type BadgeTier = TrophyTier | 'gray'
 
-type ShowcaseBadgeData = {
+export type ShowcaseBadgeData = {
   id: string // the pin id
   label: string
   stat?: string // shown after the label, e.g. "2.3M"
@@ -265,6 +245,43 @@ type ShowcaseBadgeData = {
 }
 
 const BADGE_TIER_ORDER: BadgeTier[] = [...TROPHY_TIER_ORDER, 'gray']
+
+// The profile and the hovercard must agree on the first visible pin, even
+// after a rank change, a league rollover or an unclaim.
+export function getProfileShowcase(
+  trophies: UserTrophies | undefined,
+  achievements?: TrophyStats,
+  leagueInfo?: league_user_info | null
+) {
+  const claims = trophies?.claims ?? []
+  const stats = getTrophyDisplayStats(achievements, trophies)
+  const netWorth = getNetWorthStatus(stats, claims)
+  const held = getHeldTrophyTitles(trophies?.ranks ?? [])
+  const maxPins = getMaxShowcasePins(countClaimedMilestones(claims))
+
+  const savedPins = trophies?.pins
+  const league = trophies?.league
+  // Older API responses omit the league. Keep its saved pin editable.
+  const leagueBadges = league
+    ? getLeagueBadges(league, leagueInfo)
+    : league === undefined && savedPins?.includes(LEAGUE_SHOWCASE_PIN)
+    ? [LEAGUE_PLACEHOLDER_BADGE]
+    : []
+  const badges = sortBadges([
+    ...getTrophyBadges(stats, claims, held, netWorth),
+    ...leagueBadges,
+  ])
+  const badgeById = new Map(badges.map((b) => [b.id, b]))
+
+  // Saved pins, minus ones that can no longer show.
+  // null: never set, so show the best badges. []: the user removed them all.
+  const pins =
+    savedPins == null
+      ? badges.slice(0, maxPins).map((b) => b.id)
+      : savedPins.filter((id) => badgeById.has(id)).slice(0, maxPins)
+  const pinnedBadges = pins.flatMap((id) => badgeById.get(id) ?? [])
+  return { badges, pins, pinnedBadges, maxPins }
+}
 
 const BADGE_STYLES = {
   ...TROPHY_TIER_STYLES,
