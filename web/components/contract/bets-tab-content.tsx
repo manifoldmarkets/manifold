@@ -50,7 +50,6 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   const { outcomeType } = contract
   const [olderBets, setOlderBets] = useState<Bet[]>([])
   const [loadFailed, setLoadFailed] = useState(false)
-  const [retryKey, setRetryKey] = useState(0)
   const [finishedLoadingMatchingBets, setFinishedLoadingMatchingBets] =
     useState(false)
 
@@ -533,11 +532,11 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
               size="xs"
               color="gray-outline"
               className="shrink-0"
-              onClick={async () => {
+              onClick={() => {
                 setLoadFailed(false)
-                // Loading rows can push the observer out of view. Retry here,
-                // then remount it on success so it takes over paging again.
-                if (await loadMore()) setRetryKey((key) => key + 1)
+                // Retry even if the loading rows push the trigger out of view.
+                // If the observer asks too, it shares this request.
+                loadMore()
               }}
             >
               Try again
@@ -554,7 +553,11 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
             .map((_, i) => <LoadingBetRow key={`loading-${i}`} />)}
       </Col>
 
-      <LoadMoreUntilNotVisible key={retryKey} loadMore={loadMore} />
+      {/* Stop automatic paging on failure. A retry or a filter change mounts
+          a new observer so it checks visibility even without a scroll. */}
+      {!loadFailed && (
+        <LoadMoreUntilNotVisible key={filtersKey} loadMore={loadMore} />
+      )}
     </>
   )
 })
