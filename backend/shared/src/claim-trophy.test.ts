@@ -967,6 +967,47 @@ describe('starter stats', () => {
   })
 })
 
+it('backfills only permanent super bans and preserves later unbans on rerun', async () => {
+  const migration = fs.readFileSync(
+    path.resolve(
+      __dirname,
+      '../../supabase/migrations/2026121911_backfill_bonus_bans.sql'
+    ),
+    'utf8'
+  )
+  await db.exec(`
+    insert into user_bans (user_id, ban_type)
+      select uid, kind
+      from unnest(array['full','partial','ended','temporary','existing']) uid
+      cross join unnest(array['posting','marketControl','trading']) kind
+      where uid <> 'partial' or kind <> 'trading';
+    insert into user_bans (user_id, ban_type) values ('partial', 'posting');
+    update user_bans set ended_at = now() where user_id = 'ended' and ban_type = 'posting';
+    update user_bans set end_time = now() + interval '1 day'
+      where user_id = 'temporary' and ban_type = 'trading';
+    insert into user_bans (user_id, ban_type, reason) values ('existing', 'bonus', 'manual');
+  `)
+  await db.exec(migration)
+  await db.exec(migration)
+  expect(
+    await rows(
+      "select user_id, end_time from user_bans where ban_type = 'bonus' order by user_id"
+    )
+  ).toEqual([
+    { user_id: 'existing', end_time: null },
+    { user_id: 'full', end_time: null },
+  ])
+  await db.exec(
+    "update user_bans set ended_at = now() where user_id = 'full' and ban_type = 'bonus'"
+  )
+  await db.exec(migration)
+  expect(
+    await rows(
+      "select user_id, reason from user_bans where ban_type = 'bonus' and ended_at is null"
+    )
+  ).toEqual([{ user_id: 'existing', reason: 'manual' }])
+})
+
 describe('claiming a starter milestone', () => {
   it('keeps lessons private until claimed, records each once and pays nothing', async () => {
     await addUser('u')
@@ -2196,6 +2237,7 @@ describe('nightly trophy ranks', () => {
     await addUser('second-liker')
     await addUser('invalid', { data: { lastBetTime: Date.now() - DAY } })
     await db.exec(`
+      insert into user_bans (user_id, ban_type) values ('liker', 'bonus');
       update users set balance = 1 where id in ('maker', 'liker');
       insert into user_portfolio_history_latest (user_id, balance, investment_value)
         values ('maker', 510000, 0), ('liker', 510000, 5000), ('invalid', 'NaN', 0);
@@ -2440,7 +2482,8 @@ describe('nightly trophy ranks', () => {
       insert into user_portfolio_history_latest (user_id, balance, investment_value)
         select id, 450000, 50000 from users;
       update users set is_bot = true where id = 'bot';
-      insert into user_bans (user_id, ban_type) values ('banned', 'trading'), ('a', 'modAlert');
+      insert into user_bans (user_id, ban_type) values
+        ('banned', 'trading'), ('a', 'modAlert'), ('b', 'bonus');
       insert into trophy_rank_exclusions (user_id, reason) values ('house', 'Organisation');
     `)
     await updateTrophyRanks()
@@ -3533,11 +3576,6 @@ describe('trophy prizes', () => {
               uid,
             ]),
         ],
-        [
-          'was banned from bonuses',
-          banFrom('bonus'),
-          () => rows(`delete from user_bans`),
-        ],
       ])(
         'are skipped, not granted, when it %s before they were granted',
         async (_, change, undo) => {
@@ -3565,6 +3603,38 @@ describe('trophy prizes', () => {
             (await prizeRows('old', 'total-trades')).regular
           ).toMatchObject(skippedRow)
           expect(await grantRows('old')).toEqual([])
+        }
+      )
+
+      it.each(['lifted', 'expired'])(
+        'holds pending membership until a bonus ban is %s, then grants it once',
+        async (end) => {
+          await addOldUser('old')
+          failGrantOnce()
+          expect((await regular('old')).prize.membership).toEqual([pending])
+          await rows(
+            `insert into user_bans (user_id, ban_type, end_time)
+             values ('old', 'bonus', $1)`,
+            [end === 'expired' ? new Date(Date.now() + DAY) : null]
+          )
+          await ageRewards('old')
+          await settleTrophyPrizes()
+          expect(
+            (await prizeRows('old', 'total-trades')).regular
+          ).toMatchObject({ status: 'pending' })
+          expect(await grantRows('old')).toEqual([])
+          await rows(
+            end === 'expired'
+              ? "update user_bans set end_time = now() - interval '1 day'"
+              : 'update user_bans set ended_at = now()'
+          )
+          await ageRewards('old')
+          await settleTrophyPrizes()
+          await settleTrophyPrizes()
+          expect(
+            (await prizeRows('old', 'total-trades')).regular
+          ).toMatchObject({ status: 'granted', outcome: 'started' })
+          expect(await grantRows('old')).toHaveLength(1)
         }
       )
 
@@ -3634,7 +3704,7 @@ describe('trophy prizes', () => {
 
       // The check is made in the grant's transaction, not before it: what
       // lands while the grant waits for the user's queue slot still counts.
-      it('are skipped when a ban lands while the grant waits in the queue', async () => {
+      it('waits when a bonus ban lands while the grant is queued', async () => {
         await addOldUser('old')
         const real = membershipGrants.runQueuedGrantTransition
         grantSpy = jest
@@ -3648,13 +3718,11 @@ describe('trophy prizes', () => {
         expect(result.prize).toEqual({
           mana: 0,
           freezes: 3,
-          membership: [
-            { tier: 'basic', days: 1, grantedDays: 0, outcome: 'skipped' },
-          ],
+          membership: [pending],
         })
-        expect((await prizeRows('old', 'total-trades')).regular).toMatchObject(
-          skippedRow
-        )
+        expect((await prizeRows('old', 'total-trades')).regular).toMatchObject({
+          status: 'pending',
+        })
         expect(await grantRows('old')).toEqual([])
         expect(
           await rows(`select * from user_entitlements where user_id = 'old'`)
@@ -3672,8 +3740,8 @@ describe('trophy prizes', () => {
           })
         const result = await enthusiast('old')
         expect(result.prize.membership.map((p) => p.outcome)).toEqual([
-          'skipped',
-          'skipped',
+          'pending',
+          'pending',
         ])
         expect(grantSpy).toHaveBeenCalledTimes(1)
         expect(await grantRows('old')).toEqual([])

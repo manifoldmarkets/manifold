@@ -58,14 +58,17 @@ export const TROPHY_FRESH_PORTFOLIO_FILTER = `uphl.last_calculated >=
   now() - make_interval(hours => ${NET_WORTH_SNAPSHOT_MAX_AGE_HOURS})`
 
 // Shared by live trophy stats and nightly ranks. The users row is aliased as person.
-// Rank exclusions apply only to holders, so they are checked separately.
+// A bonus ban stops claims and payouts only. Keep unpaid titles and the
+// activity that counts toward other users' trophies. Rank exclusions apply
+// only to holders, so they are checked separately.
 const trophyPersonFilter = (at: string) => `not person.is_bot
   and person.id <> all($[bannedTradingIds]::text[])
   and not coalesce((person.data->>'userDeleted')::boolean, false)
   and not exists (
     select 1 from user_bans b
     where b.user_id = person.id and b.ended_at is null
-      and (b.end_time is null or b.end_time > ${at}) and b.ban_type <> 'modAlert'
+      and (b.end_time is null or b.end_time > ${at})
+      and b.ban_type not in ('modAlert', 'bonus')
   )`
 
 export const TROPHY_PERSON_FILTER = trophyPersonFilter('now()')

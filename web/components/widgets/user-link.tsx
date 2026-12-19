@@ -240,7 +240,6 @@ export function RestrictedBadge({
 }) {
   // Check for granular bans first (if provided)
   const activeBanTypes = bans ? getActiveBlockingBans(bans) : []
-  const hasPartialBans = activeBanTypes.length > 0 && activeBanTypes.length < 3
 
   // Full permanent ban (all 3 types)
   if (user.isBannedFromPosting) {
@@ -257,7 +256,7 @@ export function RestrictedBadge({
   }
 
   // Partial restrictions (some but not all ban types, or temporary bans)
-  if (hasPartialBans || (bans && activeBanTypes.length === 3)) {
+  if (activeBanTypes.length > 0) {
     // Get detailed actions for each ban type and combine them into a unique list
     const allActions = activeBanTypes.flatMap((bt) =>
       getBanTypeDescription(bt).split(', ')

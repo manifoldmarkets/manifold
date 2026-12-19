@@ -218,7 +218,7 @@ type Market = {
   orders: LimitBet[]
   // Over the defaults below.
   balances?: Record<string, number>
-  // Accounts with an active bonus ban (getBonusBannedUserIds).
+  // Accounts with an active bonus ban.
   bonusBanned?: string[]
   // The seller's, for a sale.
   positions?: ReturnType<typeof position>[]
@@ -290,9 +290,8 @@ const useMarket = (market: Market) => {
     }))
   }
   const trans = {
-    // getBonusBannedUserIds, before the unique-trader bonus.
-    map: jest.fn(async (_sql: string, [userIds]: [string[]]) =>
-      (market.bonusBanned ?? []).filter((id) => userIds.includes(id))
+    oneOrNone: jest.fn(async (_sql: string, [userId]: [string]) =>
+      market.bonusBanned?.includes(userId) ? { banned: true } : null
     ),
     multi: jest.fn(async () => [
       balancesWritten(),
@@ -501,6 +500,35 @@ describe("maker balances in a trade's transaction", () => {
         balancesWritten().find((user) => user.id === 'creator')
       ).toBeUndefined()
     })
+
+    it.each(['creator', 'author', 'taker'])(
+      'checks the answer author as payee when %s is bonus banned',
+      async (banned) => {
+        const answers = largestCompanyAnswers()
+        answers[1].userId = 'author'
+        const { trans, balancesWritten } = useMarket({
+          contract: sumToOneMarket(answers),
+          answers,
+          orders: [],
+          bonusBanned: [banned],
+        })
+
+        const result = await bet({
+          answerId: 'answer1',
+          outcome: 'NO',
+          amount: 50,
+        })
+
+        expect(result.amount).toBeCloseTo(50)
+        expect(trans.oneOrNone).toHaveBeenCalledWith(
+          expect.stringContaining('user_bans'),
+          ['author']
+        )
+        const author = balancesWritten().find((u) => u.id === 'author')
+        if (banned === 'author') expect(author).toBeUndefined()
+        else expect(author?.balance).toBeGreaterThan(0)
+      }
+    )
   })
 
   describe('a sale', () => {

@@ -51,7 +51,7 @@ import {
   getContractMetrics,
 } from 'shared/helpers/user-contract-metrics'
 import { partialAnswerToRow } from 'shared/supabase/answers'
-import { getBonusBannedUserIds } from 'shared/supabase/user-bans'
+import { isBannedFromBonuses } from 'shared/supabase/user-bans'
 import {
   bulkInsertBetsQuery,
   cancelLimitOrdersQuery,
@@ -499,27 +499,21 @@ export const executeNewBetResult = async (
         (sumsToOne ? true : m.answerId == candidateBet.answerId)
     )
   ) {
-    // The bonus goes to the answer's creator, or else the market's.
-    const answerCreatorId =
-      newBet.answerId && 'answers' in contract
-        ? (contract.answers as Answer[]).find((a) => a.id == newBet.answerId)
-            ?.userId
-        : undefined
-    const bonusBannedUserIds = await getBonusBannedUserIds(
-      pgTrans,
-      filterDefined([answerCreatorId, contract.creatorId])
-    )
     const { balanceUpdate, txnQuery } = getUniqueBettorBonusQuery(
       contract,
       user,
       newBet,
-      creator,
-      bonusBannedUserIds
+      creator
     )
-    if (balanceUpdate) {
+    // Check only the actual payee (which can be the answer author), and
+    // always apply or skip the balance and ledger writes together.
+    if (
+      balanceUpdate &&
+      !(await isBannedFromBonuses(pgTrans, balanceUpdate.id))
+    ) {
       userBalanceUpdates.push(balanceUpdate)
+      bonusTxnQuery = txnQuery
     }
-    bonusTxnQuery = txnQuery
   }
 
   if (otherBetResults) {

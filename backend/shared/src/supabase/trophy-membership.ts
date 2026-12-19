@@ -102,8 +102,8 @@ export async function readPendingMembershipPrizes(
 }
 
 /**
- * Check claim eligibility again inside the grant transaction. A flag or a
- * bonus block holds the days until it clears. Other refusals are final.
+ * Check claim eligibility again inside the grant transaction. Flags, bonus
+ * blocks and bonus bans hold the days until they clear.
  */
 async function canStillGrantMembership(
   pg: SupabaseDirectClient,
@@ -131,7 +131,7 @@ async function canStillGrantMembership(
   const banned = getBanTypesForAction('claimTrophy').some((type) =>
     isUserBanned(bans, type)
   )
-  if (banned) return 'refuse'
+  if (banned) return 'hold'
 
   // A subscription must never lift a flag or bonus block for free days.
   const bonusEligibility = parseBonusEligibility(user.bonus_eligibility)

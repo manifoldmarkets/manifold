@@ -211,7 +211,9 @@ The ban types are defined in `common/src/user.ts`:
 
 Some actions are blocked by multiple ban types (e.g., `pollVote` is blocked by all three blocking types).
 
-Other ban types don't stop trophy claims or bonuses: only a `bonus` ban does. A super ban adds one. Bonus payouts check it with `isBannedFromBonuses` / `getBonusBannedUserIds` from `shared/supabase/user-bans`, inside the payout's transaction.
+A super ban includes a `bonus` ban. Apply `2026121911_backfill_bonus_bans.sql` before rolling out the new claim check so existing super bans keep blocking claims. Posting and trading bans alone allow claims. A bonus ban leaves unpaid rankings and streak progress intact. Pending membership days wait for the ban to end, then retry on the next claim or scheduled retry. Days already granted stay in place.
+
+Bonus payouts check the recipient with `isBannedFromBonuses` from `shared/supabase/user-bans` inside the payout transaction.
 
 ### How to Add Ban Checks to an Endpoint
 
@@ -317,7 +319,7 @@ create table
   user_bans (
     id serial primary key,
     user_id text not null references users (id),
-    ban_type text not null, -- 'posting', 'marketControl', or 'trading'
+    ban_type text not null, -- see BanType in common/src/user.ts
     reason text,
     created_at timestamptz not null default now (),
     created_by text references users (id),
