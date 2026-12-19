@@ -19,7 +19,7 @@ export type Side = 'YES' | 'NO'
 
 export type Selection = {
   market: CommodityMarket
-  side: Side
+  side?: Side
   asOf?: string
 }
 

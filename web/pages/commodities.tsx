@@ -85,11 +85,7 @@ export default function CommoditiesPage() {
           </p>
         )}
         {data ? (
-          <Dashboard
-            key={user?.id ?? 'guest'}
-            account={user?.id ?? 'guest'}
-            data={data}
-          />
+          <Dashboard account={user ? 'user-' + user.id : 'guest'} data={data} />
         ) : (
           !error && <p role="status">Loading markets…</p>
         )}
@@ -116,10 +112,12 @@ function Dashboard({
   const active = tab === 'Outlook' && !grid ? 'Markets' : tab
   const [query, setQuery] = useState('')
   const [limit, setLimit] = useState(20)
-  const [saved, save] = usePersistentLocalState<string[]>(
-    [],
-    'commodity-saved-' + account
+  // Keep sign-in from remounting the current ticket, filters or snapshot.
+  const [lists, save] = usePersistentLocalState<Record<string, string[]>>(
+    {},
+    'commodity-saved'
   )
+  const saved = lists[account] ?? []
   const [selection, select] = useState<Selection & { sequence: number }>()
   const sequence = useRef(0)
   const rail = useRef<HTMLDivElement>(null)
@@ -164,17 +162,23 @@ function Dashboard({
     selected: selection?.market.id,
     saved,
     toggle: (id) =>
-      save((prev) =>
-        prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-      ),
-    open: (market, section, side = 'YES', asOf) => {
+      save((prev) => {
+        const ids = prev[account] ?? []
+        return {
+          ...prev,
+          [account]: ids.includes(id)
+            ? ids.filter((x) => x !== id)
+            : [...ids, id],
+        }
+      }),
+    open: (market, section, side, asOf) => {
       const details = {
         contractId: market.id,
         section,
-        outcome: market.prob === undefined ? undefined : side,
+        outcome: side,
       }
       track('click commodities market', { ...details, asOf })
-      track('bet intent', { ...details, location: 'commodities' })
+      if (side) track('bet intent', { ...details, location: 'commodities' })
       select({ market, side, asOf, sequence: ++sequence.current })
     },
   }
