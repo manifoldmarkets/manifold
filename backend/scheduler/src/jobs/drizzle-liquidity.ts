@@ -67,19 +67,20 @@ import {
 
 // (GPnn labels cite machine-checked proofs: https://github.com/evand/manifold-math/tree/main/cpmm-multi-2/proofs)
 
-export const drizzleLiquidity = async () => {
-  const pg = createSupabaseDirectClient()
-
-  // Markets with pending liquidity of their own, and markets that keep LP
-  // shares (usesLpUnits: here, linked cpmm-multi-2 ones) with pending
-  // liquidity in any open answer: on those, this phase deploys every bucket
-  // (drizzleUnitsMarket). And open markets with a row of its provider's own
-  // pending liquidity, however little: a row's last part takes what is
-  // left, so none waits on the threshold (getRowDeployAmount). The text form
-  // (->>) reads a JSON null pending pool as none, where a cast of the JSON
-  // value would fail the whole query.
-  const data = await pg.manyOrNone<{ id: string }>(
-    `select id from contracts where (data->>'subsidyPool')::numeric > 1e-7
+// Markets with pending liquidity of their own, and markets that keep LP
+// shares (usesLpUnits: here, linked cpmm-multi-2 ones) with pending
+// liquidity in any open answer: on those, this phase deploys every bucket
+// (drizzleUnitsMarket). And open markets with a row of its provider's own
+// pending liquidity, however little: a row's last part takes what is
+// left, so none waits on the threshold (getRowDeployAmount). The text form
+// (->>) reads a JSON null pending pool as none, where a cast of the JSON
+// value would fail the whole query.
+//
+// Each of the three parts has a partial index whose predicate is the part's
+// own condition (migrations/2026121901_hot_query_indexes.sql). Change a
+// condition here without the index and that part goes back to reading its
+// whole table on every run.
+export const MARKETS_WITH_PENDING_LIQUIDITY_SQL = `select id from contracts where (data->>'subsidyPool')::numeric > 1e-7
     union
     select c.id from contracts c
     where c.mechanism = 'cpmm-multi-2'
@@ -101,7 +102,13 @@ export const drizzleLiquidity = async () => {
         select 1 from contract_liquidity l
         where l.contract_id = c.id and l.data ? 'shares'
           and (l.data->>'pending')::numeric > 0
-      )`,
+      )`
+
+export const drizzleLiquidity = async () => {
+  const pg = createSupabaseDirectClient()
+
+  const data = await pg.manyOrNone<{ id: string }>(
+    MARKETS_WITH_PENDING_LIQUIDITY_SQL,
     [LP_UNITS_ENABLED]
   )
   const contractIds = shuffle(data.map((doc) => doc.id))

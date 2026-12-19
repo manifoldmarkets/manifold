@@ -13,9 +13,9 @@ import {
   getEffectiveDiscoveryExperimentVariant,
 } from 'common/discovery-experiment'
 import { SEARCH_ANCHOR_CLOCK_SKEW_ERROR } from 'common/search-request-coordination'
-import { isPerpTickerSearchTerm } from 'common/perps/ticker'
 import { convertContract } from 'common/supabase/contracts'
 import {
+  dedupeStatements,
   getSearchQueryPagination,
   getSearchResultPage,
   sortLikeSql,
@@ -28,6 +28,7 @@ import {
 import {
   basicSearchSQL,
   getForYouSQL,
+  getLexicalSearchTypes,
   getSearchContractSQL,
   getSearchSort,
   getSemanticSearchContractSQL,
@@ -276,19 +277,13 @@ const search = async (
     )
   } else {
     const cleanTerm = term.replace(/[''"]/g, '')
-    // A single token might be a perp ticker ("BTC"), which no tsvector
-    // covers; a multi-word query never is, so that lookup is skipped.
-    const searchTypes: SearchTypes[] = [
-      ...(isPerpTickerSearchTerm(cleanTerm) ? (['ticker'] as const) : []),
-      'prefix',
-      'without-stopwords',
-      'answer',
-      'with-stopwords',
-      'description',
-    ]
+    const searchTypes = getLexicalSearchTypes(cleanTerm, props.contractType)
 
-    const multiQuery = searchTypes
-      .map((searchType) =>
+    // A listing with no term (a topic, a filter or a sort) used to run one
+    // statement four times over, plus an answer lookup that could match
+    // nothing. It now runs it once.
+    const { distinctStatements, resultIndexes } = dedupeStatements(
+      searchTypes.map((searchType) =>
         getSearchContractSQL({
           ...props,
           ...getSearchQueryPagination(props),
@@ -300,13 +295,16 @@ const search = async (
           groupIds,
         })
       )
-      .join(';')
+    )
 
-    const results = await pg.multi(multiQuery).catch((e) => {
-      // to_tsquery is sensitive to special characters and can throw an error
-      log.error(`Error executing search query for term: ${term}`, e)
-      return Array(searchTypes.length).fill([])
-    })
+    const distinctResults = await pg
+      .multi(distinctStatements.join(';'))
+      .catch((e) => {
+        // to_tsquery is sensitive to special characters and can throw an error
+        log.error(`Error executing search query for term: ${term}`, e)
+        return Array(distinctStatements.length).fill([])
+      })
+    const results = resultIndexes.map((i) => distinctResults[i])
 
     type Match = { data: Contract; searchType: SearchTypes }
     // Keyed by type rather than destructured by position: the ticker query

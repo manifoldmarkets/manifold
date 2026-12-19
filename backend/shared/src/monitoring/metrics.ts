@@ -90,6 +90,12 @@ export const CUSTOM_METRICS = {
     metricKind: 'GAUGE',
     valueKind: 'distributionValue',
   },
+  // Requests refused by User-Agent (api/helpers/blocked-clients.ts). They are
+  // answered before request logging, so this is where they are counted.
+  'http/blocked_client_count': {
+    metricKind: 'CUMULATIVE',
+    valueKind: 'int64Value',
+  },
   'pg/transaction_duration': {
     metricKind: 'GAUGE',
     valueKind: 'distributionValue',
