@@ -386,7 +386,7 @@ export const SHOP_ITEMS: ShopItem[] = [
     description:
       'Show your first profile pin beside your avatar on any hovercard. Updates when you change your pins.',
     price: 2500,
-    visibleSinceTime: new Date('2026-12-19T00:00:00+10:30').getTime(),
+    visibleSinceTime: new Date('2026-12-20T06:35:00+10:30').getTime(),
     type: 'permanent-toggleable',
     limit: 'one-time',
     category: 'hovercard',
