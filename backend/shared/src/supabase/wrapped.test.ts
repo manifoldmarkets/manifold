@@ -1,13 +1,17 @@
 import { PGlite } from '@electric-sql/pglite'
+import { readFileSync } from 'fs'
+import { resolve } from 'path'
 import * as pgPromise from 'pg-promise'
-import { EPSILON } from 'common/util/math'
+
+import { hasWrappedActivity, tradingStyle } from 'common/wrapped'
+import type { SupabaseDirectClientTimeout } from './init'
+import { getStoredWrapped } from './wrapped-store'
 import {
-  tradingCalendar,
-  wrappedPeriod,
-  hasWrappedActivity,
-  tradingStyle,
-} from 'common/wrapped'
-import { WRAPPED_QUERY, WrappedRow } from './wrapped'
+  wrappedQuery,
+  wrappedResult,
+  WrappedResult,
+  WrappedRow,
+} from './wrapped'
 
 jest.setTimeout(60000)
 const pgp = pgPromise()
@@ -33,7 +37,7 @@ create table contract_comments(contract_id text, user_id text, created_time time
 create table group_contracts(contract_id text, group_id text);
 create table groups(id text primary key, name text);
 create table social_posts(user_id text,created_time timestamptz, hidden_time timestamptz,deleted_time timestamptz, market_comment_id text, canonical_key text);
-create table user_portfolio_history(user_id text, ts timestamp, balance numeric,investment_value numeric,total_deposits numeric);
+create table user_portfolio_history(user_id text, ts timestamp, balance numeric,investment_value numeric,total_deposits numeric, profit numeric, spice_balance numeric default 0);
 create table leagues(user_id text,season int, mana_earned numeric);
 create table leagues_season_end_times(season int,end_time timestamptz,status text);
 create table user_follows(user_id text, created_time timestamptz);
@@ -50,7 +54,7 @@ insert into user_contract_metrics values ('yes','a',90,null),('yes','a',200,'1')
 insert into leagues values ('a',2,100),('b',2,200),('c',2,100),('d',2,50),('a',3,1000);
 insert into leagues_season_end_times values(2,'2026-03-01Z','complete'),(3,'2026-04-01Z','active');
 insert into groups values('1','World'); insert into group_contracts values('yes','1'),('no','1');
-insert into user_portfolio_history values ('a','2025-12-31',100,80,50),('a','2026-02-10',240,50,150),('a','2027-01-01',200,50,10);
+insert into user_portfolio_history (user_id,ts,balance,investment_value,total_deposits) values ('a','2025-12-31',100,80,50),('a','2026-02-10',240,50,150),('a','2027-01-01',200,50,10);
 insert into contract_comments values('yes','a','2026-01-01Z',5,'public','{}'), ('yes','a','2026-01-01Z',10,'public','{"hidden":true}');
 insert into contract_bets(user_id,contract_id,created_time,amount,outcome,prob_before) values
   ('b','no','2026-01-02Z',1,'NO',.85),
@@ -66,16 +70,19 @@ insert into contract_perp_events values ('writer','2026-01-01Z','yes','open','{}
 })
 afterAll(async () => db.close())
 
+async function compute(
+  user: string,
+  year: number,
+  now: number,
+  prior?: WrappedResult
+) {
+  const { sql, params } = wrappedQuery(user, year, now, prior)
+  const row = (await db.query<WrappedRow>(pgp.as.format(sql, params))).rows[0]
+  return wrappedResult(row, year, params.end)
+}
+
 async function recap(user: string, now = Date.UTC(2027, 0)) {
-  const year = 2026
-  const period = wrappedPeriod(year, now)
-  const sql = pgp.as.format(WRAPPED_QUERY, {
-    user,
-    ...period,
-    epsilon: EPSILON,
-  })
-  const { daily, ...stats } = (await db.query<WrappedRow>(sql)).rows[0]
-  return { ...stats, year, end: period.end, ...tradingCalendar(daily) }
+  return (await compute(user, 2026, now)).stats
 }
 
 it('uses UTC half-open windows, filled public orders, and the last portfolio mark at each boundary', async () => {
@@ -101,9 +108,8 @@ it('uses UTC half-open windows, filled public orders, and the last portfolio mar
     likesReceived: 5,
   })
   expect(s.months).toEqual([2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
-  // PGlite returns numeric columns as strings. The API client parses them.
-  expect(Number(s.volume)).toBe(47)
-  expect(Number(s.portfolioChange)).toBe(10)
+  expect(s.volume).toBe(47)
+  expect(s.portfolioChange).toBe(10)
   const partial = await recap('a', Date.UTC(2026, 4))
   expect(partial).toMatchObject({
     previousTrades: 0,
@@ -151,4 +157,177 @@ it('supports non-bettors and does not double count mirrored comments or automati
     busiestDay: null,
   })
   expect(hasWrappedActivity(empty)).toBe(false)
+})
+
+it('uses profile profit and includes spice for legacy marks', async () => {
+  await db.exec(`
+    insert into users values ('marks','marks','2021-01-01Z');
+    insert into user_portfolio_history values
+      ('marks','2025-12-31',100,80,50,null,12),
+      ('marks','2026-07-01',240,50,150,175,15);
+  `)
+  expect((await recap('marks')).portfolioChange).toBe(33)
+})
+
+it('merges the half-open windows exactly, including leap day, late resolutions and a new favorite', async () => {
+  await db.exec(`
+    insert into users values ('delta','delta','2023-01-01Z');
+    insert into contracts (id,slug,resolution_time) values
+      ('first','first','2024-02-01Z'),('late','late','2024-11-01Z'),
+      ('favorite','favorite','2024-12-31Z'),('tie','tie','2024-09-30Z');
+    insert into group_contracts values ('first','1'),('favorite','1');
+    insert into contract_bets(user_id,contract_id,created_time,amount,prob_before,bet_id) values
+      ('delta','first','2023-02-28T23:59Z',1,.8,'prior'),
+      ('delta','first','2023-03-01Z',1,.8,'prior2'),
+      ('delta','first','2024-01-01Z',3.1,.1,'1'),
+      ('delta','late','2024-02-28Z',1.2,.2,'2'),
+      ('delta','late','2024-02-29Z',2.3,.8,'3'),
+      ('delta','tie','2024-02-29T15:00Z',1.2,.3,'4'),
+      ('delta','favorite','2024-03-01Z',2.4,.4,'5'),
+      ('delta','favorite','2024-03-02Z',2.4,.5,'6'),
+      ('delta','favorite','2024-10-01Z',2.4,.6,'7');
+    insert into user_contract_metrics values
+      ('first','delta',9,null),('late','delta',50,null),('late','a',60,null),
+      ('favorite','delta',-3,null),('tie','delta',25,null);
+    insert into txns(to_id,category,amount,token,created_time) values
+      ('delta','REFERRAL',0.1,'M$','2024-02-28Z'),
+      ('delta','REFERRAL',0.2,'M$','2024-10-01Z');
+  `)
+  const end = Date.UTC(2025, 0)
+  const full = await compute('delta', 2024, end)
+  expect(full.stats).toMatchObject({
+    previousTrades: 2,
+    trades: 7,
+    volume: 15,
+    picks: { correct: 4, total: 4, expected: 0.25 },
+    best: { slug: 'late', rank: 2 },
+    longshot: { slug: 'late', price: 0.012 },
+    favorite: { slug: 'favorite', trades: 3 },
+    bonuses: { total: 0.3, payments: 2 },
+  })
+  const splits = [
+    Date.UTC(2024, 0),
+    Date.UTC(2024, 1, 29),
+    Date.UTC(2024, 1, 29, 14),
+    Date.UTC(2024, 2),
+    Date.UTC(2024, 9, 1),
+    Date.UTC(2024, 10, 1),
+    Date.UTC(2024, 11, 31),
+    end,
+  ]
+  let prior: WrappedResult | undefined
+  for (const t of splits) {
+    const first = await compute('delta', 2024, t)
+    const merged = await compute('delta', 2024, end, first)
+    expect(merged).toEqual(full)
+    prior = await compute('delta', 2024, t, prior)
+    expect(prior).toEqual(first)
+  }
+})
+
+it('refreshes old comments and carries a pick across the watermark even without metrics', async () => {
+  const first = await compute('b', 2026, Date.UTC(2026, 4))
+  await db.exec(
+    "insert into contract_comments values ('yes','b','2026-01-02Z',3,'public','{}')"
+  )
+  const end = Date.UTC(2027, 0)
+  const refreshed = await compute('b', 2026, end, first)
+  expect(refreshed.stats.likesReceived).toBe(3)
+  expect(refreshed).toEqual(await compute('b', 2026, end))
+})
+
+// Run the real migration, formatted pg-promise statements, locks and writes
+// against PGlite. Only the pool and nested-transaction adapter are simulated.
+function fixturePool(busy?: 'wrapped.user' | 'wrapped.full') {
+  return {
+    tx: async (run: (tx: unknown) => Promise<unknown>) =>
+      db.transaction(async (connection) => {
+        const query = async (sql: string, params?: unknown) => {
+          if (Array.isArray(params) && busy && params[0] === busy)
+            return { locked: false }
+          return (
+            (await connection.query(pgp.as.format(sql, params))).rows[0] ?? null
+          )
+        }
+        const tx = {
+          one: query,
+          oneOrNone: query,
+          none: query,
+          tx: async (nested: (t: unknown) => Promise<unknown>) => {
+            await connection.exec('savepoint compute')
+            try {
+              const value = await nested(tx)
+              await connection.exec('release savepoint compute')
+              return value
+            } catch (error) {
+              await connection.exec('rollback to savepoint compute')
+              throw error
+            }
+          },
+        }
+        return run(tx)
+      }),
+  } as unknown as SupabaseDirectClientTimeout
+}
+
+it('guards the private store, retries failures and only finalizes once', async () => {
+  await db.exec(
+    readFileSync(
+      resolve(
+        __dirname,
+        '../../../supabase/migrations/2026121901_user_wrapped.sql'
+      ),
+      'utf8'
+    )
+  )
+  const { rows } = await db.query(
+    "select relrowsecurity from pg_class where relname='user_wrapped'"
+  )
+  expect(rows[0]).toMatchObject({ relrowsecurity: true })
+  expect(
+    (await db.query("select from pg_policies where tablename='user_wrapped'"))
+      .rows
+  ).toHaveLength(0)
+  const pg = fixturePool()
+  const start = Date.UTC(2026, 11, 31, 23, 58)
+  const now = jest.spyOn(Date, 'now').mockReturnValue(start)
+  try {
+    for (const busy of ['wrapped.user', 'wrapped.full'] as const) {
+      expect(await getStoredWrapped(fixturePool(busy), 'a', 2026)).toEqual({
+        status: 'pending',
+      })
+    }
+    expect(await getStoredWrapped(pg, 'a', 2026, 'sample')).toMatchObject({
+      trades: 2,
+    })
+    expect((await db.query('select * from user_wrapped')).rows).toHaveLength(0)
+    await db.exec('alter table txns rename to unavailable')
+    expect(await getStoredWrapped(pg, 'a', 2026)).toMatchObject({
+      status: 'failed',
+    })
+    await db.exec('alter table unavailable rename to txns')
+    expect(await getStoredWrapped(pg, 'a', 2026)).toMatchObject({
+      status: 'failed',
+    })
+    await db.exec(
+      "update user_wrapped set retry_after = now() - interval '1 minute'"
+    )
+    const first = await getStoredWrapped(pg, 'a', 2026)
+    expect(first).toMatchObject({ trades: 2 })
+    now.mockReturnValue(start + 60000)
+    expect(await getStoredWrapped(pg, 'a', 2026)).toEqual(first)
+    now.mockReturnValue(Date.UTC(2027, 0))
+    expect(await getStoredWrapped(pg, 'a', 2026, 'backfill')).toEqual(first)
+    const final = await getStoredWrapped(fixturePool('wrapped.full'), 'a', 2026)
+    expect(final).toEqual(await recap('a'))
+    expect(final).toMatchObject({ trades: 3 })
+    await db.exec(
+      'update user_wrapped set stats = stats || \'{"trades":99}\'::jsonb'
+    )
+    expect(await getStoredWrapped(pg, 'a', 2026)).toMatchObject({ trades: 99 })
+    await db.exec('update user_wrapped set version=0')
+    expect(await getStoredWrapped(pg, 'a', 2026)).toEqual(final)
+  } finally {
+    now.mockRestore()
+  }
 })

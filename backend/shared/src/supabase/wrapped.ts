@@ -1,42 +1,155 @@
-import type { TradingDay, WrappedStats, tradingCalendar } from 'common/wrapped'
+import { EPSILON } from 'common/util/math'
+import { tradingCalendar, wrappedPeriod, WrappedStats } from 'common/wrapped'
 
+// Decimal accumulators stay in Postgres numeric precision between refreshes.
+// Never expose this state (which includes contract and bet IDs) to the client.
+export type WrappedState = {
+  daily: Record<string, number>
+  markets: Record<string, number>
+  volume: string
+  bonuses: { streak: string; creator: string; referral: string }
+  picks: { total: number; correct: number; probability: string }
+  best: { contract_id: string; profit: string } | null
+  worst: { contract_id: string; profit: string } | null
+  longshot: {
+    contract_id: string
+    price: string
+    side: string
+    created_time: string
+    bet_id: string
+  } | null
+}
+
+export type WrappedResult = { stats: WrappedStats; state: WrappedState }
 export type WrappedRow = Omit<
   WrappedStats,
   'year' | 'end' | keyof ReturnType<typeof tradingCalendar>
-> & { daily: TradingDay[] }
+> & { state: WrappedState }
 
-const TRADE_FILTER = `b.is_api is not true and b.is_redemption is not true
+export function wrappedQuery(
+  user: string,
+  year: number,
+  now: number,
+  prior?: WrappedResult
+) {
+  const period = wrappedPeriod(year, now)
+  const from = prior
+    ? wrappedPeriod(year, Date.parse(prior.stats.end))
+    : undefined
+  return {
+    sql: prior ? DELTA_QUERY : FULL_QUERY,
+    params: {
+      user,
+      ...period,
+      epsilon: EPSILON,
+      since: from?.end ?? period.start,
+      previousSince: from?.previousEnd ?? period.previousStart,
+      state: prior?.state ?? {},
+      stats: prior?.stats ?? {},
+    },
+  }
+}
+
+export function wrappedResult(
+  { state, ...row }: WrappedRow,
+  year: number,
+  end: string
+): WrappedResult {
+  const days = Object.keys(state.daily)
+    .sort()
+    .map((day) => ({ day, trades: state.daily[day] }))
+  const stats = { ...row, year, end, ...tradingCalendar(days) }
+  for (const value of [
+    stats.volume,
+    stats.portfolioChange,
+    stats.bonuses?.total,
+    stats.best?.profit,
+    stats.worst?.profit,
+    stats.longshot?.price,
+    stats.league?.score,
+  ]) {
+    if (value != null && !Number.isFinite(value))
+      throw new Error('Invalid Wrapped amount')
+  }
+  return { stats, state }
+}
+
+const BET_FILTER = `b.is_api is not true and b.is_redemption is not true
     and b.amount <> 0 and abs(b.amount) < 'Infinity'::numeric
-    and (b.data->>'isAutoRedemption') is distinct from 'true'
-    and c.token = 'MANA' and c.visibility = 'public' and c.deleted is not true`
+    and (b.data->>'isAutoRedemption') is distinct from 'true'`
+const MARKET_FILTER = `c.token = 'MANA' and c.visibility = 'public' and c.deleted is not true`
 
-// A single statement gives every chapter the same snapshot. Raw bets stay in
-// Postgres. In particular, only the signed-in account's bets are scanned, even
-// for comparisons. Use order placement time for partially filled limit orders.
-export const WRAPPED_QUERY = `
-with trades as materialized (
+// Full calculations read the user's trades and whole-market metrics once.
+const FULL_SOURCES = `
+settled as materialized (
+  select m.contract_id, m.profit, c.outcome_type, c.resolution
+  from user_contract_metrics m join contracts c on c.id = m.contract_id
+  where m.user_id = $[user] and m.answer_id is null
+    and c.resolution_time >= $[since] and c.resolution_time < $[end]
+    and c.resolution <> 'CANCEL' and ${MARKET_FILTER}
+),
+buys as (
+  select * from trades
+  where resolution_time >= created_time and resolution_time < $[end]
+    and amount > 0 and outcome_type = 'BINARY' and outcome in ('YES','NO')
+    and resolution in ('YES','NO')
+)`
+
+// Drive refreshes from contracts_resolution_time. Keep each correlated lookup
+// bounded to one contract, even for accounts with years of metrics. A resolution
+// can score a buy placed months before the watermark. Reversing or changing a
+// previous resolution requires a version bump, not a negative delta.
+const DELTA_SOURCES = `
+resolved as materialized (
+  select c.id, c.outcome_type, c.resolution, c.resolution_time
+  from contracts c
+  where c.resolution_time >= $[since] and c.resolution_time < $[end]
+    and c.resolution <> 'CANCEL' and ${MARKET_FILTER}
+),
+settled as materialized (
+  select c.id as contract_id, m.profit, c.outcome_type, c.resolution
+  from resolved c cross join lateral (
+    select profit from user_contract_metrics
+    where user_id = $[user] and contract_id = c.id
+      and coalesce(answer_id, '') = '' and answer_id is null
+    limit 1
+  ) m
+),
+buys as materialized (
+  select c.id as contract_id, c.resolution, b.*
+  from resolved c cross join counts
+  cross join lateral (
+    select b.created_time, b.bet_id, b.amount, b.shares, b.outcome, b.prob_before
+    from contract_bets b
+    where b.contract_id = c.id and b.user_id = $[user]
+      and b.created_time >= $[start] and b.created_time <= c.resolution_time
+      and b.amount > 0 and b.outcome in ('YES', 'NO') and ${BET_FILTER}
+    offset 0
+  ) b
+  where c.outcome_type = 'BINARY' and c.resolution in ('YES','NO')
+    and counts.markets ? c.id
+)`
+
+// The two paths share the merge and all definitions. Only fixed SQL fragments
+// change. A full run starts with empty state and the beginning of the year.
+function query(sources: string) {
+  return `
+with prior as materialized (
+  select $[state:json]::jsonb as state, $[stats:json]::jsonb as stats
+),
+trades as materialized (
   select b.contract_id, (b.created_time at time zone 'UTC')::date as day,
     b.created_time, b.bet_id, b.amount, b.shares, b.outcome, b.prob_before,
     c.outcome_type, c.resolution, c.resolution_time
   from contract_bets b join contracts c on c.id = b.contract_id
-  where b.user_id = $[user] and b.created_time >= $[start] and b.created_time < $[end]
-    and ${TRADE_FILTER}
+  where b.user_id = $[user] and b.created_time >= $[since] and b.created_time < $[end]
+    and ${BET_FILTER} and ${MARKET_FILTER}
 ),
 previous as (
-  select count(*) as "previousTrades"
+  select count(*) as trades
   from contract_bets b join contracts c on c.id = b.contract_id
-  where b.user_id = $[user] and b.created_time >= $[previousStart] and b.created_time < $[previousEnd]
-    and ${TRADE_FILTER}
-),
--- Pick once per binary market, irrespective of later sales or realized P&L.
--- A NO buyer's implied probability is 1-p, not the quoted YES probability.
-first_buys as (
-  select distinct on (contract_id) outcome = resolution as correct,
-    case when outcome = 'YES' then prob_before else 1 - prob_before end as probability
-  from trades
-  where amount > 0 and outcome_type = 'BINARY' and outcome in ('YES', 'NO')
-    and resolution in ('YES', 'NO') and resolution_time >= created_time and resolution_time < $[end]
-  order by contract_id, created_time, bet_id
+  where b.user_id = $[user] and b.created_time >= $[previousSince] and b.created_time < $[previousEnd]
+    and ${BET_FILTER} and ${MARKET_FILTER}
 ),
 daily as (
   select day, count(*) as trades from trades group by day
@@ -44,39 +157,90 @@ daily as (
 by_market as (
   select contract_id, count(*) as trades from trades group by contract_id
 ),
+counts as materialized (
+  select coalesce(state->'daily','{}') || coalesce((
+    select jsonb_object_agg(day, trades + coalesce((state->'daily'->>day::text)::bigint,0))
+    from daily), '{}') as daily,
+    coalesce(state->'markets','{}') || coalesce((
+    select jsonb_object_agg(contract_id, trades + coalesce((state->'markets'->>contract_id)::bigint,0))
+    from by_market), '{}') as markets,
+    exists(select from by_market where not coalesce(state->'markets' ? contract_id,false)) as added
+  from prior
+),
 favorite as (
-  select * from by_market order by trades desc, contract_id limit 1
+  select key as contract_id, value::bigint as trades
+  from counts, jsonb_each_text(counts.markets)
+  order by trades desc, contract_id limit 1
 ),
 topics as (
-  select g.name, count(*) as markets from by_market b
+  select g.name, count(*) as markets from counts, jsonb_object_keys(counts.markets) b(contract_id)
   join group_contracts gc using (contract_id) join groups g on gc.group_id = g.id
   group by g.id, g.name order by markets desc, g.name, g.id limit 3
 ),
--- Null answer_id is the whole-market rollup, including for multiple choice.
--- These are lifetime results on markets that settled during the selected year.
-settled as materialized (
-  select m.contract_id, m.profit, c.outcome_type, c.resolution
-  from user_contract_metrics m join contracts c on c.id = m.contract_id
-  where m.user_id = $[user] and m.answer_id is null
-    and c.resolution_time >= $[start] and c.resolution_time < $[end]
-    and c.resolution <> 'CANCEL' and c.token = 'MANA'
-    and c.visibility = 'public' and c.deleted is not true
-    and abs(m.profit) > $[epsilon] and abs(m.profit) < 'Infinity'::numeric
+${sources},
+first_buys as (
+  select distinct on (contract_id) outcome = resolution as correct,
+    case when outcome = 'YES' then prob_before else 1 - prob_before end as probability
+  from buys order by contract_id, created_time, bet_id
+),
+picks as (
+  select total + coalesce((state#>>'{picks,total}')::bigint,0) as total,
+    correct + coalesce((state#>>'{picks,correct}')::bigint,0) as correct,
+    probability + coalesce((state#>>'{picks,probability}')::numeric,0) as probability
+  from prior, (
+    select count(*) as total, count(*) filter (where correct) as correct,
+      coalesce(sum(probability),0) as probability
+    from first_buys where probability between 0 and 1
+  ) fresh
+),
+results as materialized (
+  select * from settled
+  where abs(profit) > $[epsilon] and abs(profit) < 'Infinity'::numeric
 ),
 best as (
-  select * from settled where profit > 0 order by profit desc, contract_id limit 1
+  select contract_id, profit from (
+    select contract_id, profit from results where profit > 0
+    union all
+    select state#>>'{best,contract_id}', (state#>>'{best,profit}')::numeric from prior
+  ) candidates where profit is not null order by profit desc, contract_id limit 1
 ),
 worst as (
-  select * from settled where profit < 0 order by profit, contract_id limit 1
+  select contract_id, profit from (
+    select contract_id, profit from results where profit < 0
+    union all
+    select state#>>'{worst,contract_id}', (state#>>'{worst,profit}')::numeric from prior
+  ) candidates where profit is not null order by profit, contract_id limit 1
 ),
--- Price paid per share, not the quoted midpoint or a claim the position was held.
+-- Build the winners once rather than joining each buy to every settled market.
 longshot as (
-  select t.contract_id, t.amount / nullif(t.shares, 0) as price, t.outcome as side
-  from trades t join settled s using (contract_id)
-  where s.outcome_type = 'BINARY' and s.resolution = t.outcome and s.profit > 0
-    and t.outcome in ('YES', 'NO') and t.amount > 0 and t.shares < 'Infinity'::numeric
-    and t.shares > t.amount * 2
-  order by price, t.created_time, t.bet_id limit 1
+  select * from (
+    select contract_id, amount / nullif(shares, 0) as price, outcome as side,
+      created_time, bet_id
+    from buys
+    where shares < 'Infinity'::numeric and shares > amount * 2
+      and (select jsonb_object_agg(contract_id, resolution) from results
+           where outcome_type = 'BINARY' and profit > 0) ->> contract_id = outcome
+    union all
+    select state#>>'{longshot,contract_id}', (state#>>'{longshot,price}')::numeric,
+      state#>>'{longshot,side}', (state#>>'{longshot,created_time}')::timestamptz,
+      state#>>'{longshot,bet_id}' from prior
+  ) candidates where price is not null order by price, created_time, bet_id limit 1
+),
+bonuses as (
+  select streak + coalesce((state#>>'{bonuses,streak}')::numeric,0) as streak,
+    creator + coalesce((state#>>'{bonuses,creator}')::numeric,0) as creator,
+    referral + coalesce((state#>>'{bonuses,referral}')::numeric,0) as referral,
+    payments + coalesce((stats#>>'{bonuses,payments}')::bigint,0) as payments
+  from prior, (
+    select coalesce(sum(amount) filter (where category = 'BETTING_STREAK_BONUS'), 0) as streak,
+      coalesce(sum(amount) filter (where category = 'UNIQUE_BETTOR_BONUS'), 0) as creator,
+      coalesce(sum(amount) filter (where category = 'REFERRAL'), 0) as referral,
+      count(*) as payments
+    from txns where to_id = $[user] and to_type = 'USER' and from_type = 'BANK'
+      and token = 'M$' and category in ('BETTING_STREAK_BONUS', 'UNIQUE_BETTOR_BONUS', 'REFERRAL')
+      and amount > 0 and amount < 'Infinity'::numeric
+      and created_time >= $[since] and created_time < $[end]
+  ) payments
 ),
 creations as (
   select id as contract_id, unique_bettor_count as traders from contracts
@@ -102,12 +266,12 @@ details as (
 -- pre-year mark forward. Only new accounts have a known zero starting P&L.
 marks as (
   select
-    (select balance + investment_value - total_deposits
+    (select coalesce(profit, balance + spice_balance + investment_value - total_deposits)
       from user_portfolio_history where user_id = $[user]
       and ts < ($[end]::timestamptz at time zone 'UTC')
       order by ts desc limit 1) -
     case when (select created_time from users where id = $[user]) >= $[start] then 0
-    else (select balance + investment_value - total_deposits
+    else (select coalesce(profit, balance + spice_balance + investment_value - total_deposits)
       from user_portfolio_history where user_id = $[user]
       and ts < ($[start]::timestamptz at time zone 'UTC')
       order by ts desc limit 1) end as delta
@@ -127,35 +291,40 @@ comments as (
     and c.visibility = 'public' and c.deleted is not true and cc.visibility = 'public'
     and cc.data->>'deleted' is distinct from 'true' and cc.data->>'hidden' is distinct from 'true'
 )
-select previous.*, comments.*, totals.*,
-  (select jsonb_build_object(
-      'streak', coalesce(sum(amount) filter (where category = 'BETTING_STREAK_BONUS'), 0),
-      'creator', coalesce(sum(amount) filter (where category = 'UNIQUE_BETTOR_BONUS'), 0),
-      'referral', coalesce(sum(amount) filter (where category = 'REFERRAL'), 0),
-      'payments', count(*), 'total', sum(amount))
-    from txns where to_id = $[user] and to_type = 'USER' and from_type = 'BANK'
-      and token = 'M$' and category in ('BETTING_STREAK_BONUS', 'UNIQUE_BETTOR_BONUS', 'REFERRAL')
-      and amount > 0 and amount < 'Infinity'::numeric
-      and created_time >= $[start] and created_time < $[end]
-    having count(*) > 0) as bonuses,
-  coalesce((select jsonb_agg(daily order by day) from daily), '[]') as daily,
-  (select jsonb_build_object('total', count(*), 'correct', count(*) filter (where correct),
-     'expected', avg(probability)) from first_buys where probability between 0 and 1
-     having count(*) > 0) as picks,
-  (select count(*) from by_market) as markets,
+select previous.trades + coalesce((stats->>'previousTrades')::bigint,0) as "previousTrades",
+  comments.*, (totals.volume + coalesce((state->>'volume')::numeric,0))::float8 as volume,
+  yes + coalesce((stats->>'yes')::bigint,0) as yes,
+  no + coalesce((stats->>'no')::bigint,0) as no,
+  against + coalesce((stats->>'against')::bigint,0) as against,
+  jsonb_build_object(
+    'daily', counts.daily, 'markets', counts.markets,
+    'volume', (totals.volume + coalesce((state->>'volume')::numeric,0))::text,
+    'bonuses', jsonb_build_object('streak', bonuses.streak::text, 'creator', bonuses.creator::text, 'referral', bonuses.referral::text),
+    'picks', jsonb_build_object('total', picks.total, 'correct', picks.correct, 'probability', picks.probability::text),
+    'best', (select jsonb_build_object('contract_id', contract_id, 'profit', profit::text) from best),
+    'worst', (select jsonb_build_object('contract_id', contract_id, 'profit', profit::text) from worst),
+    'longshot', (select to_jsonb(l) || jsonb_build_object('price', price::text) from longshot l)
+  ) as state,
+  case when payments > 0 then to_jsonb(bonuses) ||
+    jsonb_build_object('total', bonuses.streak + bonuses.creator + bonuses.referral) end as bonuses,
+  case when picks.total > 0 then jsonb_build_object('total', picks.total, 'correct', picks.correct,
+    'expected', picks.probability / picks.total) end as picks,
+  (select count(*) from jsonb_object_keys(counts.markets)) as markets,
   (select market || jsonb_build_object('trades', trades) from favorite join details using (contract_id)) as favorite,
-  coalesce((select jsonb_agg(topics order by markets desc, name) from topics), '[]') as topics,
-  case when abs(marks.delta) < 'Infinity'::numeric then marks.delta end as "portfolioChange",
-  (select count(*) from settled where profit > 0) as wins,
-  (select count(*) from settled where profit < 0) as losses,
-  (select market || jsonb_build_object('profit', b.profit) || peers.ranking
+  case when counts.added then coalesce((select jsonb_agg(topics order by markets desc, name) from topics), '[]')
+    else coalesce(stats->'topics', '[]') end as topics,
+  case when abs(marks.delta) < 'Infinity'::numeric then marks.delta::float8 end as "portfolioChange",
+  coalesce((stats->>'wins')::bigint,0) + (select count(*) from results where profit > 0) as wins,
+  coalesce((stats->>'losses')::bigint,0) + (select count(*) from results where profit < 0) as losses,
+  case when (select contract_id from best) = state#>>'{best,contract_id}' then stats->'best'
+  else (select market || jsonb_build_object('profit', b.profit) || peers.ranking
     from best b join details using (contract_id)
     cross join lateral (
       select jsonb_build_object('total', count(*),
         'rank', 1 + count(*) filter (where m.profit > b.profit)) as ranking
       from user_contract_metrics m where m.contract_id = b.contract_id
         and m.answer_id is null and abs(m.profit) < 'Infinity'::numeric
-    ) peers) as best,
+    ) peers) end as best,
   (select market || jsonb_build_object('profit', profit) from worst join details using (contract_id)) as worst,
   (select market || jsonb_build_object('side', side, 'price', price) from longshot join details using (contract_id)) as longshot,
   (select to_jsonb(s) || peers.ranking from season s
@@ -178,7 +347,7 @@ select previous.*, comments.*, totals.*,
     and c.visibility = 'public' and c.deleted is not true and c.token = 'MANA'
     and p.event_type in ('open','add','close')
     and p.data->>'reason' is distinct from 'flip' and p.data->>'reason' is distinct from 'resolve-market') as "perpTrades"
-from previous, comments, marks, (
+from prior, counts, picks, bonuses, previous, comments, marks, (
   select coalesce(sum(abs(amount)), 0) as volume,
     count(*) filter (where amount > 0 and outcome = 'YES') as yes,
     count(*) filter (where amount > 0 and outcome = 'NO') as no,
@@ -187,3 +356,7 @@ from previous, comments, marks, (
     )) as against
   from trades
 ) totals`
+}
+
+const FULL_QUERY = query(FULL_SOURCES)
+const DELTA_QUERY = query(DELTA_SOURCES)

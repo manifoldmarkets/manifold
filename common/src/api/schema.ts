@@ -4211,7 +4211,7 @@ export const API = (_apiTypeCheck = {
           .refine((year) => year <= new Date().getUTCFullYear()),
       })
       .strict(),
-    returns: {} as WrappedStats,
+    returns: {} as WrappedStats | { status: 'pending' },
   },
   'get-pending-clarifications': {
     method: 'GET',

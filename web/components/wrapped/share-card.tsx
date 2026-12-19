@@ -1,5 +1,8 @@
 import { DownloadIcon, ShareIcon } from '@heroicons/react/outline'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
+
+import { NativeContext } from 'web/components/native-message-provider'
+import { postMessageToNative } from 'web/lib/native/post-message'
 import { tradingStyle, WrappedStats } from 'common/wrapped'
 import { Crane } from './crane'
 import { sparkle } from './sky'
@@ -44,13 +47,14 @@ async function cardFile(svg: SVGSVGElement, year: number) {
 }
 
 export function Finale({ s, username }: { s: WrappedStats; username: string }) {
+  const isNative = useContext(NativeContext)?.isNative ?? false
   const { name, reason } = tradingStyle(s)
   const svg = useRef<SVGSVGElement>(null)
   // Prepare the PNG before the click. Some mobile browsers require the
   // native share call to run synchronously inside the tap handler.
   const [image, setImage] = useState<File | null>()
   useEffect(() => {
-    if (!svg.current) return
+    if (isNative || !svg.current) return
     let active = true
     cardFile(svg.current, s.year).then(
       (file) => {
@@ -63,7 +67,7 @@ export function Finale({ s, username }: { s: WrappedStats; username: string }) {
     return () => {
       active = false
     }
-  }, [s, username])
+  }, [s, username, isNative])
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const entries = highlights(s)
@@ -78,6 +82,11 @@ export function Finale({ s, username }: { s: WrappedStats; username: string }) {
     setBusy(true)
     setNotice('')
     try {
+      if (isNative) {
+        if (!postMessageToNative('share', { message: summary }))
+          setNotice('Sharing unavailable. Please reopen the app.')
+        return
+      }
       if (share && !navigator.share) {
         await navigator.clipboard.writeText(summary)
         setNotice('Recap copied')
@@ -119,22 +128,25 @@ export function Finale({ s, username }: { s: WrappedStats; username: string }) {
           {reason}
         </p>
         <div className="flex flex-wrap gap-3">
-          <button
-            className="wrapped-action"
-            onClick={() => save(false)}
-            disabled={busy || image === undefined}
-          >
-            <DownloadIcon className="h-5 w-5" />
-            Save card
-          </button>
+          {!isNative && (
+            <button
+              className="wrapped-action"
+              onClick={() => save(false)}
+              disabled={busy || image === undefined}
+            >
+              <DownloadIcon className="h-5 w-5" />
+              Save card
+            </button>
+          )}
           <button
             className="flex items-center gap-2 rounded-full border border-white/40 px-5 py-3 font-bold hover:bg-white/10"
             onClick={() => save(true)}
-            disabled={busy || image === undefined}
+            disabled={busy || (!isNative && image === undefined)}
           >
             <ShareIcon className="h-5 w-5" />
-            {typeof navigator !== 'undefined' &&
-            typeof navigator.share === 'function'
+            {isNative ||
+            (typeof navigator !== 'undefined' &&
+              typeof navigator.share === 'function')
               ? 'Share'
               : 'Copy recap'}
           </button>

@@ -8,6 +8,7 @@ import {
 } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import { useEffect, useRef, useState } from 'react'
+
 import {
   FIRST_WRAPPED_YEAR,
   hasWrappedActivity,
@@ -32,6 +33,7 @@ type Props = {
   username: string | null | undefined
   data: WrappedStats | null | undefined
   login: () => void
+  retryDisabled?: boolean
   retry: () => void
 }
 
@@ -42,6 +44,7 @@ export function Wrapped({
   data,
   login,
   retry,
+  retryDisabled,
 }: Props) {
   const [index, setIndex] = useState(0)
   const touch = useRef<{ x: number; y: number }>()
@@ -167,7 +170,10 @@ export function Wrapped({
             <select
               aria-label="Recap year"
               value={year}
-              onChange={(event) => setYear(Number(event.target.value))}
+              onChange={(event) => {
+                setIndex(0)
+                setYear(Number(event.target.value))
+              }}
               className="cursor-pointer appearance-none rounded-full border border-white/25 bg-transparent bg-none py-2 pl-4 pr-9 text-sm font-semibold text-white"
             >
               {Array.from({ length: now - FIRST_WRAPPED_YEAR + 1 }, (_, i) => (
@@ -220,7 +226,7 @@ export function Wrapped({
         <span className="sr-only" role="status">
           {label} · {index + 1} of {slides.length}
         </span>
-        <div key={index} className="wrapped-in">
+        <div key={`${year}-${index}`} className="wrapped-in">
           {index === 0 ? (
             <div className="flex flex-col-reverse items-center justify-center md:grid md:grid-cols-[48%_52%]">
               <div className="relative z-10 w-full pb-5 text-center md:py-12 md:text-left">
@@ -236,9 +242,11 @@ export function Wrapped({
                 </h1>
                 <div
                   role="status"
-                  className="wrapped-intro text-white/85 mx-auto mb-6 mt-5 max-w-sm break-words text-lg leading-snug md:mx-0 md:mb-9 md:mt-8 md:text-2xl"
+                  className="wrapped-intro mx-auto mb-6 mt-5 max-w-sm break-words text-lg leading-snug text-white/[0.85] md:mx-0 md:mb-9 md:mt-8 md:text-2xl"
                 >
-                  {data === null ? (
+                  {loading ? (
+                    <>We’re putting your {year} recap together.</>
+                  ) : data === null ? (
                     'We couldn’t load your year. Give it another try.'
                   ) : empty ? (
                     `No activity to recap for ${year}. Pick another year or explore the markets.`
@@ -254,29 +262,38 @@ export function Wrapped({
                     </>
                   )}
                 </div>
-                {empty ? (
+                {loading ? (
+                  <div
+                    className="inline-flex h-14 items-center gap-3"
+                    aria-hidden
+                  >
+                    {[0, 1, 2].map((i) => (
+                      <span
+                        key={i}
+                        style={{ animationDelay: `${i * 200}ms` }}
+                        className="h-3 w-3 rounded-full bg-[var(--pop)] motion-safe:animate-bounce"
+                      />
+                    ))}
+                  </div>
+                ) : empty ? (
                   <a href={home} className="wrapped-action">
                     Explore markets
                     <ArrowRightIcon className="h-5 w-5" />
                   </a>
                 ) : (
                   <button
-                    disabled={loading}
+                    disabled={retryDisabled}
                     className="wrapped-action"
                     onClick={
                       username === null ? login : data === null ? retry : next
                     }
                   >
-                    {loading
-                      ? 'Gathering your stats…'
-                      : username === null
+                    {username === null
                       ? 'Sign in to see yours'
                       : data === null
                       ? 'Try again'
                       : 'Start my recap'}
-                    {!loading && (
-                      <ArrowRightIcon className="h-5 w-5" strokeWidth={2.5} />
-                    )}
+                    <ArrowRightIcon className="h-5 w-5" strokeWidth={2.5} />
                   </button>
                 )}
               </div>
@@ -390,7 +407,7 @@ export function Wrapped({
         <p>
           League ranks compare scores across divisions for your highest scoring
           season that ended during the year. Tied scores and profits share rank.
-          Audience, likes and follows reflect what remains today. Bonuses count
+          Audience, likes and follows reflect the last update. Bonuses count
           streak, unique trader and referral mana paid during the year.
         </p>
       </dialog>

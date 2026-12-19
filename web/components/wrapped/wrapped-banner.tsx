@@ -1,4 +1,5 @@
 import { ArrowRightIcon } from '@heroicons/react/solid'
+
 import { Banner, useBanner } from 'web/components/nav/banner'
 import {
   useWrappedPromotion,

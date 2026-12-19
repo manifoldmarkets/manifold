@@ -1,6 +1,9 @@
 import { ExternalLinkIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import { ReactNode, useState } from 'react'
+
+import { formatMoney } from 'common/util/format'
+import { useMarketLink } from 'web/components/usa-map/market-link'
 import type { WrappedMarket, WrappedStats } from 'common/wrapped'
 import { contractPath } from 'common/contract'
 import { sparkle } from './sky'
@@ -13,19 +16,8 @@ const percent = (ratio: number) =>
     ? '>99%'
     : Math.round(ratio * 100) + '%'
 
-function mana(n: number) {
-  if (!Number.isFinite(n)) return 'Unavailable'
-  const value = Math.abs(n)
-  return (
-    (n < 0 ? '−' : '') +
-    (value > 0 && value < 0.01
-      ? '<Ṁ0.01'
-      : 'Ṁ' +
-        value.toLocaleString('en-US', {
-          maximumFractionDigits: value < 1 ? 2 : 0,
-        }))
-  )
-}
+const mana = (n: number) =>
+  Number.isFinite(n) ? formatMoney(n) : 'Unavailable'
 
 const months = [
   'January',
@@ -62,7 +54,7 @@ function Spread({
   return (
     <div className="wrapped-stats grid w-full items-center gap-7 py-4 md:grid-cols-2 md:gap-[7%] md:py-8">
       <div className="min-w-0">
-        <h1 className="text-balance text-[clamp(2.35rem,7vw,5.5rem)] font-bold leading-[.98] tracking-[-.044em] [overflow-wrap:anywhere]">
+        <h1 className="text-[clamp(2.35rem,7vw,5.5rem)] font-bold leading-[.98] tracking-[-.044em] [overflow-wrap:anywhere] [text-wrap:balance]">
           {title}
         </h1>
         <div className="wrapped-copy mt-5 space-y-4 text-lg leading-snug text-white/80 md:mt-8 md:text-2xl">
@@ -75,15 +67,15 @@ function Spread({
 }
 
 function Market({ market }: { market: WrappedMarket }) {
+  const { linkProps, newTab } = useMarketLink()
   return (
     <a
       href={contractPath(market)}
-      target="_blank"
-      rel="noreferrer"
+      {...linkProps}
       className="group flex items-start gap-3 border-l-2 border-current pl-4 font-semibold text-[var(--pop)] hover:underline"
     >
       <span className="line-clamp-4 break-words">{market.question}</span>
-      <ExternalLinkIcon className="mt-1 h-5 w-5 shrink-0" />
+      {newTab && <ExternalLinkIcon className="mt-1 h-5 w-5 shrink-0" />}
     </a>
   )
 }
@@ -228,6 +220,10 @@ function comparison(s: WrappedStats) {
     return `You made no qualifying trades in the same stretch of ${year - 1}.`
   if (prior === trades)
     return `You matched your trade count for the same period of ${year - 1}.`
+  if (trades >= prior * 2)
+    return `You made ${number(
+      Math.round((trades / prior) * 10) / 10
+    )}× as many trades as in the same period of ${year - 1} (${number(prior)}).`
   return `You made ${percent(Math.abs(trades - prior) / prior)} ${
     trades > prior ? 'more' : 'fewer'
   } trades than in the same period of ${year - 1} (${number(prior)}).`
@@ -362,7 +358,7 @@ function FirstPicks({ picks }: { picks: NonNullable<WrappedStats['picks']> }) {
                   {percent(value)}
                 </strong>
               </div>
-              <div className="bg-white/15 h-7 overflow-hidden rounded-full">
+              <div className="h-7 overflow-hidden rounded-full bg-white/[0.15]">
                 <div
                   className={clsx('h-full rounded-full', color)}
                   style={{ width: value * 100 + '%' }}
@@ -491,12 +487,12 @@ export function stories(s: WrappedStats) {
       <Spread
         title="The odds said otherwise."
         figure={
-          <Orbit value={percent(s.longshot.price)} label="price per share" />
+          <Orbit value={percent(s.longshot.price)} label="your entry price" />
         }
       >
         <p>
-          You bought {s.longshot.side} at {mana(s.longshot.price)} a share. It
-          resolved {s.longshot.side}, and you finished in profit on the market.
+          You bought {s.longshot.side} at {percent(s.longshot.price)}. The
+          market resolved {s.longshot.side}, and you finished in profit.
         </p>
         <Market market={s.longshot} />
       </Spread>
@@ -595,7 +591,7 @@ export function stories(s: WrappedStats) {
         <p>
           {l.atOrAbove / l.total <= 0.5
             ? `That put you in the top ${Math.ceil(
-                (l.atOrAbove / l.total) * 100
+                (l.atOrAbove * 100) / l.total
               )}% across all divisions that season.`
             : 'That’s your rank across all divisions that season.'}
         </p>

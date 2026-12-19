@@ -1,17 +1,33 @@
-import { APIHandler, requireSignedInSession } from './helpers/endpoint'
-import { EPSILON } from 'common/util/math'
-import { tradingCalendar, wrappedPeriod } from 'common/wrapped'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { WrappedRow, WRAPPED_QUERY } from 'shared/supabase/wrapped'
+import { getStoredWrapped } from 'shared/supabase/wrapped-store'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 
 export const getWrapped: APIHandler<'get-wrapped'> = async ({ year }, auth) => {
   requireSignedInSession(auth, 'see your Wrapped')
-  const period = wrappedPeriod(year)
-  const pg = createSupabaseDirectClient()
-  const { daily, ...stats } = await pg.one<WrappedRow>(WRAPPED_QUERY, {
-    user: auth.uid,
-    ...period,
-    epsilon: EPSILON,
+  const job = getStoredWrapped(createSupabaseDirectClient(), auth.uid, year)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), 8000)
   })
-  return { ...stats, ...tradingCalendar(daily), year, end: period.end }
+  const result = await Promise.race([job, deadline]).finally(() =>
+    clearTimeout(timer)
+  )
+  if (!result) {
+    // typedEndpoint sends the response before awaiting this continuation.
+    return {
+      result: { status: 'pending' as const },
+      continue: async () => {
+        const outcome = await job
+        if ('status' in outcome && outcome.status === 'failed')
+          throw outcome.error
+      },
+    }
+  }
+  if ('status' in result && result.status === 'failed')
+    throw new APIError(503, 'Couldn’t prepare Wrapped. Try again in a moment.')
+  return result
 }
