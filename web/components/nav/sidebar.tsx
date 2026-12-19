@@ -369,6 +369,14 @@ const HUB_NAV_ITEMS: NavItem[] = [
   { name: 'Sports', href: '/sports', icon: TbBallBasketball },
 ]
 
+const wrappedNavItem = {
+  name: 'Wrapped',
+  href: '/wrapped',
+  icon: SparklesIcon,
+  iconClassName: 'text-primary-500',
+  prefetch: false,
+}
+
 const getDesktopNav = (
   loggedIn: boolean,
   openDownloadApp: () => void,
@@ -402,6 +410,7 @@ const getDesktopNav = (
         icon: NotificationsIcon,
       },
       { name: 'Leagues', href: '/leagues', icon: TrophyIcon },
+      wrappedNavItem,
       // Otherwise under "More" (see bottomNav).
       showJobsNewBadge && jobsNavItem(true),
       // Show shop when enabled OR for admins (testing)
@@ -470,6 +479,7 @@ const getMobileNav = (
       ) : undefined,
     },
     { name: 'Leagues', href: '/leagues', icon: TrophyIcon },
+    loggedIn && wrappedNavItem,
     { name: 'Explore', href: '/explore', icon: IoCompassOutline },
     { name: 'Forum', href: '/posts', icon: ChatIcon },
     jobsNavItem(showJobsNewBadge),

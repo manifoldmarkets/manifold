@@ -1,3 +1,4 @@
+import { FIRST_WRAPPED_YEAR, type WrappedStats } from 'common/wrapped'
 import type {
   MembershipGrantResult,
   MembershipGrantView,
@@ -4196,33 +4197,21 @@ export const API = (_apiTypeCheck = {
       .strict(),
     returns: {} as { lastActiveTime: number | null },
   },
-  'get-monthly-bets-2025': {
+  'get-wrapped': {
     method: 'GET',
-    authed: false,
-    visibility: 'undocumented',
+    authed: true,
+    visibility: 'private',
+    cache: 'private, no-store',
     props: z
       .object({
-        userId: z.string(),
+        year: z.coerce
+          .number()
+          .int()
+          .min(FIRST_WRAPPED_YEAR)
+          .refine((year) => year <= new Date().getUTCFullYear()),
       })
       .strict(),
-    returns: [] as { month: string; bet_count: number; total_amount: number }[],
-  },
-  'get-max-min-profit-2025': {
-    method: 'GET',
-    authed: false,
-    visibility: 'undocumented',
-    props: z
-      .object({
-        userId: z.string(),
-      })
-      .strict(),
-    returns: [] as {
-      profit: number
-      has_yes_shares: boolean
-      has_no_shares: boolean
-      answer_id: string | null
-      data: Contract
-    }[],
+    returns: {} as WrappedStats,
   },
   'get-pending-clarifications': {
     method: 'GET',
