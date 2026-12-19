@@ -1,19 +1,16 @@
-import dayjs from 'dayjs'
-import timezone from 'dayjs/plugin/timezone'
-import utc from 'dayjs/plugin/utc'
 import type { NextApiRequest, NextApiResponse } from 'next'
 import { ENV } from 'common/envs/constants'
 import { PROD_CONFIG } from 'common/envs/prod'
 import { createClient, run } from 'common/supabase/utils'
 import {
-  WelcomeActivity,
+  isWelcomeActivity,
   validCount,
   welcomeHistory,
 } from 'common/welcome-activity'
 
-dayjs.extend(utc)
-dayjs.extend(timezone)
-const zone = 'America/Los_Angeles'
+import { createWelcomeActivityCache } from 'common/welcome-activity-cache'
+import { welcome } from 'web/lib/welcome-rollout'
+
 // Dev only. The totals describe Manifold itself, never its dev fixtures.
 // Anonymous reads, no session or user data, and only counts leave this route.
 const publicStats = createClient(
@@ -96,86 +93,18 @@ async function countNew(start: string, end: string) {
   return { markets: markets.count, trades }
 }
 
-let base:
-  | {
-      day: string
-      since: number
-      snapshot: Awaited<ReturnType<typeof history>>
-      markets: number
-      trades: number
-    }
-  | undefined
-let current: WelcomeActivity | undefined
-let pending: Promise<WelcomeActivity> | undefined
-let retryAt = 0
+const devActivity = createWelcomeActivityCache(history, countNew)
 
-// A failed cold load can include two full days of counts. Share the cooldown
-// across clients on this instance, including requests made outside the UI.
-function unavailable(res: NextApiResponse, now: number) {
-  if (
-    current &&
-    now - current.asOf < 60_000 &&
-    current.today.day === dayjs(now).tz(zone).format('YYYY-MM-DD')
+async function productionActivity() {
+  const response = await fetch(
+    'https://' + PROD_CONFIG.apiEndpoint + '/get-welcome-activity',
+    { signal: AbortSignal.timeout(6000) }
   )
-    return res.status(200).json(current)
-  res.setHeader('Cache-Control', 'no-store')
-  res.setHeader(
-    'Retry-After',
-    String(Math.max(1, Math.ceil((retryAt - now) / 1000)))
-  )
-  return res.status(503).end()
-}
-
-async function load(now: number): Promise<WelcomeActivity> {
-  const day = dayjs(now).tz(zone).format('YYYY-MM-DD')
-  const start = dayjs.tz(day, zone).valueOf()
-  // Align the cutoff to a minute. Refresh the full current day periodically
-  // for late fills, and only recount the recent tail between those refreshes.
-  if (!base || base.day !== day || now - base.since > 15 * 60_000) {
-    const since = Math.max(start, Math.floor((now - 60_000) / 60_000) * 60_000)
-    const snapshot = await history(day)
-    // The nightly job may not have published yesterday yet. Fill that gap
-    // once, never counting a period in both the daily rows and the live tail.
-    const [gap, prior] = await Promise.all([
-      snapshot.nextDay === day
-        ? undefined
-        : countNew(
-            dayjs.tz(snapshot.nextDay, zone).toISOString(),
-            new Date(start).toISOString()
-          ),
-      since === start
-        ? { markets: 0, trades: 0 }
-        : countNew(
-            new Date(start).toISOString(),
-            new Date(since).toISOString()
-          ),
-    ])
-    if (gap) {
-      snapshot.trades += gap.trades
-      snapshot.markets += gap.markets
-    }
-    base = { day, since, snapshot, ...prior }
-  }
-  const recent = await countNew(
-    new Date(base.since).toISOString(),
-    new Date(now).toISOString()
-  )
-  const today = {
-    day,
-    markets: base.markets + recent.markets,
-    trades: base.trades + recent.trades,
-  }
-  const { snapshot } = base
-  return {
-    asOf: now,
-    recentTrades: recent.trades,
-    week: snapshot.week,
-    today,
-    total: {
-      markets: snapshot.markets + today.markets,
-      trades: snapshot.trades + today.trades,
-    },
-  }
+  if (!response.ok) return null
+  const payload: unknown = await response.json()
+  if (!isWelcomeActivity(payload)) return null
+  const age = Date.now() - payload.asOf
+  return age >= -5000 && age < 60000 ? payload : null
 }
 
 export default async function handler(
@@ -183,34 +112,21 @@ export default async function handler(
   res: NextApiResponse
 ) {
   if (
-    ENV !== 'DEV' ||
+    !welcome.counters ||
     process.env.LOCAL_ONLY === 'true' ||
     process.env.NEXT_PUBLIC_LOCAL_ONLY === 'true'
   )
     return res.status(404).end()
   if (req.method !== 'GET') return res.status(405).end()
-  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=5')
-  const now = Date.now()
-  if (now < retryAt) return unavailable(res, now)
-  if (
-    current &&
-    now - current.asOf < 4000 &&
-    current.today.day === dayjs(now).tz(zone).format('YYYY-MM-DD')
-  )
-    return res.status(200).json(current)
-  try {
-    pending ??= load(now).finally(() => {
-      pending = undefined
-    })
-    current = await pending
-    res.status(200).json(current)
-  } catch (error) {
-    console.warn(
-      'Welcome stats unavailable',
-      error instanceof Error ? error.message : 'Data request failed'
-    )
-    const failedAt = Date.now()
-    retryAt = failedAt + 60_000
-    return unavailable(res, failedAt)
+  const activity =
+    ENV === 'DEV'
+      ? await devActivity()
+      : await productionActivity().catch(() => null)
+  if (!activity) {
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Retry-After', '60')
+    return res.status(503).end()
   }
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=10')
+  return res.status(200).json(activity)
 }

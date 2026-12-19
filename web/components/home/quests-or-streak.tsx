@@ -1,7 +1,10 @@
-import { memo, useEffect, useState } from 'react'
-import { useRouter } from 'next/router'
-import { getEffectiveTier, User } from 'common/user'
+import { ArrowRightIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
+import Link from 'next/link'
+import { useRouter } from 'next/router'
+import { memo, type ReactNode, useEffect, useState } from 'react'
+
+import { getEffectiveTier, User } from 'common/user'
 import { track } from 'web/lib/service/analytics'
 import { Row } from 'web/components/layout/row'
 import { formatMoney } from 'common/util/format'
@@ -21,10 +24,12 @@ import {
   BETTING_STREAK_BONUS_MAX,
 } from 'common/economy'
 import { QUEST_DETAILS } from 'common/quest'
-import { getEffectiveBonusMultiplier } from 'common/supporter-config'
+import {
+  getEffectiveBonusMultiplier,
+  roundTierBonus,
+} from 'common/supporter-config'
 import { useQuestStatus } from 'web/hooks/use-quest-status'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
-import Link from 'next/link'
 import { linkClass } from '../widgets/site-link'
 import { StreakProgressBar } from '../profile/streak-progress-bar'
 import { BonusStandingNotice } from 'web/components/upsell/bonus-standing-notice'
@@ -103,7 +108,7 @@ export function QuestsModal(props: {
   previewFrozen?: boolean
 }) {
   const { open, setOpen, user, previewFrozen } = props
-  const questStatus = useQuestStatus(user)
+  const questStatus = useQuestStatus(user, open)
   const [showStreakModal, setShowStreakModal] = useState(false)
 
   const { totalQuestsCompleted, totalQuests, questToCompletionStatus } =
@@ -174,6 +179,41 @@ export function QuestsModal(props: {
               />
             </Row>
           )}
+          {questStatus?.topic && (
+            <QuestRow
+              emoji="🧭"
+              title={
+                <span className="inline-flex items-center gap-1.5 sm:gap-2">
+                  Daily topic
+                  <Link
+                    href={questStatus.topic.href}
+                    aria-label={`Go to ${questStatus.topic.name}`}
+                    className="bg-primary-500/10 text-primary-700 hover:bg-primary-500/20 focus-visible:ring-primary-500 inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium focus-visible:ring-2 sm:text-sm"
+                    onClick={() => {
+                      setOpen(false)
+                      track('daily topic quest opened', {
+                        topic: questStatus.topic?.name,
+                      })
+                    }}
+                  >
+                    <span className="hidden min-[360px]:inline">Go to</span>
+                    {questStatus.topic.name}
+                    <ArrowRightIcon aria-hidden className="h-3 w-3" />
+                  </Link>
+                </span>
+              }
+              complete={questStatus.topic.complete}
+              status={`Buy ${formatMoney(
+                QUEST_DETAILS.DAILY_TOPIC.requiredCount
+              )}+ in one market.${
+                questMultiplier > 1 ? ' No membership boost.' : ''
+              }`}
+              reward={roundTierBonus(
+                QUEST_DETAILS.DAILY_TOPIC.rewardAmount *
+                  Math.min(1, questMultiplier)
+              )}
+            />
+          )}
           <QuestRow
             emoji={'📤'}
             title={`Share ${shareStatus.requiredCount} market today`}
@@ -235,7 +275,7 @@ export function QuestsModal(props: {
 
 const QuestRow = (props: {
   emoji: string
-  title: string
+  title: ReactNode
   complete: boolean
   status: string
   reward: number

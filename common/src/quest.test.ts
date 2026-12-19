@@ -121,6 +121,16 @@ describe('quest payout notification types', () => {
     }
   })
 
+  it('recognizes historic topic notifications if the buy minimum changes', () => {
+    expect(fromNotificationQuestType('BETTING_STREAK', 10)).toBe('DAILY_TOPIC')
+    expect(fromNotificationQuestType('BETTING_STREAK', 1)).toBe(
+      'BETTING_STREAK'
+    )
+    expect(fromNotificationQuestType('BETTING_STREAK', undefined)).toBe(
+      'BETTING_STREAK'
+    )
+  })
+
   it('reads older creation notifications (questCount 1, or missing) as the 1-question quest', () => {
     expect(fromNotificationQuestType('MARKETS_CREATED', 1)).toBe(
       'MARKETS_CREATED'

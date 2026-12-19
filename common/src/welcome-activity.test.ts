@@ -1,3 +1,4 @@
+import { createWelcomeActivityCache } from './welcome-activity-cache'
 import { addDays } from './stats-window'
 import {
   isWelcomeActivity,
@@ -110,4 +111,49 @@ it('reveals confirmed batches in ones and twos and stops on a quiet refresh', ()
 it('catches up after a long pause and applies downward corrections', () => {
   expect(nextTrades(100, 500)).toBe(494)
   expect(nextTrades(500, 499)).toBe(499)
+})
+
+it('shares concurrent loads, fills a missing nightly row once, and only refreshes the tail', async () => {
+  const history = jest.fn(
+    async (day: string) => welcomeHistory(days.slice(0, -2), day)!
+  )
+  const count = jest.fn(async (_start: string, _end: string) => ({
+    markets: 1,
+    trades: 2,
+  }))
+  const cached = createWelcomeActivityCache(history, count)
+  const now = Date.parse(today + 'T10:30:10Z')
+  const [a, b] = await Promise.all([cached(now), cached(now + 100)])
+  expect(a).toEqual(b)
+  expect(a?.total.trades).toBe((days.length - 2) * 10 + 6)
+  expect(a?.today).toEqual({ day: today, markets: 2, trades: 4 })
+  expect(count.mock.calls).toEqual([
+    ['2022-01-03T08:00:00.000Z', '2022-01-04T08:00:00.000Z'],
+    ['2022-01-04T08:00:00.000Z', '2022-01-04T10:29:00.000Z'],
+    ['2022-01-04T10:29:00.000Z', '2022-01-04T10:30:10.000Z'],
+  ])
+  await cached(now + 9000)
+  expect(count).toHaveBeenCalledTimes(3)
+  await cached(now + 10000)
+  expect(count).toHaveBeenCalledTimes(4)
+  expect(history).toHaveBeenCalledTimes(1)
+})
+it('bounds retries and never shows a stale snapshot across Pacific midnight', async () => {
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try {
+    const history = jest.fn(async (day: string) => welcomeHistory(days, day)!)
+    const count = jest.fn(async () => ({ markets: 1, trades: 2 }))
+    const cached = createWelcomeActivityCache(history, count)
+    const now = Date.parse('2022-01-05T07:59:40Z')
+    const good = await cached(now)
+    expect(good).toBeTruthy()
+    count.mockRejectedValueOnce(new Error('timeout'))
+    expect(await cached(now + 10000)).toBe(good)
+    expect(await cached(now + 20000)).toBeNull()
+    expect(history).toHaveBeenCalledTimes(1)
+    expect((await cached(now + 70000))?.today.day).toBe('2022-01-05')
+    expect(history).toHaveBeenCalledTimes(2)
+  } finally {
+    warn.mockRestore()
+  }
 })

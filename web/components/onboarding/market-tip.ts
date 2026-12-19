@@ -1,10 +1,10 @@
 import { Contract, tradingAllowed } from 'common/contract'
-import { WELCOME_V3_ENABLED } from 'common/onboarding'
+import { welcome } from 'web/lib/welcome-rollout'
 import { welcomeQuestionRank } from 'common/welcome-flow'
 
 export function marketTipProps(contract: Contract) {
   if (
-    !WELCOME_V3_ENABLED ||
+    !welcome.tips ||
     contract.token !== 'MANA' ||
     !tradingAllowed(contract) ||
     (contract.outcomeType !== 'BINARY' &&

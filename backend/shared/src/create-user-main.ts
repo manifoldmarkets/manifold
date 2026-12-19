@@ -1,6 +1,7 @@
 import { RESERVED_PATHS } from 'common/envs/constants'
 import { DEV_CONFIG } from 'common/envs/dev'
 import { PROD_CONFIG } from 'common/envs/prod'
+import { assignWelcomeGuide } from 'common/onboarding'
 import { PrivateUser } from 'common/user'
 import { getDefaultNotificationPreferences } from 'common/user-notification-preferences'
 import { cleanDisplayName, cleanUsername } from 'common/util/clean-username'
@@ -122,6 +123,7 @@ export const createUserMain = async (
 
     const privateUser: PrivateUser = {
       id: userId,
+      welcomeGuide: assignWelcomeGuide(userId),
       email,
       initialIpAddress: ip,
       initialDeviceToken: deviceToken,

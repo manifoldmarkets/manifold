@@ -2,7 +2,7 @@ import Image from 'next/image'
 import { FormEvent, useRef, useState } from 'react'
 
 import { TRADE_TERM } from 'common/envs/constants'
-import { WELCOME_V3_ENABLED } from 'common/onboarding'
+import { welcome } from 'web/lib/welcome-rollout'
 import type { User } from 'common/user'
 import { cleanDisplayName, cleanUsername } from 'common/util/clean-username'
 import { randomString } from 'common/util/random'
@@ -54,7 +54,7 @@ export function WelcomeIntro({
   const prefilled = !!cached?.explicit
   const [referrer, setReferrer] = useState(prefilled ? cached.username : '')
   const [touched, setTouched] = useState(false)
-  const [expanded, setExpanded] = useState(prefilled && !WELCOME_V3_ENABLED)
+  const [expanded, setExpanded] = useState(prefilled && !welcome.intro)
   const [referralSent, setReferralSent] = useState(false)
   const [referralError, setReferralError] = useState('')
   const [nameError, setNameError] = useState('')
@@ -105,7 +105,7 @@ export function WelcomeIntro({
     const currentReferral = getCachedReferralInfo()
     if (!username) {
       if (
-        (WELCOME_V3_ENABLED ? currentReferral : currentReferral?.explicit) &&
+        (welcome.intro ? currentReferral : currentReferral?.explicit) &&
         (prefilled || touched)
       ) {
         clearCachedReferralInfo()
@@ -180,12 +180,12 @@ export function WelcomeIntro({
     <form
       onSubmit={submit}
       className={
-        WELCOME_V3_ENABLED
+        welcome.intro
           ? 'flex min-h-0 flex-col gap-4 [@media(max-height:630px)]:gap-2'
           : 'flex min-h-0 flex-col gap-4'
       }
     >
-      {WELCOME_V3_ENABLED && (
+      {welcome.intro && (
         <div
           className={
             onSkip
@@ -217,12 +217,12 @@ export function WelcomeIntro({
       )}
       <div
         className={
-          WELCOME_V3_ENABLED
+          welcome.intro
             ? 'min-h-0 space-y-4 overflow-y-auto [@media(max-height:630px)]:space-y-2'
             : 'min-h-0 space-y-4 overflow-y-auto'
         }
       >
-        {WELCOME_V3_ENABLED ? (
+        {welcome.intro ? (
           <WelcomePitch active={active} />
         ) : (
           <>
@@ -259,7 +259,7 @@ export function WelcomeIntro({
             </p>
           )}
         </div>
-        {WELCOME_V3_ENABLED && (user?.referredByUserId || referralSent) && (
+        {welcome.intro && (user?.referredByUserId || referralSent) && (
           <p className="text-ink-600 text-sm">
             Referred by{' '}
             {savedReferrer?.name ??
@@ -273,7 +273,7 @@ export function WelcomeIntro({
           (expanded ? (
             <div>
               <label htmlFor="invited-by" className="mb-1 block font-semibold">
-                {WELCOME_V3_ENABLED ? 'Referrer username' : 'Invited by'}
+                {welcome.intro ? 'Referrer username' : 'Invited by'}
               </label>
               <div className="relative">
                 <span
@@ -303,7 +303,7 @@ export function WelcomeIntro({
                   }}
                 />
               </div>
-              {WELCOME_V3_ENABLED && (
+              {welcome.intro && (
                 <button
                   type="button"
                   className="text-ink-600 py-2 text-sm hover:underline"
@@ -328,7 +328,7 @@ export function WelcomeIntro({
                 </p>
               )}
             </div>
-          ) : WELCOME_V3_ENABLED ? (
+          ) : welcome.intro ? (
             <p className="text-ink-600 break-words text-sm">
               {(referrer || touched) && (
                 <>
@@ -362,7 +362,7 @@ export function WelcomeIntro({
           type="submit"
           loading={busy}
           className={
-            WELCOME_V3_ENABLED
+            welcome.intro
               ? 'min-h-[44px] w-full !rounded-xl font-semibold'
               : undefined
           }

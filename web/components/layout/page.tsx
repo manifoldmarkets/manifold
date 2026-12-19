@@ -13,6 +13,7 @@ import { useUser } from 'web/hooks/use-user'
 import { BanBanner } from '../moderation/ban-banner'
 import type { UserBan } from 'common/user'
 import { api } from 'web/lib/api/api'
+import { WelcomeReturnTracker } from '../onboarding/welcome-return-tracker'
 import { Welcome } from '../onboarding/welcome'
 import { ResumePendingBet } from '../bet/resume-pending-bet'
 import { Footer } from '../footer'
@@ -79,6 +80,7 @@ export function Page(props: {
       {!hideGoogleOneTap && (
         <GoogleOneTapLogin className="fixed bottom-12 right-4 z-[1000]" />
       )}
+      <WelcomeReturnTracker />
       <Welcome hideSteps={hideWelcome} />
       <ResumePendingBet />
       <FirstStreakModalManager />

@@ -6,6 +6,7 @@ import {
   nextTrades,
   startingTrades,
 } from 'common/welcome-activity'
+import { welcome } from 'web/lib/welcome-rollout'
 import { usePrefersReducedMotion } from 'web/hooks/use-prefers-reduced-motion'
 import styles from './welcome-social.module.css'
 
@@ -57,7 +58,7 @@ function useActivity(enabled: boolean) {
         if (!closed && !document.hidden && retryAt.current !== Infinity)
           timeout = window.setTimeout(
             update,
-            Math.max(7000, retryAt.current - Date.now())
+            Math.max(10000, retryAt.current - Date.now())
           )
       }
     }
@@ -152,7 +153,7 @@ function LiveTotals({
 }
 
 export function WelcomePitch({ active }: { active: boolean }) {
-  const data = useActivity(active)
+  const data = useActivity(active && welcome.counters)
   return (
     <>
       <div className="space-y-1.5">
@@ -163,7 +164,7 @@ export function WelcomePitch({ active }: { active: boolean }) {
       </div>
       {data ? (
         <LiveTotals activity={data} active={active} />
-      ) : data === undefined ? (
+      ) : welcome.counters && data === undefined ? (
         <div
           className="bg-primary-500/5 h-[72px] rounded-2xl motion-safe:animate-pulse min-[365px]:h-[76px] sm:h-20 [@media(max-height:630px)]:!h-[64px]"
           role="status"

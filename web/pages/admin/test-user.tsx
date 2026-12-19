@@ -1,18 +1,17 @@
+import { useEffect, useState } from 'react'
+import { Button } from 'web/components/buttons/button'
+import { Col } from 'web/components/layout/col'
+import { Row } from 'web/components/layout/row'
+import { Title } from 'web/components/widgets/title'
 import {
   getAuth,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
 } from 'firebase/auth'
-import { useEffect, useState } from 'react'
-import { useRouter } from 'next/router'
-import { Button } from 'web/components/buttons/button'
-import { Col } from 'web/components/layout/col'
-import { Row } from 'web/components/layout/row'
-import { Title } from 'web/components/widgets/title'
-import { WELCOME_V3_ENABLED, chooseGuide } from 'common/onboarding'
 import { randomString } from 'common/util/random'
 import { getCookie, setCookie } from 'web/lib/util/cookie'
 import { Input } from 'web/components/widgets/input'
+import { useRouter } from 'next/router'
 import { firebaseLogout } from 'web/lib/firebase/users'
 import { withTracking } from 'web/lib/service/analytics'
 import { useUser } from 'web/hooks/use-user'
@@ -23,10 +22,6 @@ const KEY = 'TEST_CREATE_USER_KEY'
 export default function TestUser() {
   const router = useRouter()
   const user = useUser()
-  const home =
-    WELCOME_V3_ENABLED && router.query.guide
-      ? '/home?guide=' + chooseGuide(router.query.guide)
-      : '/home'
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -67,7 +62,7 @@ export default function TestUser() {
       .then((userCredential) => {
         setSubmitting(false)
         console.log('SUCCESS logging in firebase user', userCredential)
-        router.push(home)
+        router.push('/home')
       })
       .catch((error) => {
         setSigningIn(false)
@@ -91,7 +86,7 @@ export default function TestUser() {
         </Button>
         <Button
           color={!user || isAdminId(user.id) ? 'gray-white' : 'indigo'}
-          onClick={() => router.push(home)}
+          onClick={() => router.push('/home')}
         >
           Go home
         </Button>

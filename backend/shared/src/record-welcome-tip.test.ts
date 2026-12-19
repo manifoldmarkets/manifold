@@ -8,10 +8,6 @@ import { WelcomeTipEvent } from 'common/onboarding'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { broadcastUpdatedPrivateUser } from 'shared/websockets/helpers'
 
-jest.mock('common/onboarding', () => ({
-  ...jest.requireActual('common/onboarding'),
-  WELCOME_V3_ENABLED: true,
-}))
 jest.mock('api/helpers/endpoint', () => ({
   APIError: jest.requireActual('common/api/utils').APIError,
 }))
@@ -28,7 +24,7 @@ let db: PGlite
 beforeAll(async () => {
   db = new PGlite()
   await db.exec(`create table private_users (id text primary key, data jsonb);
-    insert into private_users values ('a', '{"keep": true}'), ('b', '{}')`)
+    insert into private_users values ('a', '{"keep": true, "welcomeGuide":{"experiment":"welcome-guides-v1","variant":"b"}}'), ('b', '{}')`)
   jest.mocked(createSupabaseDirectClient).mockReturnValue({
     oneOrNone: async (sql: string, params: string[]) =>
       (await db.query(sql, params)).rows[0] ?? null,
@@ -39,6 +35,13 @@ afterAll(async () => {
 })
 
 it('shows a tip to only one tab and never replays it after skipping', async () => {
+  expect(
+    await recordWelcomeTip(
+      { event: 'start' },
+      { uid: 'b' } as AuthedUser,
+      { path: '/record-welcome-tip' } as Request
+    )
+  ).toEqual({ recorded: false })
   const send = (event: WelcomeTipEvent) =>
     recordWelcomeTip(
       { event },
@@ -77,7 +80,13 @@ it('shows a tip to only one tab and never replays it after skipping', async () =
     'select id, data from private_users order by id'
   )
   expect(rows).toEqual([
-    { id: 'a', data: expect.objectContaining({ keep: true }) },
+    {
+      id: 'a',
+      data: expect.objectContaining({
+        keep: true,
+        welcomeGuide: { experiment: 'welcome-guides-v1', variant: 'b' },
+      }),
+    },
     { id: 'b', data: {} },
   ])
 })

@@ -2,7 +2,14 @@ import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { BinaryContract } from 'common/contract'
-import { WELCOME_V3_ENABLED, chooseGuide } from 'common/onboarding'
+import {
+  assignedGuide,
+  chooseGuide,
+  WELCOME_EXPERIMENT,
+} from 'common/onboarding'
+import { useIsAuthorized, usePrivateUser } from 'web/hooks/use-user'
+import { isABTestAssignmentCurrent } from 'web/hooks/use-ab-test'
+import { welcome } from 'web/lib/welcome-rollout'
 import type { PracticeSide } from 'common/practice-market'
 import type { User } from 'common/user'
 import { getWelcomeSteps } from 'common/welcome-flow'
@@ -45,11 +52,23 @@ export default function WelcomeDialog({
   | { user: User; onReplayFinish?: never }
   | { user?: User; onReplayFinish: (tips: boolean) => void }
 )) {
-  const [guide] = useState(() =>
-    WELCOME_V3_ENABLED
+  const account = usePrivateUser()
+  const authorized = useIsAuthorized()
+  const [guide] = useState<'a' | 'b' | undefined>(() =>
+    onReplayFinish
       ? chooseGuide(new URLSearchParams(window.location.search).get('guide'))
-      : undefined
+      : assignedGuide(
+          welcome,
+          user.createdTime,
+          account?.id === user.id ? account.welcomeGuide : undefined
+        )
   )
+  const enrolled =
+    !!guide &&
+    !!user &&
+    welcome.start !== undefined &&
+    user.createdTime >= welcome.start &&
+    !onReplayFinish
   const flow = guide ? 'v3-' + guide : 'v2'
   const [open, setOpen] = useState(true)
   const [step, setStep] = useState<'intro' | 'guide' | 'first-bet'>('intro')
@@ -76,17 +95,38 @@ export default function WelcomeDialog({
   const landed = useRef(false)
 
   useEffect(() => {
-    if (!landed.current && !onReplayFinish) {
+    // A cached account may render before Firebase restores the session.
+    if (
+      !landed.current &&
+      !onReplayFinish &&
+      authorized &&
+      user &&
+      isABTestAssignmentCurrent('user:' + user.id)
+    ) {
       landed.current = true
       track('welcome screen: landed', {
         flow,
+        ...(enrolled && {
+          experiment: WELCOME_EXPERIMENT,
+          variant: guide,
+          assignmentUnit: 'user',
+        }),
         page: pathname,
         ...(guide && { viewport: viewport() }),
         firstBetStep,
       })
     }
     if (firstBetStep) void loadFirstBet().catch(console.error)
-  }, [firstBetStep, pathname, flow, guide, onReplayFinish])
+  }, [
+    firstBetStep,
+    pathname,
+    flow,
+    guide,
+    enrolled,
+    onReplayFinish,
+    authorized,
+    user?.id,
+  ])
 
   // Have the first questions ready while the user tries the forecast.
   useEffect(() => {
@@ -119,11 +159,16 @@ export default function WelcomeDialog({
             console.error('Could not start onboarding tips', error)
             return undefined
           })
-          track('welcome tips requested', { flow, outcome, saved: !!started })
+          track('welcome tips requested', {
+            flow,
+            outcome,
+            saved: started?.recorded === true,
+          })
         }
         await api('me/update', { shouldShowWelcome: false })
         track('welcome screen: complete', {
           flow,
+          ...(enrolled && { experiment: WELCOME_EXPERIMENT, variant: guide }),
           outcome,
           ...(guide && { viewport: viewport() }),
         })
@@ -136,7 +181,7 @@ export default function WelcomeDialog({
         setSaving(false)
       }
     },
-    [user?.id, flow, guide, onReplayFinish]
+    [user?.id, flow, guide, enrolled, onReplayFinish]
   )
 
   const onNext = async () => {
@@ -201,7 +246,9 @@ export default function WelcomeDialog({
                 ? { user, replay: !!onReplayFinish }
                 : { replay: 'preview' as const })}
               onNext={guide ? () => setStep('guide') : onNext}
-              onSkip={guide ? () => void finish('skip-to-tips') : undefined}
+              onSkip={
+                welcome.tips ? () => void finish('skip-to-tips') : undefined
+              }
               nextLabel={guide || firstBetStep ? 'Next' : 'Done'}
             />
           </div>

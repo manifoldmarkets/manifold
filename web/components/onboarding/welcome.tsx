@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { ENV } from 'common/envs/constants'
 import type { User } from 'common/user'
-import { WELCOME_V3_ENABLED } from 'common/onboarding'
+import { welcome } from 'web/lib/welcome-rollout'
 import { WEEK_MS } from 'common/util/time'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useUser } from 'web/hooks/use-user'
@@ -28,7 +28,7 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
     (query.replay === '1' || (query.intro === '1' && query.explainer === '12'))
   const replay =
     ENV === 'DEV' &&
-    WELCOME_V3_ENABLED &&
+    welcome.practice &&
     (browseReplay ||
       (pathname === '/home' && query.replay === '1' && !!user)) &&
     (query.guide === 'a' || query.guide === 'b') &&
@@ -36,7 +36,7 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
   const preview =
     process.env.NODE_ENV === 'development' &&
     ENV === 'DEV' &&
-    WELCOME_V3_ENABLED &&
+    welcome.practice &&
     !hideSteps &&
     !user?.shouldShowWelcome &&
     pathname === '/browse' &&
@@ -46,7 +46,8 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
   const tipsOnly =
     isTipsReplayRequest(query) && (pathname === '/browse' || onContractPage)
   const touring =
-    WELCOME_V3_ENABLED &&
+    ENV === 'DEV' &&
+    welcome.tips &&
     user !== undefined &&
     (!user || (user.id !== signup.current && !user.shouldShowWelcome)) &&
     (tipsOnly || !!tipsReplay(user?.id ?? null))
@@ -93,13 +94,7 @@ export function Welcome({ hideSteps }: { hideSteps?: boolean }) {
       />
     )
   }
-  if (
-    !hideSteps &&
-    isReady &&
-    WELCOME_V3_ENABLED &&
-    user &&
-    !user.shouldShowWelcome
-  )
+  if (!hideSteps && isReady && welcome.tips && user && !user.shouldShowWelcome)
     return Date.now() - user.createdTime < WEEK_MS ? (
       <WelcomeTips key={user.id} />
     ) : null

@@ -115,6 +115,7 @@ import type { SportsProviderUsage } from 'common/sports-provider-usage'
 import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { z } from 'zod'
+import type { DailyTopicStatus } from '../daily-topic'
 import { WELCOME_TIPS } from '../onboarding'
 import { ModReport } from '../mod-report'
 import { AdminPrivateUserView, PrivateUser, User, UserBan } from '../user'
@@ -2916,6 +2917,14 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
   },
+  'get-welcome-activity': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: false,
+    cache: 'public, max-age=5, s-maxage=10',
+    props: z.object({}).strict(),
+    returns: {} as import('../welcome-activity').WelcomeActivity,
+  },
   'get-mana-supply': {
     method: 'GET',
     visibility: 'undocumented',
@@ -3542,6 +3551,14 @@ export const API = (_apiTypeCheck = {
         userId: z.string().optional(),
       })
       .strict(),
+  },
+  'get-daily-topic-quest': {
+    method: 'GET',
+    visibility: 'private',
+    authed: true,
+    cache: 'private, no-store',
+    props: z.object({}).strict(),
+    returns: {} as { topic: DailyTopicStatus | null },
   },
   'get-browse-personalization': {
     method: 'GET',

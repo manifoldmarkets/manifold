@@ -5,7 +5,7 @@ import { type ComponentProps, useEffect, useState } from 'react'
 import { getDisplayProbability } from 'common/calculate'
 import type { BinaryContract } from 'common/contract'
 import { ENV } from 'common/envs/constants'
-import { WELCOME_V3_ENABLED } from 'common/onboarding'
+import { welcome } from 'web/lib/welcome-rollout'
 import { WELCOME_FLOW_TOPICS } from 'common/topics'
 import type { User } from 'common/user'
 import { formatMoney, formatPercent } from 'common/util/format'
@@ -47,11 +47,11 @@ export async function loadWelcomeMarkets(topic: string) {
     sort: 'score',
     contractType: 'BINARY',
     token: 'MANA',
-    limit: WELCOME_V3_ENABLED && ENV === 'DEV' ? 48 : 24,
+    limit: welcome.practice && ENV === 'DEV' ? 48 : 24,
     ...(groupId && { gids: groupId }),
   })
   const minimum = ENV === 'PROD' ? 10 : 1
-  return WELCOME_V3_ENABLED
+  return welcome.practice
     ? introductoryMarkets(contracts, Date.now(), minimum)
     : pickFirstBetMarkets(contracts, Date.now(), 3, minimum)
 }
@@ -125,7 +125,7 @@ export default function WelcomeFirstBet({
     setTicket({ contractId: contract.id, outcome })
   }
 
-  const choosingAmount = WELCOME_V3_ENABLED ? ticket : undefined
+  const choosingAmount = welcome.practice ? ticket : undefined
   const questions = choosingAmount
     ? markets?.filter((c) => c.id === choosingAmount.contractId)
     : markets
@@ -153,7 +153,7 @@ export default function WelcomeFirstBet({
             Make your first prediction
           </h2>
           <p className="text-ink-700 text-sm">
-            {WELCOME_V3_ENABLED ? (
+            {welcome.practice ? (
               <>Pick a side to check the payout before you buy.</>
             ) : (
               <>
@@ -165,7 +165,7 @@ export default function WelcomeFirstBet({
           </p>
         </div>
       )}
-      {!WELCOME_V3_ENABLED && (
+      {!welcome.practice && (
         <div
           role="group"
           aria-label="Market topics"
@@ -210,13 +210,13 @@ export default function WelcomeFirstBet({
               <div
                 className={clsx(
                   'flex items-center gap-2',
-                  WELCOME_V3_ENABLED && 'flex-wrap'
+                  welcome.practice && 'flex-wrap'
                 )}
               >
                 <span
                   className={clsx(
                     'min-w-0 flex-1 font-medium',
-                    WELCOME_V3_ENABLED
+                    welcome.practice
                       ? 'basis-3/4 break-words leading-snug'
                       : 'line-clamp-2 text-sm'
                   )}
@@ -234,7 +234,7 @@ export default function WelcomeFirstBet({
                       type="button"
                       className={clsx(
                         'hover:text-ink-0 rounded-md px-2.5 py-1.5 text-sm font-semibold transition-colors',
-                        WELCOME_V3_ENABLED && 'min-h-[44px] grow basis-[45%]',
+                        welcome.practice && 'min-h-[44px] grow basis-[45%]',
                         outcome === 'YES'
                           ? 'bg-teal-600/10 text-teal-700 hover:bg-teal-700'
                           : 'bg-scarlet-500/10 text-scarlet-700 hover:bg-scarlet-700'
@@ -252,8 +252,7 @@ export default function WelcomeFirstBet({
                 <div
                   className={clsx(
                     'px-2 sm:px-0',
-                    WELCOME_V3_ENABLED &&
-                      'motion-safe:animate-slide-up-and-fade'
+                    welcome.practice && 'motion-safe:animate-slide-up-and-fade'
                   )}
                 >
                   <LiveBuyPanel
