@@ -13,6 +13,7 @@ import { Bet } from 'common/bet'
 import { Contract, CPMMNumericContract, MarketContract } from 'common/contract'
 import { groupBy, minBy, sortBy, uniqBy } from 'lodash'
 import { Fragment, memo, useEffect, useRef, useState } from 'react'
+import { Button } from 'web/components/buttons/button'
 import { FeedBet, FeedBetWithGraphAction } from 'web/components/feed/feed-bets'
 import { FeedLiquidity } from 'web/components/feed/feed-liquidity'
 import { MultiNumericBetGroup } from 'web/components/feed/feed-multi-numeric-bet-group'
@@ -48,6 +49,8 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   } = props
   const { outcomeType } = contract
   const [olderBets, setOlderBets] = useState<Bet[]>([])
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [retryKey, setRetryKey] = useState(0)
   const [finishedLoadingMatchingBets, setFinishedLoadingMatchingBets] =
     useState(false)
 
@@ -205,6 +208,7 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
       // filters show. Report more so the loader carries on.
       if (filtersEpochRef.current !== epoch) return true
 
+      setLoadFailed(false)
       if (newBets.length > 0) {
         setOlderBets((bets) => uniqBy([...bets, ...newBets], (b) => b.id))
         return true
@@ -213,11 +217,13 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
       return false
     } catch (err) {
       console.error(err)
+      if (filtersEpochRef.current === epoch) setLoadFailed(true)
       return false
     }
   })
   useEffect(() => {
     filtersEpochRef.current++
+    setLoadFailed(false)
     setOlderBets([])
     setFinishedLoadingMatchingBets(false)
     loadMore()
@@ -504,8 +510,25 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
             </div>
           )
         )}
-        {/* Render skeleton loading rows */}
+        {shouldLoadMore && loadFailed && (
+          <Row className="bg-canvas-0 border-ink-200 text-ink-600 w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-sm sm:px-4 sm:py-3">
+            <span role="status">Couldn&apos;t load more trades.</span>
+            <Button
+              size="xs"
+              color="gray-outline"
+              className="shrink-0"
+              onClick={() => {
+                setLoadFailed(false)
+                // Remount the observer so paging restarts even if it stayed visible.
+                setRetryKey((key) => key + 1)
+              }}
+            >
+              Try again
+            </Button>
+          </Row>
+        )}
         {shouldLoadMore &&
+          !loadFailed &&
           !minAmountFilterIndex &&
           !selectedUser &&
           !hideApiTrades &&
@@ -514,7 +537,7 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
             .map((_, i) => <LoadingBetRow key={`loading-${i}`} />)}
       </Col>
 
-      <LoadMoreUntilNotVisible loadMore={loadMore} />
+      <LoadMoreUntilNotVisible key={retryKey} loadMore={loadMore} />
     </>
   )
 })
