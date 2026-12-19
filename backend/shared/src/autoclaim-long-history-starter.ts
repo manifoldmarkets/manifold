@@ -93,6 +93,9 @@ export async function autoclaimLongHistoryStarterTrophies(
   if (!(await getMissingSteps(pg, params)).length) return []
 
   return pg.tx(async (tx) => {
+    // Limit both the wait for the user lock and each read while holding it.
+    await tx.none("set local lock_timeout = '5s'")
+    await tx.none("set local statement_timeout = '10s'")
     const locked = await tx.oneOrNone(
       `${candidate} for no key update of u`,
       params

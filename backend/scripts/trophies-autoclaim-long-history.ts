@@ -3,7 +3,9 @@
 // from accounts that crossed 500 since then.
 // Dry run: yarn --cwd=backend/scripts ts-node trophies-autoclaim-long-history.ts
 // Apply:   yarn --cwd=backend/scripts ts-node trophies-autoclaim-long-history.ts --apply
-// Retry the first apply with --apply --ids-file="<printed path>" before deploy.
+// A plain --apply creates trophies-autoclaim-candidates.json in the working
+// directory and refuses to run if it already exists. Before deploying, retry
+// with --apply --ids-file="<printed path>" to reuse the first selection.
 
 import { ENV } from 'common/envs/constants'
 import {
@@ -39,7 +41,7 @@ runScript(async ({ pg }) => {
   )
   if (apply)
     console.log(
-      `For any retry, pass --apply --ids-file="${idsFile}" before deploying the API.`
+      `Keep the saved candidates file. For every retry before deploying the API, use --apply --ids-file="${idsFile}".`
     )
   console.log({ apply, concurrency, candidates: ids.length })
 
@@ -100,7 +102,7 @@ runScript(async ({ pg }) => {
   if (failed.length) {
     console.error(
       apply
-        ? `Fix failures and retry with --apply --ids-file="${idsFile}" before deploying the API.`
+        ? `Fix failures and retry from the saved file with --apply --ids-file="${idsFile}" before deploying the API.`
         : 'Fix failures and retry before deploying the API.',
       failed
     )

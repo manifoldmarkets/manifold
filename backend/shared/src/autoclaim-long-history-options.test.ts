@@ -1,22 +1,20 @@
-import { readdir, readFile, writeFile } from 'node:fs/promises'
-import { basename, dirname, resolve } from 'node:path'
+import * as fs from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import {
   loadAutoclaimCandidates,
   parseAutoclaimOptions,
 } from './autoclaim-long-history-options'
 
-jest.mock('node:fs/promises', () => ({
-  readdir: jest.fn(),
-  readFile: jest.fn(),
-  writeFile: jest.fn(),
-}))
-
-const listFiles = jest.mocked<(path: string) => Promise<string[]>>(readdir)
-
-beforeEach(() => {
-  jest.resetAllMocks()
-  listFiles.mockResolvedValue([])
+// Exercise exclusive creation on disk without changing the Jest worker's cwd.
+let mockDir: string
+jest.mock('node:path', () => {
+  const path = jest.requireActual<typeof import('node:path')>('node:path')
+  return {
+    ...path,
+    resolve: (...parts: string[]) => path.resolve(mockDir, ...parts),
+  }
 })
 
 describe('long-history autoclaim options', () => {
@@ -48,92 +46,113 @@ describe('long-history autoclaim candidates', () => {
     select = jest.fn(async () => [{ id: 'new' }])
   ) => loadAutoclaimCandidates(parseAutoclaimOptions(args), select)
 
-  const saved = 'trophies-autoclaim-candidates-first.json'
-  const second = 'trophies-autoclaim-candidates-second.json'
+  const saved = 'trophies-autoclaim-candidates.json'
+  let idsFile: string
+  const savedError = () =>
+    `Found saved candidates. Once the first run finishes, retry with --apply --ids-file="${idsFile}".`
 
-  it.each([{ files: [saved] }, { files: [saved, second] }])(
-    'refuses a plain apply before selection when $files exist',
-    async ({ files }) => {
-      listFiles.mockResolvedValueOnce(['other.json', ...files])
-      const select = jest.fn(async () => [{ id: 'new' }])
-      await expect(load(['--apply'], select)).rejects.toThrow(
-        `${files.join(', ')}. Retry with --apply --ids-file="<path>" or move`
-      )
-      expect(readdir).toHaveBeenCalledWith(resolve('.'))
-      expect(select).not.toHaveBeenCalled()
-      expect(writeFile).not.toHaveBeenCalled()
-    }
-  )
-
-  it('allows a dry run with saved candidates in the working directory', async () => {
-    listFiles.mockResolvedValueOnce([saved])
-    expect((await load([])).ids).toEqual(['new'])
-    expect(readdir).not.toHaveBeenCalled()
-    expect(writeFile).not.toHaveBeenCalled()
+  beforeEach(async () => {
+    mockDir = await fs.mkdtemp(join(tmpdir(), 'trophies-autoclaim-'))
+    idsFile = join(mockDir, saved)
   })
 
-  it('allows apply with an explicit candidates file in the working directory', async () => {
-    listFiles.mockResolvedValueOnce([saved])
-    jest.mocked(readFile).mockResolvedValueOnce('["old"]')
+  afterEach(async () => {
+    jest.restoreAllMocks()
+    for (const file of await fs.readdir(mockDir))
+      await fs.unlink(join(mockDir, file))
+    await fs.rmdir(mockDir)
+  })
+
+  it('refuses a plain apply before selection when the saved file exists', async () => {
+    await fs.writeFile(idsFile, '["old"]')
+    const select = jest.fn()
+    await expect(load(['--apply'], select)).rejects.toThrow(savedError())
+    expect(select).not.toHaveBeenCalled()
+    expect(await fs.readFile(idsFile, 'utf8')).toBe('["old"]')
+  })
+
+  it('processes nothing if another apply saves its file during selection', async () => {
+    const select = jest.fn(async () => {
+      await fs.writeFile(idsFile, '["old"]', { flag: 'wx' })
+      return [{ id: 'new' }]
+    })
+    const processAccount = jest.fn()
+    const apply = async () => {
+      const { ids } = await load(['--apply'], select)
+      ids.forEach(processAccount)
+    }
+    await expect(apply()).rejects.toThrow(savedError())
+    expect(select).toHaveBeenCalledTimes(1)
+    expect(processAccount).not.toHaveBeenCalled()
+    expect(await fs.readFile(idsFile, 'utf8')).toBe('["old"]')
+  })
+
+  it('allows a dry run without changing the saved file', async () => {
+    await fs.writeFile(idsFile, '["old"]')
+    expect((await load([])).ids).toEqual(['new'])
+    expect(await fs.readFile(idsFile, 'utf8')).toBe('["old"]')
+  })
+
+  it('allows an explicit retry with the fixed file', async () => {
+    await fs.writeFile(idsFile, '["old"]')
     const select = jest.fn()
     const result = await load(['--apply', `--ids-file=${saved}`], select)
-    expect(result).toEqual({ ids: ['old'], idsFile: resolve(saved) })
-    expect(readdir).not.toHaveBeenCalled()
+    expect(result).toEqual({ ids: ['old'], idsFile })
     expect(select).not.toHaveBeenCalled()
-    expect(writeFile).not.toHaveBeenCalled()
   })
 
   it('allows a plain apply with unrelated JSON files', async () => {
-    listFiles.mockResolvedValueOnce(['other.json', saved + '.bak'])
+    await fs.writeFile(
+      join(mockDir, 'trophies-autoclaim-candidates-old.json'),
+      '[]'
+    )
     expect((await load(['--apply'])).ids).toEqual(['new'])
-    expect(writeFile).toHaveBeenCalledTimes(1)
+    expect(await fs.readFile(idsFile, 'utf8')).toBe('["new"]')
   })
 
   it('selects once and saves the exact list before returning it for apply', async () => {
+    const write = jest.spyOn(fs, 'writeFile')
     const select = jest.fn(async () => [{ id: 'old' }, { id: 'bot' }])
-    const { ids, idsFile } = await load(['--apply', '--limit=2'], select)
+    const result = await load(['--apply', '--limit=2'], select)
     expect(select).toHaveBeenCalledTimes(1)
     expect(select).toHaveBeenCalledWith(2)
-    expect(ids).toEqual(['old', 'bot'])
-    expect(dirname(idsFile!)).toBe(process.cwd())
-    expect(basename(idsFile!)).toMatch(
-      /^trophies-autoclaim-candidates-[\dT.-]+Z\.json$/
-    )
-    expect(writeFile).toHaveBeenCalledWith(
-      idsFile,
-      JSON.stringify(ids),
-      expect.objectContaining({ flag: 'wx' })
-    )
+    expect(result).toEqual({ ids: ['old', 'bot'], idsFile })
+    expect(write).toHaveBeenCalledWith(idsFile, JSON.stringify(result.ids), {
+      flag: 'wx',
+      mode: 0o600,
+    })
+    expect(await fs.readFile(idsFile, 'utf8')).toBe(JSON.stringify(result.ids))
   })
 
   it('stops before processing if the list cannot be saved', async () => {
-    jest.mocked(writeFile).mockRejectedValueOnce(new Error('disk full'))
+    jest.spyOn(fs, 'writeFile').mockRejectedValueOnce(new Error('disk full'))
     await expect(load(['--apply'])).rejects.toThrow('disk full')
   })
 
   it('selects without saving on a dry run', async () => {
     expect((await load([])).ids).toEqual(['new'])
-    expect(writeFile).not.toHaveBeenCalled()
+    expect(await fs.readdir(mockDir)).toEqual([])
   })
 
   it.each([false, true])(
     'uses only the saved IDs even if another account now qualifies (apply=%s)',
     async (apply) => {
       const select = jest.fn(async () => [{ id: 'old' }, { id: 'new' }])
-      jest.mocked(readFile).mockResolvedValueOnce('["old"]')
+      const retry = join(mockDir, 'first run=1.json')
+      await fs.writeFile(retry, '["old"]')
+      await fs.writeFile(idsFile, '["other"]')
       const args = apply ? ['--apply'] : []
-      const result = await load([...args, '--ids-file=first.json'], select)
-      expect(readFile).toHaveBeenCalledWith(resolve('first.json'), 'utf8')
-      expect(result.ids).toEqual(['old'])
+      const result = await load([...args, `--ids-file=${retry}`], select)
+      expect(result).toEqual({ ids: ['old'], idsFile: retry })
       expect(select).not.toHaveBeenCalled()
-      expect(writeFile).not.toHaveBeenCalled()
+      expect(await fs.readFile(idsFile, 'utf8')).toBe('["other"]')
     }
   )
 
   it.each(['{', '{}', '[null]', '[1]', '["ok",""]', '["  "]'])(
     'refuses malformed candidate data %s',
     async (contents) => {
-      jest.mocked(readFile).mockResolvedValueOnce(contents)
+      await fs.writeFile(join(mockDir, 'bad.json'), contents)
       await expect(load(['--apply', '--ids-file=bad.json'])).rejects.toThrow(
         /--ids-file .*bad\.json/
       )
@@ -142,10 +161,9 @@ describe('long-history autoclaim candidates', () => {
 
   it('reports an unreadable file without falling back to selection', async () => {
     const select = jest.fn()
-    jest.mocked(readFile).mockRejectedValueOnce(new Error('access denied'))
     await expect(
       load(['--apply', '--ids-file=missing.json'], select)
-    ).rejects.toThrow(/--ids-file .*missing\.json.*access denied/)
+    ).rejects.toThrow(/--ids-file .*missing\.json.*ENOENT/)
     expect(select).not.toHaveBeenCalled()
   })
 })

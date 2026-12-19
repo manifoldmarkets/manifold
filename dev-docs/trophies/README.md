@@ -295,15 +295,17 @@ The script reads the first bets of up to about 3,000 accounts. Run outside the d
 
 1. Merge the PR first. Web treats `starterTradeStatsUntracked` as optional, so owners keep seeing today's counts until the API changes.
 2. Select the production Firebase destination and set `NEXT_PUBLIC_FIREBASE_ENV=PROD`. Run `yarn --cwd=backend/scripts ts-node trophies-autoclaim-long-history.ts` and check the counts. An optional `--limit=100` previews a sample. The dry run takes the same locks as apply and writes neither records nor a file.
-3. **Right before the API deploy**, run `yarn --cwd=backend/scripts ts-node trophies-autoclaim-long-history.ts --apply` without a limit. Before processing any account it saves the candidate IDs as a JSON array in `trophies-autoclaim-candidates-<UTC timestamp>.json` in the script's working directory. Keep the full path it prints. A plain `--apply` refuses to start while a candidates file is in the working directory.
+3. **Right before the API deploy**, run `yarn --cwd=backend/scripts ts-node trophies-autoclaim-long-history.ts --apply` without a limit. Before processing any account, the script saves the candidate IDs as a JSON array in `trophies-autoclaim-candidates.json` in its working directory. Git ignores this file in `backend/scripts`. Keep the full path the script prints. A plain `--apply` refuses to run while the file exists. If two runs start together, only the one that creates the file processes accounts.
 4. Fix any failures before deploying. On **every retry** use `yarn --cwd=backend/scripts ts-node trophies-autoclaim-long-history.ts --apply --ids-file="<full path from the first apply>"`. Omit `--limit`. A fresh selection could include accounts that crossed 500 since the first apply.
 5. Once the run succeeds, deploy the API from a clean checkout of `main`. Keep the IDs file outside that checkout. Running this autoclaim after the API deploy would take prizes from accounts that crossed 500 since deployment.
 
 The script selects non-deleted accounts created before launch with at least 500 counted trades and at least 10 days of account age. Bots are included and never paid. It skips accounts with no missing steps, then rechecks eligibility and rereads both bet ranges under the user lock for the rest. Each new zero-prize receipt adds a claim. Existing receipts stay untouched, so a retry preserves admin unclaims.
 
+The locking transaction allows up to 5 seconds to acquire a lock and 10 seconds per statement. On timeout, PostgreSQL rolls back the transaction and the script counts the account as failed. If this happens during apply, retry the account from the saved file as in step 4.
+
 The following steps stay payable under the usual mana-market and non-API rules.
 
-- Any step the first 500 bets now show. The launch backfill already recorded steps reached at launch. Only a fill since launch can change those first bets, so any newly reached steps were earned after launch.
+- Any step the first 500 bets now show. The launch backfill already recorded steps reached at launch. Only activity since launch can change those first 500 bets. An order among them can fill, or new bets can enter the window if the account had fewer than 500 bets at launch. Any step newly visible in those bets was earned after launch.
 - Limit Order for an order placed on or after launch that has filled, even partially. A limit order placed before launch and outside the first 500 bets is recorded with no prize even if it filled after launch.
 - First Sale for M10 or more sold in one market on one Pacific day on or after launch.
 

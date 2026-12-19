@@ -702,6 +702,35 @@ describe('the trophy launch backfill', () => {
     }
 
     it.each([false, true])(
+      'sets timeouts only inside the locking transaction (apply=%s)',
+      async (apply) => {
+        await fillWindow()
+        const timeouts = () =>
+          client.one(`select current_setting('lock_timeout') as lock_timeout,
+            current_setting('statement_timeout') as statement_timeout`)
+        const before = await timeouts()
+        const oneOrNone = client.oneOrNone
+        const lock = jest
+          .spyOn(client, 'oneOrNone')
+          .mockImplementationOnce(async (sql, params) => {
+            expect(sql).toContain('for no key update')
+            expect(await timeouts()).toEqual({
+              lock_timeout: '5s',
+              statement_timeout: '10s',
+            })
+            return oneOrNone(sql, params)
+          })
+        try {
+          await run(apply)
+          expect(lock).toHaveBeenCalled()
+          expect(await timeouts()).toEqual(before)
+        } finally {
+          lock.mockRestore()
+        }
+      }
+    )
+
+    it.each([false, true])(
       'keeps a sale after the pre-read payable (apply=%s)',
       async (apply) => {
         await fillWindow()

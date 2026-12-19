@@ -1,4 +1,5 @@
-import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { lstatSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 export function parseAutoclaimOptions(args: string[]) {
@@ -57,8 +58,6 @@ async function readCandidateIds(path: string): Promise<string[]> {
   return ids
 }
 
-const CANDIDATES_PREFIX = 'trophies-autoclaim-candidates-'
-
 // Freeze the list before the first worker starts. A fresh selection on retry
 // could take prizes from accounts that crossed 500 since the first run.
 export async function loadAutoclaimCandidates(
@@ -70,23 +69,29 @@ export async function loadAutoclaimCandidates(
     return { ids: await readCandidateIds(idsFile), idsFile }
   }
 
-  if (options.apply) {
-    const files = (await readdir(resolve('.'))).filter(
-      (name) => name.startsWith(CANDIDATES_PREFIX) && name.endsWith('.json')
+  const idsFile = resolve('trophies-autoclaim-candidates.json')
+  const savedCandidatesError = () =>
+    new Error(
+      `Found saved candidates. Once the first run finishes, retry with --apply --ids-file="${idsFile}".`
     )
-    if (files.length)
-      throw new Error(
-        `Found saved candidates in ${files.join(
-          ', '
-        )}. Retry with --apply --ids-file="<path>" or move the listed files out of the working directory to start a fresh run.`
-      )
-  }
+  if (options.apply && lstatSync(idsFile, { throwIfNoEntry: false }))
+    throw savedCandidatesError()
 
   const ids = (await select(options.limit)).map(({ id }) => id)
   if (!options.apply) return { ids, idsFile: undefined }
 
-  const timestamp = new Date().toISOString().replace(/:/g, '-')
-  const idsFile = resolve(`${CANDIDATES_PREFIX}${timestamp}.json`)
-  await writeFile(idsFile, JSON.stringify(ids), { flag: 'wx', mode: 0o600 })
+  // Another apply may have saved its list while we were selecting.
+  try {
+    await writeFile(idsFile, JSON.stringify(ids), { flag: 'wx', mode: 0o600 })
+  } catch (error) {
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      error.code === 'EEXIST'
+    )
+      throw savedCandidatesError()
+    throw error
+  }
   return { ids, idsFile }
 }
