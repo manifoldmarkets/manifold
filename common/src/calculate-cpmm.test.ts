@@ -6,6 +6,8 @@ import {
   addCpmmLiquidityFixedP,
   addCpmmMultiLiquidityAnswersSumToOneV2,
   addCpmmMultiLiquidityToAnswersIndependentlyV2,
+  calculateAmountToBuyShares,
+  calculateCpmmAmountToBuyShares,
   calculateCpmmAmountToBuySharesFixedP,
   calculateCpmmPurchase,
   calculateCpmmSale,
