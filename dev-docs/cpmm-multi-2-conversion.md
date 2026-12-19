@@ -189,8 +189,9 @@ Why the orders need nothing done to them:
   deployed. On a linked market `cpmm-multi-2` keeps LP shares and deploys a
   new provider's deposit on its own schedule (`common/src/liquidity-units.ts`),
   so after an add the pools can differ from `cpmm-multi-1`'s while every `p`
-  is still 0.5, and so can fills and provider payouts: `cpmm-multi-1` throws
-  part of each deposit away as it puts it in, `cpmm-multi-2` doesn't. From
+  is still 0.5, and so can fills and provider payouts. To hold a price,
+  `cpmm-multi-1` can throw part of a deposit away as it puts it in (none on a
+  pool at 50%); `cpmm-multi-2` never does. From
   then on the market fills orders as every new multiple choice market fills
   its own.
 - What does read the mechanism only refuses trades, as on any `cpmm-multi-2`
