@@ -1,38 +1,54 @@
--- Six indexes for statements that scan or sort whole tables today
--- (pg_stat_statements, 17 Dec 2026). No code depends on them: without an
--- index its statement runs as it does now, so they can be built in any
--- order, before or after the deploy.
+-- Seven indexes: six for statements that scan or sort whole tables today
+-- (pg_stat_statements, 17 Dec 2026), and one that keeps the txns time index
+-- from slowing another request. No code depends on them. Build them in the
+-- order below: the rare token index goes in before the time index, so a
+-- request for CASH txns never has to walk the newer ones.
 --
--- Run each statement on its own, as an autocommit statement: CREATE INDEX
--- CONCURRENTLY can't run inside a transaction or a multi-statement batch.
--- Each build reads its whole table (txns is 6.8 GB, contract_liquidity
--- 2.4 GB, contracts 2.3 GB), so pick a quiet hour and expect minutes, not
--- seconds. If the SQL editor cuts a build off, run it from psql after
--- `set statement_timeout = 0;`.
+-- Run each statement on its own, as an autocommit statement. A concurrent
+-- build can't run inside a transaction or a multi-statement batch. Each
+-- build reads its whole table (txns is 6.8 GB, contract_liquidity 2.4 GB,
+-- contracts 2.3 GB), so pick a quiet hour and expect minutes.
 --
--- A build that was interrupted leaves an INVALID index, which IF NOT EXISTS
--- would skip. After each build, check it:
+-- If the SQL editor cuts a statement off, the server may still be building
+-- the index. Check for a running build first. If there is a row, wait.
+--   select * from pg_stat_progress_create_index;
+--
+-- After each build, check that the index is valid.
 --   select indexrelid::regclass, indisvalid from pg_index
 --   where indexrelid::regclass::text in (
---     'txns_created_time', 'txns_category_created_time',
---     'contracts_open_liquidity_sort', 'contracts_pending_subsidy',
---     'answers_pending_subsidy', 'contract_liquidity_pending_shares');
--- Where indisvalid is false, drop it, also on its own, and build it again:
+--     'txns_rare_token_created_time', 'txns_created_time',
+--     'txns_category_created_time', 'contracts_open_liquidity_sort',
+--     'contracts_pending_subsidy', 'answers_pending_subsidy',
+--     'contract_liquidity_pending_shares');
+-- Only if no build is running and indisvalid is false, drop the index on
+-- its own and then build it again.
 --   drop index concurrently if exists <name>;
+-- After each build, compare the definition with the statement below.
+-- `if not exists` skips any index of the same name, even if it differs.
+--   select pg_get_indexdef('<name>'::regclass);
 --
--- 1. GET /v0/txns paged by time (`before` and `after`, newest first). With no
+-- 1. GET /v0/txns for one of the rare tokens, such as the newest 50 CASH
+--    txns on the admin page. Built first: once the time index below exists,
+--    the planner would walk it past every txn since early 2025 to find them.
+--    Leaving M$ out keeps this to about 1% of txns, and no new rows go into
+--    it.
+create index concurrently if not exists txns_rare_token_created_time on txns (token, created_time desc)
+where
+  token <> 'M$';
+
+-- 2. GET /v0/txns paged by time (`before` and `after`, newest first). With no
 --    index on created_time each page read and sorted every txn in the window:
 --    1.2 s a page, 4% of all statement time.
 create index concurrently if not exists txns_created_time on txns (created_time desc);
 
--- 2. GET /v0/txns for one category, newest first. txns_category_native finds
+-- 3. GET /v0/txns for one category, newest first. txns_category_native finds
 --    the category's rows but not their order, so each request sorted all of
 --    them: about 30 s for a large category. Once this is built,
 --    txns_category_native is redundant (this index starts with the same
 --    column); dropping it is a separate decision.
 create index concurrently if not exists txns_category_created_time on txns (category, created_time desc);
 
--- 3. Market search sorted by liquidity (sortFields.liquidity in
+-- 4. Market search sorted by liquidity (sortFields.liquidity in
 --    shared/supabase/search-contracts.ts). The expression must stay exactly
 --    the one the search sorts by, or the planner can't use the index.
 --    contracts_elasticity sorts by the bare elasticity, which stopped
@@ -50,7 +66,7 @@ create index concurrently if not exists contracts_open_liquidity_sort on contrac
 where
   resolution_time is null;
 
--- 4, 5 and 6. The three places the drizzle-liquidity job looks for pending
+-- 5, 6 and 7. The three places the drizzle-liquidity job looks for pending
 --    liquidity, every 7 minutes: a market's own pool, an open answer's pool,
 --    and a provider's pending row. Each was a scan of the whole table to find
 --    what is almost always nothing (150 s a run). The predicates must stay

@@ -1,4 +1,4 @@
-// migrations/2026121901_hot_query_indexes.sql adds six indexes, each for one
+// migrations/2026121901_hot_query_indexes.sql adds seven indexes, each for one
 // statement that scanned or sorted a whole table. An index helps only while
 // its columns, expressions and predicate stay what the statement asks for,
 // and nothing fails when they drift apart: the statement just goes back to
@@ -27,6 +27,7 @@ const migration = readFileSync(
 )
 
 const INDEXES: { name: string; table: string }[] = [
+  { name: 'txns_rare_token_created_time', table: 'txns' },
   { name: 'txns_created_time', table: 'txns' },
   { name: 'txns_category_created_time', table: 'txns' },
   { name: 'contracts_open_liquidity_sort', table: 'contracts' },
@@ -108,6 +109,11 @@ beforeAll(async () => {
       timestamptz '2026-01-01 00:00:00+00' + n * interval '1 minute'
     from generate_series(1, 3000) n;
 
+    insert into txns (id, from_id, to_id, category, token, created_time)
+    select 'cash' || n, 'u1', 'u2', 'MANA_PAYMENT', 'CASH',
+      timestamptz '2025-01-01 00:00:00+00' + n * interval '1 minute'
+    from generate_series(1, 60) n;
+
     insert into contracts (id, data, mechanism, close_time, resolution_time)
     select 'm' || n,
       jsonb_build_object('id', 'm' || n, 'elasticity', (n * 7) % 97,
@@ -148,7 +154,7 @@ afterAll(async () => {
 })
 
 describe('the migration', () => {
-  it('builds exactly these six indexes, each without blocking writers', async () => {
+  it('builds exactly these seven indexes, each without blocking writers', async () => {
     const created = [
       ...migration.matchAll(
         /^create index concurrently if not exists (\w+) on (\w+)/gm
@@ -169,24 +175,34 @@ describe('the migration', () => {
     )
   })
 
-  // The schema files are a formatted dump of what the database reports, so
-  // the two are compared without case, spacing or brackets.
-  const normalize = (sql: string) => sql.toLowerCase().replace(/[\s()]/g, '')
-
+  // Let PostgreSQL account for the dump's formatting without losing case
+  // in JSON keys or changing how an expression is grouped.
   it.each(INDEXES)(
     'is in the schema file of its table, as the database describes it: $name',
     async ({ name, table }) => {
       const schema = readFileSync(join(SUPABASE_DIR, `${table}.sql`), 'utf8')
       expect(schema).toContain(`drop index if exists ${name};`)
 
-      const { rows } = await db.query<{ definition: string }>(
-        `select pg_get_indexdef(indexrelid) as definition
-         from pg_index where indexrelid = $1::regclass`,
-        [name]
-      )
-      expect(rows).toHaveLength(1)
-      expect(rows[0].definition).toContain(`ON public.${table} `)
-      expect(normalize(schema)).toContain(`${normalize(rows[0].definition)};`)
+      const createIndex = schema.match(
+        new RegExp(`^create index ${name} on [^;]+;`, 'm')
+      )?.[0]
+      if (!createIndex) throw new Error(`Missing ${name} in ${table}.sql`)
+
+      await db.transaction(async (tx) => {
+        const definition = async () => {
+          const { rows } = await tx.query<{ definition: string }>(
+            'select pg_get_indexdef($1::regclass) as definition',
+            [name]
+          )
+          return rows[0].definition
+        }
+        const fromMigration = await definition()
+        expect(fromMigration).toContain(`ON public.${table} `)
+        await tx.exec(pgp.as.format('drop index $1:name', [name]))
+        await tx.exec(createIndex)
+        expect(await definition()).toBe(fromMigration)
+        await tx.rollback()
+      })
     }
   )
 })
@@ -218,6 +234,29 @@ describe('GET /v0/txns', () => {
     const after = await plan(getTxnsSql(page))
     expect(after).toContain('Index Scan using txns_created_time')
     expect(after).not.toContain('Sort')
+  })
+
+  it('lists the newest CASH txns from the rare token index without sorting', async () => {
+    const sql = getTxnsSql({ token: 'CASH', limit: 50, offset: 0 })
+    // On this small table the time index can also give the requested order.
+    // Set it aside to check that the partial index alone can do the job.
+    await db.exec('begin; drop index txns_created_time;')
+    try {
+      const after = await plan(sql)
+      expect(after).toContain('Index Scan using txns_rare_token_created_time')
+      expect(after).not.toContain('Sort')
+
+      const mana = getTxnsSql({ token: 'M$', limit: 50, offset: 0 })
+      expect(await plan(mana)).not.toContain('txns_rare_token_created_time')
+    } finally {
+      await db.exec('rollback')
+    }
+
+    expect(await plan(sql)).not.toContain('Sort')
+    const { rows } = await db.query<{ id: string }>(sql)
+    expect(rows).toHaveLength(50)
+    expect(rows[0].id).toBe('cash60')
+    expect(rows[49].id).toBe('cash11')
   })
 
   it('lists one category from txns_category_created_time, with no sort', async () => {

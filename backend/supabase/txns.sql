@@ -63,6 +63,12 @@ drop index if exists txns_pkey;
 
 create unique index txns_pkey on public.txns using btree (id);
 
+drop index if exists txns_rare_token_created_time;
+
+create index txns_rare_token_created_time on public.txns using btree (token, created_time desc)
+where
+  (token <> 'M$'::text);
+
 drop index if exists txns_to_created_time;
 
 create index txns_to_created_time on public.txns using btree (to_id, created_time);
