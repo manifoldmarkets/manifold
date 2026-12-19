@@ -118,7 +118,18 @@ describe('a market trade count', () => {
     ).toBe(7)
   })
 
-  test('reads the index alone, where the old statement read every row', async () => {
+  test('count takes precedence over points', async () => {
+    const options = {
+      contractId: 'small',
+      filterRedemptions: true,
+      count: true,
+    }
+    const both = { ...options, points: true }
+    expect(getBetsWithFilterSql(both)).toBe(getBetsWithFilterSql(options))
+    expect(await count(both)).toBe(7)
+  })
+
+  test('can use an Index Only Scan under the limit', async () => {
     await db.exec('set enable_seqscan = off; set enable_bitmapscan = off;')
     try {
       const newPlan = await plan(

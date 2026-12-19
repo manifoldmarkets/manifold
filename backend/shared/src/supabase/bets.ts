@@ -131,6 +131,7 @@ export const getBetsWithFilterSql = (options: APIParams<'bets'>) => {
       })
   )
   if (count) {
+    // Count takes precedence over points. A count has no chart ordering.
     // Counts at most BET_COUNT_CAP rows, so the work is bounded whatever the
     // market's size. `select 1` keeps the scan off the table where an index
     // covers the filters. The request's `limit` never applied to a count.
