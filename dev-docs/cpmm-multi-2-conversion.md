@@ -42,11 +42,12 @@ market:
 
 Single-answer buys, sales and limit-order fills price the same while the
 pools, `p`s, orders and balances are what they would have been unconverted.
-New liquidity is where they part first: `cpmm-multi-2` keeps LP shares and
-deploys a new provider's deposit on its own schedule, so after an add the
-pools (and so fills and provider payouts) can differ from `cpmm-multi-1`'s
-while every `p` is still 0.5. That is the point of converting: the deposit
-isn't thrown away in part.
+New liquidity is where they part first. `cpmm-multi-1` throws part of a
+deposit away when it puts it in the pools; `cpmm-multi-2` doesn't, and on a
+linked market it also keeps LP shares and deploys a new provider's deposit on
+its own schedule. So after an add the pools (and so fills and provider
+payouts) can differ from `cpmm-multi-1`'s while every `p` is still 0.5. That
+is the point of converting. The conversion itself moves no mana.
 
 Per market, in one transaction begun at READ COMMITTED whatever the session's
 default (`backend/shared/src/cpmm-multi-2-conversion/convert.ts`):
@@ -184,12 +185,13 @@ Why the orders need nothing done to them:
   `cpmm-multi-1` would have. That lasts while the pools, orders and balances
   stay what they would have been unconverted: until the first `p` moves off
   0.5, an answer is added the `cpmm-multi-2` way, or new liquidity is
-  deployed. `cpmm-multi-2` keeps LP shares and deploys a new provider's
-  deposit on its own schedule (`common/src/liquidity-units.ts`), so after an
-  add the pools can differ from `cpmm-multi-1`'s while every `p` is still
-  0.5, and so can fills and provider payouts. Mana is conserved either way.
-  From then on the market fills orders as every new multiple choice market
-  fills its own.
+  deployed. On a linked market `cpmm-multi-2` keeps LP shares and deploys a
+  new provider's deposit on its own schedule (`common/src/liquidity-units.ts`),
+  so after an add the pools can differ from `cpmm-multi-1`'s while every `p`
+  is still 0.5, and so can fills and provider payouts: `cpmm-multi-1` throws
+  part of each deposit away as it puts it in, `cpmm-multi-2` doesn't. From
+  then on the market fills orders as every new multiple choice market fills
+  its own.
 - What does read the mechanism only refuses trades, as on any `cpmm-multi-2`
   market: a trade that drains a pool side, a single-answer trade or
   multi-sell more than 1e-6 from summing to one, and a basket buy of two or
