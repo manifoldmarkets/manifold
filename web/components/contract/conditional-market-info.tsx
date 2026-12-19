@@ -25,7 +25,7 @@ export function ConditionalMarketInfo(props: {
 }) {
   const { contract, children } = props
   const condition = contract.condition
-  const { data } = useAPIGetter(
+  const { data, error } = useAPIGetter(
     'markets-by-ids',
     { ids: condition ? [condition.contractId] : [] },
     undefined,
@@ -39,7 +39,11 @@ export function ConditionalMarketInfo(props: {
       <>
         <div className="border-ink-200 text-ink-500 rounded-lg border p-3 text-sm">
           Conditional on another market ·{' '}
-          {contract.conditionCancelled ? 'Resolved N/A' : 'Loading source…'}
+          {contract.conditionCancelled
+            ? 'Resolved N/A'
+            : error || data
+            ? 'Source unavailable'
+            : 'Loading source…'}
         </div>
         {children}
       </>

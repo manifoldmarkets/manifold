@@ -845,8 +845,12 @@ const undoResolution = async (
       closeTime: contract.conditionCancelled
         ? contract.conditionCloseTime ?? Date.now()
         : Date.now(),
-      conditionCancelled: FieldVal.delete(),
-      conditionCloseTime: FieldVal.delete(),
+      ...(contract.conditionCancelled
+        ? {
+            conditionCancelled: FieldVal.delete(),
+            conditionCloseTime: FieldVal.delete(),
+          }
+        : {}),
       prob:
         contract.mechanism === 'cpmm-1'
           ? getCpmmProbability(contract.pool, contract.p)
