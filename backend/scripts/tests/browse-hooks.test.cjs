@@ -537,6 +537,7 @@ test('the real Home page disables enrollment for loading and signed-out users', 
       'web/components/user/flagged-account-banner': {
         FlaggedAccountBanner: empty,
       },
+      'web/components/wrapped/wrapped-banner': { WrappedBanner: empty },
       'web/hooks/use-redirect-if-signed-out': { useRedirectIfSignedOut: empty },
       'web/hooks/use-save-referral': { useSaveReferral: empty },
       'web/hooks/use-user': { useUser: () => user },
@@ -1003,6 +1004,10 @@ async function sidebarLinks({ user = null, isMobile = false } = {}) {
       useTheme: () => ({ theme: 'auto', setTheme: Stub }),
     },
     'web/hooks/use-user': { useUser: () => user },
+    'web/hooks/use-wrapped-promotion': {
+      useWrappedPromotion: () => false,
+      WRAPPED_PROMOTION_YEAR: 2026,
+    },
     'web/lib/firebase/users': stubs,
     'web/lib/service/analytics': { withTracking: (f) => f },
     '../buttons/mobile-apps-qr-code-button': stubs,
