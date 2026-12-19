@@ -113,17 +113,18 @@ export function PushNotificationsModal(props: {
   // Once Getting Started launches, the bonus ends and turning push on earns
   // Stay in the Loop instead.
   const getsTrophy = starterTrophiesLaunched()
-  // Shared with the nav's trophy count, so usually already loaded.
-  const { trophies } = useUserTrophies(
-    getsTrophy ? user.id : undefined,
-    'if-stale'
+  // Read fresh each time the prompt opens. A stale or failed read could
+  // promise mana the claim won't pay.
+  const readTrophies = open && getsTrophy && !privateUser.pushToken
+  const { trophies, loading, error } = useUserTrophies(
+    readTrophies ? user.id : undefined
   )
   const bonusEligible =
     hasFullBonusAccess(user) && !getsTrophy && !privateUser.pushToken
   const reward = privateUser.pushToken
     ? 0
     : getsTrophy
-    ? alreadyPaidForPush(trophies)
+    ? shouldHidePushReward({ trophies, loading, error })
       ? 0
       : getStayInTheLoopMana(user)
     : bonusEligible
@@ -236,15 +237,18 @@ export function PushNotificationsModal(props: {
   )
 }
 
-// Whether turning push on would pay this account nothing more, so the prompt
-// shouldn't promise mana. Unknown (still loading, or no Getting Started stats)
-// counts as paid: claim-trophy pays no mana to an account that already got
-// the old push bonus, and a prompt that offers none is the safer mistake.
-// - Stay in the Loop's prize was already paid.
-// - Push reads as on with no push token: only the old push bonus txn does
-//   that (starter-trophy-stats push_enabled), and that bonus is never repaid.
-export function alreadyPaidForPush(trophies: UserTrophies | undefined) {
-  if (!trophies?.starter) return true
+// Hide the amount while loading, after a failed read or without Getting Started
+// stats. When in doubt, offering nothing is the safer mistake.
+// Also hide it if Stay in the Loop already paid or push reads as on without a
+// token. Only the old push bonus transaction does that (see push_enabled in
+// starter-trophy-stats), and claim-trophy pays no mana after that bonus.
+export function shouldHidePushReward(read: {
+  trophies: UserTrophies | undefined
+  loading: boolean
+  error: Error | undefined
+}): boolean {
+  const { trophies } = read
+  if (read.loading || read.error || !trophies?.starter) return true
   const { trophyId, milestoneId } = PUSH_BONUS_MILESTONE
   const rewarded = trophies.rewarded.some(
     (r) => r.trophyId === trophyId && r.milestoneId === milestoneId

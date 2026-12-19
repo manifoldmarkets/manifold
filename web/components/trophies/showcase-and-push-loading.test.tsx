@@ -16,7 +16,7 @@ require.extensions['.svg'] = () => undefined
 const { getTrophyBadges } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./profile-showcase') as typeof import('./profile-showcase')
-const { alreadyPaidForPush } =
+const { shouldHidePushReward } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('web/components/push-notifications-modal') as typeof import('web/components/push-notifications-modal')
 if (svgLoader) require.extensions['.svg'] = svgLoader
@@ -58,6 +58,8 @@ test('a ranked Net Worth pin shows its title while the stats load', () => {
   const loaded = netWorthPin({ netWorth: 2_000_000 })
   const loading = netWorthPin(undefined)
   assert.doesNotMatch(loaded.label, /^Best:/)
+  assert.equal(loading.label, 'Mega Whale')
+  assert.equal(loading.rankTier, 'mega')
   assert.equal(loading.label, loaded.label)
   assert.equal(loading.rankTier, loaded.rankTier)
   assert.match(loading.stat ?? '', /^#5/)
@@ -72,21 +74,33 @@ test('an unranked Net Worth pin shows the claimed tier while the stats load', ()
   assert.equal(netWorthPin(undefined, unranked).label, 'Whale')
 })
 
+const freshRead = { trophies: trophies(), loading: false, error: undefined }
+
 test('the push prompt offers mana only when Stay in the Loop would pay it', () => {
-  assert.equal(alreadyPaidForPush(trophies()), false)
-  // Still loading, or no Getting Started stats: promise nothing.
-  assert.equal(alreadyPaidForPush(undefined), true)
-  assert.equal(alreadyPaidForPush(trophies({ starter: null })), true)
-  // Got the old push bonus: push reads as on with no token.
+  assert.equal(shouldHidePushReward(freshRead), false)
   assert.equal(
-    alreadyPaidForPush(
-      trophies({ starter: { ...EMPTY_STARTER_STATS, pushEnabled: 1 } })
-    ),
+    shouldHidePushReward({ ...freshRead, trophies: undefined }),
     true
   )
+  const noStats = trophies({ starter: null })
+  assert.equal(shouldHidePushReward({ ...freshRead, trophies: noStats }), true)
+  // Got the old push bonus: push reads as on with no token.
+  const oldBonus = trophies({
+    starter: { ...EMPTY_STARTER_STATS, pushEnabled: 1 },
+  })
+  assert.equal(shouldHidePushReward({ ...freshRead, trophies: oldBonus }), true)
   // Stay in the Loop already paid.
+  const rewarded = trophies({ rewarded: [PUSH_BONUS_MILESTONE] })
+  assert.equal(shouldHidePushReward({ ...freshRead, trophies: rewarded }), true)
+})
+
+test('the push prompt hides mana while trophies refresh', () => {
+  assert.equal(shouldHidePushReward({ ...freshRead, loading: true }), true)
+})
+
+test('the push prompt hides mana after a trophy refresh fails', () => {
   assert.equal(
-    alreadyPaidForPush(trophies({ rewarded: [PUSH_BONUS_MILESTONE] })),
+    shouldHidePushReward({ ...freshRead, error: new Error('x') }),
     true
   )
 })
