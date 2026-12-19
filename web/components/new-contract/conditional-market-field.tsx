@@ -1,4 +1,5 @@
 import { LinkIcon, XIcon } from '@heroicons/react/solid'
+import { QuestionMarkCircleIcon } from '@heroicons/react/outline'
 import { useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { Contract, contractPath } from 'common/contract'
@@ -12,7 +13,8 @@ import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { Modal } from 'web/components/layout/modal'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
-import { Select } from 'web/components/widgets/select'
+import { ChoicesToggleGroup } from 'web/components/widgets/choices-toggle-group'
+import { Tooltip } from 'web/components/widgets/tooltip'
 
 export function ConditionalMarketField(props: {
   condition?: MarketCondition
@@ -73,11 +75,13 @@ export function ConditionalMarketField(props: {
   return (
     <>
       {condition ? (
-        <Col className="border-ink-200 bg-canvas-0 gap-2 rounded-lg border px-3 py-2.5">
+        <Col className="border-ink-200 bg-canvas-0 w-full gap-2 rounded-lg border px-3 py-2.5">
           <Row className="items-start gap-2">
             <LinkIcon className="text-ink-400 mt-0.5 h-4 w-4 shrink-0" />
             <Col className="min-w-0 flex-1 gap-0.5">
-              <span className="text-ink-500 text-xs">Conditional on</span>
+              <Row className="text-ink-500 items-center gap-1 text-xs">
+                Conditional on <ConditionalHelp />
+              </Row>
               {source ? (
                 <a
                   href={contractPath(source)}
@@ -112,45 +116,62 @@ export function ConditionalMarketField(props: {
               <XIcon className="h-4 w-4" />
             </button>
           </Row>
-          <label className="text-ink-700 text-sm">
-            Required outcome
-            <Select
-              value={selected}
-              onChange={(e) => {
-                const option = options[Number(e.target.value)]
-                if (source && option)
-                  onChange({
-                    contractId: source.id,
-                    outcome: option.outcome,
-                    answerId: option.answerId,
-                  })
-              }}
-              className="mt-1 block w-full"
-            >
-              {selected === -1 && (
-                <option value={-1} disabled>
-                  Choose an unresolved outcome
-                </option>
-              )}
-              {options.map((option, i) => (
-                <option key={i} value={i}>
-                  {option.label}
-                </option>
-              ))}
-            </Select>
-          </label>
+          <Col className="gap-1">
+            <span className="text-ink-700 text-sm font-medium">
+              Required resolution
+            </span>
+            {options.length ? (
+              <ChoicesToggleGroup
+                ariaLabel="Required source resolution"
+                currentChoice={selected === -1 ? undefined : selected}
+                choicesMap={Object.fromEntries(
+                  options.map((option, index) => [
+                    options.some(
+                      (other, otherIndex) =>
+                        otherIndex !== index && other.label === option.label
+                    )
+                      ? `${option.label} (${index + 1})`
+                      : option.label,
+                    index,
+                  ])
+                )}
+                setChoice={(value) => {
+                  const option = options[Number(value)]
+                  if (source && option)
+                    onChange({
+                      contractId: source.id,
+                      outcome: option.outcome,
+                      answerId: option.answerId,
+                    })
+                }}
+                className={
+                  source?.outcomeType === 'BINARY'
+                    ? 'w-fit'
+                    : 'w-full flex-wrap'
+                }
+                toggleClassName="!px-3 !py-1.5 text-sm text-left"
+              />
+            ) : (
+              <span className="text-ink-500 text-xs">
+                No unresolved outcomes available.
+              </span>
+            )}
+          </Col>
           <span className="text-ink-500 text-xs">
             This market resolves N/A automatically if the condition fails.
           </span>
         </Col>
       ) : (
-        <button
-          type="button"
-          onClick={() => setPicking(true)}
-          className="text-ink-500 hover:text-primary-700 border-ink-200 hover:border-primary-300 flex w-fit items-center gap-1.5 rounded-md border border-dashed px-2.5 py-1.5 text-xs font-medium"
-        >
-          <LinkIcon className="h-3.5 w-3.5" /> Make this market conditional
-        </button>
+        <Row className="items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setPicking(true)}
+            className="text-ink-500 hover:text-primary-700 border-ink-200 hover:border-primary-300 flex w-fit items-center gap-1.5 rounded-md border border-dashed px-2.5 py-1.5 text-xs font-medium"
+          >
+            <LinkIcon className="h-3.5 w-3.5" /> Make conditional
+          </button>
+          <ConditionalHelp />
+        </Row>
       )}
       <Modal open={picking} setOpen={setPicking} size="lg">
         <Col className="bg-canvas-0 gap-2 rounded-md p-4">
@@ -170,5 +191,22 @@ export function ConditionalMarketField(props: {
         </Col>
       </Modal>
     </>
+  )
+}
+
+function ConditionalHelp() {
+  return (
+    <Tooltip
+      text="A conditional market only resolves normally if the source market resolves to the selected outcome. If the condition fails, this market automatically resolves N/A. If the source is unresolved, the dependent resolution is undone."
+      showOnFocus
+    >
+      <button
+        type="button"
+        aria-label="How conditional markets work"
+        className="text-ink-400 hover:text-ink-700 flex items-center"
+      >
+        <QuestionMarkCircleIcon className="h-4 w-4" />
+      </button>
+    </Tooltip>
   )
 }

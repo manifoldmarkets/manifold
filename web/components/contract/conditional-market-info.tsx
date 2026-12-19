@@ -2,9 +2,9 @@ import { LinkIcon } from '@heroicons/react/solid'
 import { ReactNode, useMemo, useState } from 'react'
 import { Contract, contractPath, isMultiCpmm } from 'common/contract'
 import {
-  getConditionOptions,
+  getConditionOutcomeLabel,
   getConditionStatus,
-  MarketCondition,
+  StoredMarketCondition,
 } from 'common/conditional-market'
 import {
   getAnswerProbability,
@@ -19,37 +19,126 @@ import { useLiveContract } from 'web/hooks/use-contract'
 
 import { ConditionOverlayContext } from './condition-overlay-context'
 
-export function ConditionalMarketInfo(props: {
-  contract: Contract
-  children: ReactNode
-}) {
-  const { contract, children } = props
+export function useConditionalSource(contract: Contract) {
   const condition = contract.condition
-  const { data, error } = useAPIGetter(
+  const { data } = useAPIGetter(
     'markets-by-ids',
     { ids: condition ? [condition.contractId] : [] },
     undefined,
     undefined,
     !!condition
   )
-  const source = data?.find((c) => c.id === condition?.contractId)
-  if (!condition) return <>{children}</>
-  if (!source)
+  return data?.find((c) => c.id === condition?.contractId)
+}
+
+export function ConditionalMarketRule(props: {
+  contract: Contract
+  source?: Contract
+  placement: 'header' | 'description'
+}) {
+  const { contract, source, placement } = props
+  if (!contract.condition) return null
+  if (source && placement === 'header') {
+    return <LiveConditionalRule {...props} source={source} />
+  }
+  return <ConditionalRule {...props} />
+}
+
+function LiveConditionalRule(props: {
+  contract: Contract
+  source: Contract
+  placement: 'header' | 'description'
+}) {
+  const source = useLiveContract(props.source)
+  return <ConditionalRule {...props} source={source} />
+}
+
+function ConditionalRule(props: {
+  contract: Contract
+  source?: Contract
+  placement: 'header' | 'description'
+}) {
+  const { contract, source, placement } = props
+  const condition = contract.condition
+  if (!condition) return null
+  const displaySource = source ?? condition.source
+  const outcomeLabel = getConditionOutcomeLabel(source, condition)
+  const status = source ? getConditionStatus(source, condition) : undefined
+  return (
+    <Col
+      className={
+        placement === 'header'
+          ? 'border-primary-300 bg-canvas-50 mt-2 gap-1 rounded-lg border px-3 py-2.5'
+          : 'border-ink-200 bg-canvas-50 mb-3 gap-1 rounded-lg border px-3 py-3'
+      }
+    >
+      <Row className="items-center gap-1.5">
+        <LinkIcon className="text-primary-600 h-4 w-4 shrink-0" />
+        <span className="text-primary-700 text-sm font-semibold">
+          {placement === 'header'
+            ? 'Conditional market'
+            : 'Resolution condition'}
+        </span>
+        {placement === 'header' && (
+          <span className="text-ink-500 ml-auto text-xs">
+            {contract.conditionCancelled || status === 'failed'
+              ? 'Condition failed'
+              : status === 'met'
+              ? 'Condition met'
+              : 'Awaiting source resolution'}
+          </span>
+        )}
+      </Row>
+      <div className="text-ink-900 text-sm leading-relaxed">
+        Only resolves normally if{' '}
+        {displaySource ? (
+          <a
+            href={contractPath(displaySource)}
+            className="text-primary-700 font-semibold hover:underline"
+          >
+            {displaySource.question}
+          </a>
+        ) : (
+          <span className="font-semibold">the source market</span>
+        )}{' '}
+        resolves to <span className="font-bold">{outcomeLabel}</span>.{' '}
+        Otherwise, this market automatically resolves{' '}
+        <span className="font-bold">N/A</span>.
+      </div>
+      {placement === 'description' && (
+        <span className="text-ink-500 text-xs">
+          If the source resolution is undone, any dependent resolution is undone
+          as well.
+        </span>
+      )}
+    </Col>
+  )
+}
+
+export function ConditionalMarketInfo(props: {
+  contract: Contract
+  source?: Contract
+  children: ReactNode
+}) {
+  const { contract, source, children } = props
+  if (!contract.condition || !source) return <>{children}</>
+  if (contract.condition.outcome === 'CANCEL') {
     return (
       <>
-        <div className="border-ink-200 text-ink-500 rounded-lg border p-3 text-sm">
-          Conditional on another market ·{' '}
-          {contract.conditionCancelled
-            ? 'Resolved N/A'
-            : error || data
-            ? 'Source unavailable'
-            : 'Loading source…'}
-        </div>
+        <span className="text-ink-500 text-xs">
+          N/A is a cancellation outcome and has no traded probability to
+          overlay.
+        </span>
         {children}
       </>
     )
+  }
   return (
-    <ConditionDetails initial={source} condition={condition} child={contract}>
+    <ConditionDetails
+      initial={source}
+      condition={contract.condition}
+      child={contract}
+    >
       {children}
     </ConditionDetails>
   )
@@ -57,7 +146,7 @@ export function ConditionalMarketInfo(props: {
 
 function ConditionDetails(props: {
   initial: Contract
-  condition: MarketCondition
+  condition: StoredMarketCondition
   child: Contract
   children: ReactNode
 }) {
@@ -65,9 +154,6 @@ function ConditionDetails(props: {
   const source = useLiveContract(props.initial)
   const [overlay, setOverlay] = useState(false)
   const status = getConditionStatus(source, condition)
-  const outcome = getConditionOptions(source).find(
-    (o) => o.outcome === condition.outcome && o.answerId === condition.answerId
-  )
   const answerId =
     condition.answerId ?? (isMultiCpmm(source) ? condition.outcome : undefined)
   const invert = condition.outcome === 'NO'
@@ -123,36 +209,13 @@ function ConditionDetails(props: {
   }, [overlay, bets, source, answerId, invert, status, child.resolutionTime])
   return (
     <ConditionOverlayContext.Provider value={points}>
-      <Col className="border-ink-200 bg-canvas-0 gap-2 rounded-lg border p-3">
-        <Row className="items-start gap-2">
-          <LinkIcon className="text-primary-600 mt-0.5 h-5 w-5 shrink-0" />
-          <Col className="min-w-0 flex-1 gap-0.5">
-            <span className="text-ink-500 text-xs font-semibold">
-              Conditional on
-            </span>
-            <a
-              href={contractPath(source)}
-              className="text-primary-700 hover:underline font-semibold"
-            >
-              {source.question}
-            </a>
-            <span className="text-ink-700 text-sm">
-              Required outcome: <b>{outcome?.label ?? condition.outcome}</b>
-            </span>
-            <span className="text-ink-500 text-xs">
-              {status === 'pending'
-                ? 'Resolves N/A if this outcome does not occur.'
-                : status === 'met'
-                ? 'Condition met'
-                : 'Condition failed · resolves N/A'}
-            </span>
-          </Col>
-        </Row>
+      <Row className="flex-wrap items-center gap-x-3 gap-y-1">
         <Checkbox
           label="Overlay source probability"
           checked={overlay}
           toggle={setOverlay}
           className="text-xs"
+          disabled={source.visibility !== 'public'}
         />
         {overlay && (
           <span className="text-ink-500 text-xs">
@@ -163,7 +226,7 @@ function ConditionDetails(props: {
               : 'Dashed indigo line: required outcome probability'}
           </span>
         )}
-      </Col>
+      </Row>
       {children}
     </ConditionOverlayContext.Provider>
   )

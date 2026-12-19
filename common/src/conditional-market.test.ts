@@ -1,4 +1,4 @@
-import { Contract } from './contract'
+import { BinaryContract, Contract } from './contract'
 import { getConditionOptions, getConditionStatus } from './conditional-market'
 
 const binary = {
@@ -6,7 +6,7 @@ const binary = {
   mechanism: 'cpmm-1',
   outcomeType: 'BINARY',
   isResolved: false,
-} as Contract
+} as BinaryContract
 
 describe('conditional markets', () => {
   it('waits for the binary source and checks the exact outcome, including N/A', () => {
@@ -14,6 +14,7 @@ describe('conditional markets', () => {
     expect(getConditionOptions(binary).map((o) => o.outcome)).toEqual([
       'YES',
       'NO',
+      'CANCEL',
     ])
     expect(getConditionStatus(binary, condition)).toBe('pending')
     expect(
@@ -22,7 +23,7 @@ describe('conditional markets', () => {
         condition
       )
     ).toBe('met')
-    for (const resolution of ['NO', 'MKT', 'CANCEL'])
+    for (const resolution of ['NO', 'MKT', 'CANCEL'] as const)
       expect(
         getConditionStatus(
           { ...binary, isResolved: true, resolution },
@@ -35,6 +36,29 @@ describe('conditional markets', () => {
         condition
       )
     ).toBe('pending')
+  })
+
+  it('allows N/A to be the required source outcome', () => {
+    const condition = { contractId: binary.id, outcome: 'CANCEL' }
+    expect(getConditionStatus(binary, condition)).toBe('pending')
+    expect(
+      getConditionStatus(
+        { ...binary, isResolved: true, resolution: 'CANCEL' },
+        condition
+      )
+    ).toBe('met')
+    expect(
+      getConditionStatus(
+        { ...binary, isResolved: true, resolution: 'YES' },
+        condition
+      )
+    ).toBe('failed')
+    expect(
+      getConditionStatus(
+        { ...binary, isResolved: true, resolution: 'CANCEL', deleted: true },
+        condition
+      )
+    ).toBe('met')
   })
 
   it('requires the selected linked answer to receive a full resolution', () => {
@@ -50,6 +74,17 @@ describe('conditional markets', () => {
       ],
     } as unknown as Contract
     const condition = { contractId: market.id, outcome: 'a' }
+    expect(getConditionOptions(market)).toContainEqual({
+      outcome: 'CANCEL',
+      label: 'N/A',
+      answerId: undefined,
+    })
+    expect(
+      getConditionStatus(
+        { ...market, resolution: 'CANCEL' },
+        { contractId: market.id, outcome: 'CANCEL' }
+      )
+    ).toBe('met')
     expect(
       getConditionStatus(
         { ...market, resolutions: { a: 100 } } as Contract,
@@ -73,8 +108,16 @@ describe('conditional markets', () => {
       answers: [
         { id: 'a', text: 'A', resolution: 'NO', resolutionTime: 1 },
         { id: 'b', text: 'B' },
+        { id: 'c', text: 'C', resolution: 'CANCEL', resolutionTime: 1 },
       ],
     } as unknown as Contract
+    expect(
+      getConditionStatus(market, {
+        contractId: market.id,
+        answerId: 'c',
+        outcome: 'CANCEL',
+      })
+    ).toBe('met')
     expect(
       getConditionStatus(market, {
         contractId: market.id,

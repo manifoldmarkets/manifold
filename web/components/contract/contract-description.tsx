@@ -15,6 +15,7 @@ import { LogoIcon } from '../icons/logo-icon'
 import { Row } from '../layout/row'
 import { CollapsibleContent } from '../widgets/collapsible-content'
 import { PendingClarifications } from './pending-clarifications'
+import { ConditionalMarketRule } from './conditional-market-info'
 import { CreatorBannedFromBettingInfo } from './creator-banned-from-betting-info'
 import { MnxTradeCta } from '../perps/mnx-cta'
 import { ModActionBadge } from '../moderation/mod-action'
@@ -26,6 +27,7 @@ export function ContractDescription(props: {
   description: string | JSONContent
   creatorBannedFromBetting?: boolean
   contract: Contract
+  conditionalSource?: Contract
 }) {
   const {
     contractId,
@@ -34,6 +36,7 @@ export function ContractDescription(props: {
     description,
     creatorBannedFromBetting,
     contract,
+    conditionalSource,
   } = props
 
   const isModOrAdmin = useAdminOrMod()
@@ -43,6 +46,11 @@ export function ContractDescription(props: {
   return (
     <>
       <div className="mb-2 mt-6">
+        <ConditionalMarketRule
+          contract={contract}
+          source={conditionalSource}
+          placement="description"
+        />
         {isCreator || isModOrAdmin ? (
           <EditableDescription
             contractId={contractId}

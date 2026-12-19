@@ -1093,6 +1093,15 @@ export const API = (_apiTypeCheck = {
     returns: {} as LiteMarket,
     props: createMarketProps,
   },
+  'conditional-market': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    returns: {} as LiteMarket,
+    props: createMarketProps.and(
+      z.object({ condition: marketConditionSchema })
+    ),
+  },
   'market/:contractId/update': {
     method: 'POST',
     visibility: 'public',

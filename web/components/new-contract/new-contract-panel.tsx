@@ -1044,7 +1044,12 @@ export function NewContractPanel(props: {
       })
 
       // Call API to create market
-      const result = await api('market', payload)
+      // A distinct route prevents older API deployments from silently stripping
+      // the condition and creating an ordinary market.
+      const result = await api(
+        formState.condition ? 'conditional-market' : 'market',
+        payload
+      )
 
       // Clear form state and editor autosave
       localStorage.removeItem('new-contract-form')
@@ -1080,7 +1085,13 @@ export function NewContractPanel(props: {
       }
     } catch (error: any) {
       console.error('Error creating market:', error)
-      toast.error(error.message || 'Failed to create market')
+      toast.error(
+        formState.condition &&
+          (error.code === 404 ||
+            /requested route.*conditional-market/i.test(error.message))
+          ? 'Conditional market creation is unavailable on this backend. Your market was not created.'
+          : error.message || 'Failed to create market'
+      )
       setIsSubmitting(false)
     }
   }
@@ -1199,31 +1210,33 @@ export function NewContractPanel(props: {
           </Col>
         )}
 
-        {/* The market this one is about */}
-        <LinkedMarketField
-          contractId={formState.linkedToContractId}
-          relation={formState.linkRelation}
-          closeTimeState={formState}
-          onChange={(link) => {
-            setFormState((prev) => selectLinkedMarket(prev, link))
-          }}
-          onParentLoaded={(parent) => {
-            // Preview the default; the API copies it once under the parent lock.
-            if (applyLinkedMarketCloseTime(formState, parent) === formState)
-              return
-            setFormState((prev) => applyLinkedMarketCloseTime(prev, parent))
-            setHasLowConfidenceCloseDate(false)
-          }}
-        />
-
-        {(formState.outcomeType === 'BINARY' ||
-          (formState.outcomeType === 'MULTIPLE_CHOICE' &&
-            formState.shouldAnswersSumToOne)) && (
-          <ConditionalMarketField
-            condition={formState.condition}
-            onChange={(condition) => updateField('condition', condition)}
+        {/* Market links and conditions */}
+        <Row className="flex-wrap items-start gap-2">
+          <LinkedMarketField
+            contractId={formState.linkedToContractId}
+            relation={formState.linkRelation}
+            closeTimeState={formState}
+            onChange={(link) => {
+              setFormState((prev) => selectLinkedMarket(prev, link))
+            }}
+            onParentLoaded={(parent) => {
+              // Preview the default; the API copies it once under the parent lock.
+              if (applyLinkedMarketCloseTime(formState, parent) === formState)
+                return
+              setFormState((prev) => applyLinkedMarketCloseTime(prev, parent))
+              setHasLowConfidenceCloseDate(false)
+            }}
           />
-        )}
+
+          {(formState.outcomeType === 'BINARY' ||
+            (formState.outcomeType === 'MULTIPLE_CHOICE' &&
+              formState.shouldAnswersSumToOne)) && (
+            <ConditionalMarketField
+              condition={formState.condition}
+              onChange={(condition) => updateField('condition', condition)}
+            />
+          )}
+        </Row>
 
         {/* Preview */}
         <div className="relative">

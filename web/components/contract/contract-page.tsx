@@ -1,4 +1,8 @@
-import { ConditionalMarketInfo } from './conditional-market-info'
+import {
+  ConditionalMarketInfo,
+  ConditionalMarketRule,
+  useConditionalSource,
+} from './conditional-market-info'
 import { StarIcon, XIcon } from '@heroicons/react/solid'
 import { useContractBets } from 'client-common/hooks/use-bets'
 import { getMultiBetPointsFromBets } from 'client-common/lib/choice'
@@ -114,6 +118,7 @@ export function ContractPageContent(props: ContractParams) {
   const { contract: liveContract, hasLoaded } = useLiveContractWithStatus(
     props.contract
   )
+  const conditionalSource = useConditionalSource(liveContract)
   // The server renders a big market with only its top answers; the rest arrive
   // with the live contract. Until then a duplicate would copy only those
   const hasAllAnswers = hasAllAnswersForCopy(
@@ -420,6 +425,11 @@ export function ContractPageContent(props: ContractParams) {
                     }
                   />
                 </div>
+                <ConditionalMarketRule
+                  contract={liveContract}
+                  source={conditionalSource}
+                  placement="header"
+                />
               </Col>
               <Row className="text-ink-600 flex-wrap items-center justify-between gap-y-1 text-sm">
                 <AuthorInfo
@@ -444,7 +454,10 @@ export function ContractPageContent(props: ContractParams) {
               <SportsGameSummary contract={liveContract} />
               <Col className="gap-2">
                 <AnswerBetTrackingLocationContext.Provider value="contract page answer">
-                  <ConditionalMarketInfo contract={liveContract}>
+                  <ConditionalMarketInfo
+                    contract={liveContract}
+                    source={conditionalSource}
+                  >
                     <ContractOverview
                       contract={liveContract}
                       key={liveContract.id} // reset state when switching play vs cash
@@ -574,6 +587,7 @@ export function ContractPageContent(props: ContractParams) {
                 creatorId={props.contract.creatorId}
                 isSweeps={isCashContract}
                 description={description}
+                conditionalSource={conditionalSource}
                 creatorBannedFromBetting={liveContract.creatorBannedFromBetting}
                 contract={liveContract}
               />
@@ -601,6 +615,7 @@ export function ContractPageContent(props: ContractParams) {
                 creatorId={props.contract.creatorId}
                 isSweeps={isCashContract}
                 description={description}
+                conditionalSource={conditionalSource}
                 creatorBannedFromBetting={liveContract.creatorBannedFromBetting}
                 contract={liveContract}
               />

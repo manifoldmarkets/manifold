@@ -1,5 +1,6 @@
 import {
   getConditionOptions,
+  getConditionOutcomeLabel,
   getConditionStatus,
 } from 'common/conditional-market'
 import { onCreateMarket } from 'api/helpers/on-create-market'
@@ -333,6 +334,7 @@ export async function createMarketHelper(body: Body, auth: AuthedUser) {
   return await enqueueCreation(async () => {
     return pg.tx(async (tx) => {
       let closeTime = defaultCloseTime
+      let storedCondition: Contract['condition']
       const sourceIds = [condition?.contractId, linkedToContractId].filter(
         (id): id is string => !!id
       )
@@ -355,6 +357,15 @@ export async function createMarketHelper(body: Body, auth: AuthedUser) {
             400,
             'Select a public mana market with an unresolved outcome.'
           )
+        storedCondition = {
+          ...condition,
+          source: {
+            question: source.question,
+            creatorUsername: source.creatorUsername,
+            slug: source.slug,
+            outcomeLabel: getConditionOutcomeLabel(source, condition),
+          },
+        }
         // Write the source row so a concurrent serializable resolution sees the
         // new child or must retry, even if its snapshot predates this insert.
         await tx.none('update contracts set data = data where id = $1', [
@@ -489,7 +500,7 @@ export async function createMarketHelper(body: Body, auth: AuthedUser) {
         })
         if (childError) throw new APIError(400, childError)
       }
-      if (condition) contract.condition = condition
+      if (storedCondition) contract.condition = storedCondition
       const nativeColumns = nativeContractColumnsArray.filter(
         (column) => column !== 'data'
       )

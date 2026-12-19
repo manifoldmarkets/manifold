@@ -71,7 +71,7 @@ export type Contract<T extends AnyContractType = AnyContractType> = {
   closeTime?: number // When no more trading is allowed
   deleted?: boolean // If true, don't show market anywhere.
 
-  condition?: import('./conditional-market').MarketCondition
+  condition?: import('./conditional-market').StoredMarketCondition
   conditionCancelled?: boolean
   conditionCloseTime?: number
   isResolved: boolean
