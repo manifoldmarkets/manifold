@@ -485,7 +485,10 @@ export default function WelcomeTips({ replay = false }: { replay?: boolean }) {
       ? 'discover'
       : undefined
   const nextTarget =
-    follow && !claimed.current.has(follow) && !events?.includes(follow)
+    follow &&
+    remainingTips([...(events ?? []), ...Array.from(claimed.current)]).includes(
+      follow
+    )
       ? follow === 'discover'
         ? active.example && marketShortcut(active.example)
         : findAnchor(follow) ?? anchors(follow)[0]

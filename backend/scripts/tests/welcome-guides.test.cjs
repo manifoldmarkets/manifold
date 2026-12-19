@@ -291,3 +291,62 @@ test('returns ignore background, account transitions and repeat views', async ()
   )
   await act(async () => root.unmount())
 })
+
+test('Next no longer promises a shortcut completed in another tab', async () => {
+  const noop = () => null
+  const WelcomeTips = load(
+    'web/components/onboarding/welcome-tips.tsx',
+    {
+      ...shared,
+      '@floating-ui/react': {
+        useFloating: () => ({ refs: { setFloating: noop } }),
+        FloatingArrow: noop,
+        arrow: noop,
+        offset: noop,
+        flip: noop,
+        shift: noop,
+      },
+      'react-icons/lu': { LuLineChart: noop, LuArrowRight: noop },
+      'react-dom': require('react-dom'),
+      clsx: { default: () => '' },
+      'next/router': { useRouter: () => ({ pathname: '/browse' }) },
+      'web/components/contract/answer-format-details': { answerFormats: {} },
+      'web/lib/api/api': { api: async () => ({ recorded: true }) },
+      './tips-replay': {},
+      './market-tip': { chooseMarketExample, marketShortcut },
+      './welcome-tips.module.css': { default: { target: 'target' } },
+    },
+    {
+      document,
+      window,
+      setTimeout,
+      clearTimeout,
+      MutationObserver: window.MutationObserver,
+      requestAnimationFrame: window.requestAnimationFrame,
+      cancelAnimationFrame: window.cancelAnimationFrame,
+    }
+  ).default
+  const feed = document.createElement('div')
+  document.body.append(feed)
+  const { question } = feedRow(feed, 'moon', 0, 120)
+  const root = createRoot(document.createElement('div'))
+  const render = async (...seen) => {
+    state.account = { ...account('b'), welcomeTips: ['start', ...seen] }
+    await act(async () => root.render(h(WelcomeTips)))
+  }
+  try {
+    await render()
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 350)))
+    const label = () =>
+      document.querySelector('aside button:last-child')?.textContent.trim()
+    assert.equal(label(), 'Next')
+    for (const seen of ['bet', 'sides']) {
+      await render('market', seen)
+      assert.equal(question.hasAttribute('data-welcome-active'), true)
+      assert.equal(label(), 'Got it')
+    }
+  } finally {
+    await act(async () => root.unmount())
+    feed.remove()
+  }
+})
