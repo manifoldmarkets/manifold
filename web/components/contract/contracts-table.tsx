@@ -35,6 +35,7 @@ import { SweepiesCoin } from 'web/public/custom-components/sweepiesCoin'
 import { ContractMinibar } from '../charts/minibar'
 import { Col } from '../layout/col'
 import { Row } from '../layout/row'
+import { marketTipProps } from '../onboarding/market-tip'
 import { BinaryContractOutcomeLabel } from '../outcome-label'
 import { MarketTitleLabel } from './market-title-label'
 import { UserHovercard } from '../user/user-hovercard'
@@ -239,6 +240,7 @@ export function ContractRow(props: {
     <Col className=" w-full sm:mb-0.5">
       <Link
         href={contractPath(contract)}
+        {...marketTipProps(contract)}
         onClick={(e) => {
           onTrackClick?.()
           if (!onClick) {
