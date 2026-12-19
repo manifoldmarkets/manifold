@@ -1,6 +1,11 @@
 import { HOUSE_LIQUIDITY_PROVIDER_ID } from 'common/antes'
 import { BANNED_TRADING_USER_IDS, BOT_USERNAMES } from 'common/envs/constants'
-import type { WrappedMatch, WrappedPerson, WrappedStats } from 'common/wrapped'
+import type {
+  WrappedMarketRef,
+  WrappedMatch,
+  WrappedPerson,
+  WrappedStats,
+} from 'common/wrapped'
 import type { SupabaseDirectClient } from './init'
 
 export const peerFilters = {
@@ -127,11 +132,17 @@ type Identity = Pick<WrappedPerson, 'username' | 'name' | 'avatarUrl'> & {
   id: string
 }
 
-export async function withWrappedPeers(
+// Works on stored stats (market ids only) and on read stats alike: only the
+// ally and rival change.
+export async function withWrappedPeers<
+  Stats extends WrappedStats<WrappedMatch, WrappedMarketRef>
+>(
   pg: SupabaseDirectClient,
   user: string,
-  stats: WrappedStats<WrappedMatch>
-): Promise<WrappedStats> {
+  stats: Stats
+): Promise<
+  Omit<Stats, 'ally' | 'rival'> & Pick<WrappedStats, 'ally' | 'rival'>
+> {
   const ids = [stats.ally?.userId, stats.rival?.userId].filter(
     (id): id is string => !!id
   )

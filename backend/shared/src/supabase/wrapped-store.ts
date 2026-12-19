@@ -10,7 +10,7 @@ import {
 } from './wrapped'
 
 // Bump for formula/state changes or to repair historical re-resolutions.
-export const WRAPPED_VERSION = 2
+export const WRAPPED_VERSION = 3
 const COMMIT_LAG_MS = 15 * MINUTE_MS
 const configuredLimit = Number(process.env.WRAPPED_FULL_CONCURRENCY)
 const fullLimit =

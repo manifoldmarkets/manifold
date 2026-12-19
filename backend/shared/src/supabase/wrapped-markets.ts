@@ -1,15 +1,20 @@
-import type { WrappedMarket, WrappedMatch, WrappedStats } from 'common/wrapped'
+import type {
+  WrappedMarket,
+  WrappedMarketRef,
+  WrappedMatch,
+  WrappedStats,
+} from 'common/wrapped'
 import type { SupabaseDirectClient } from './init'
 
 type Current = Omit<WrappedMarket, 'contractId'> & { id: string }
 
-// Stored highlights keep the market's id. Read the question, slug and creator
-// username again on every read, so renames and anonymized creators never come
+// Stored highlights keep only the market's id. Read the question, slug and
+// creator username on every read, so renames and anonymized creators never come
 // back from a stored snapshot. Drop any highlight whose market is no longer
 // public, was deleted, has no slug to link to, or has no id.
 export async function withCurrentMarkets(
   pg: SupabaseDirectClient,
-  stats: WrappedStats<WrappedMatch>
+  stats: WrappedStats<WrappedMatch, WrappedMarketRef>
 ): Promise<WrappedStats<WrappedMatch>> {
   const { favorite, best, worst, longshot, biggestCreation } = stats
   const ids = [favorite, best, worst, longshot, biggestCreation]
@@ -25,7 +30,9 @@ export async function withCurrentMarkets(
       )
     : []
   const byId = new Map(rows.map((row) => [row.id, row]))
-  const current = <M extends WrappedMarket>(market: M | null): M | null => {
+  const current = <M extends WrappedMarketRef>(
+    market: M | null
+  ): (M & WrappedMarket) | null => {
     const row = market?.contractId ? byId.get(market.contractId) : undefined
     if (!market || !row) return null
     const { question, slug, creatorUsername } = row

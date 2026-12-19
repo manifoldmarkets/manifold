@@ -220,11 +220,16 @@ it('merges the half-open windows exactly, including leap day, late resolutions a
     trades: 7,
     volume: 15,
     picks: { correct: 4, total: 4, expected: 0.25 },
-    best: { slug: 'late', rank: 2 },
-    longshot: { slug: 'late', price: 0.012 },
-    favorite: { slug: 'favorite', trades: 3 },
+    best: { contractId: 'late', rank: 2 },
+    longshot: { contractId: 'late', price: 0.012 },
+    favorite: { contractId: 'favorite', trades: 3 },
     bonuses: { total: 0.3, payments: 2 },
   })
+  // Stored highlights carry the id only: no question, slug or creator name.
+  const { favorite, best, worst, longshot, biggestCreation } = full.stats
+  for (const market of [favorite, best, worst, longshot, biggestCreation])
+    for (const key of ['question', 'slug', 'creatorUsername'])
+      expect(market ?? {}).not.toHaveProperty(key)
   const splits = [
     Date.UTC(2024, 0, 1, 8),
     Date.UTC(2024, 1, 29, 8),

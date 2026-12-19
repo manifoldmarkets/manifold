@@ -58,8 +58,10 @@ export function wrappedPeriodDays(year: number, end: string) {
   return 1 + (date - Date.UTC(year, 0, 1)) / DAY_MS
 }
 
-export type WrappedMarket = {
-  contractId: string
+// Stored snapshots keep only the market id. The API adds the question, slug
+// and creator username from the live tables on every read.
+export type WrappedMarketRef = { contractId: string }
+export type WrappedMarket = WrappedMarketRef & {
   question: string
   slug: string
   creatorUsername: string
@@ -74,7 +76,10 @@ export type WrappedPerson = WrappedMatch & {
   avatarUrl: string
 }
 
-export type WrappedStats<Peer extends WrappedMatch = WrappedPerson> = {
+export type WrappedStats<
+  Peer extends WrappedMatch = WrappedPerson,
+  Market extends WrappedMarketRef = WrappedMarket
+> = {
   ally: Peer | null
   rival: Peer | null
   year: number
@@ -98,14 +103,14 @@ export type WrappedStats<Peer extends WrappedMatch = WrappedPerson> = {
   days: number
   streak: number
   busiestDay: { day: string; trades: number } | null
-  favorite: (WrappedMarket & { trades: number }) | null
+  favorite: (Market & { trades: number }) | null
   topics: { name: string; markets: number }[]
   portfolioChange: number | null
   wins: number
   losses: number
-  best: (WrappedMarket & { profit: number } & Rank) | null
-  worst: (WrappedMarket & { profit: number }) | null
-  longshot: (WrappedMarket & { price: number; side: 'YES' | 'NO' }) | null
+  best: (Market & { profit: number } & Rank) | null
+  worst: (Market & { profit: number }) | null
+  longshot: (Market & { price: number; side: 'YES' | 'NO' }) | null
   league:
     | ({
         season: number
@@ -115,7 +120,7 @@ export type WrappedStats<Peer extends WrappedMatch = WrappedPerson> = {
       } & Rank)
     | null
   created: number
-  biggestCreation: (WrappedMarket & { traders: number }) | null
+  biggestCreation: (Market & { traders: number }) | null
   comments: number
   likesReceived: number
   posts: number
@@ -152,7 +157,9 @@ export function tradingCalendar(days: TradingDay[]) {
   return { months, days: days.length, trades, streak, busiestDay }
 }
 
-export function hasWrappedActivity(s: WrappedStats<WrappedMatch>) {
+export function hasWrappedActivity(
+  s: WrappedStats<WrappedMatch, WrappedMarketRef>
+) {
   return Boolean(
     s.ally ||
       s.rival ||
@@ -171,7 +178,7 @@ export function hasWrappedActivity(s: WrappedStats<WrappedMatch>) {
   )
 }
 
-export function tradingStyle(s: WrappedStats<WrappedMatch>) {
+export function tradingStyle(s: WrappedStats<WrappedMatch, WrappedMarketRef>) {
   const buys = s.yes + s.no
   if (s.created && s.created * 5 >= s.markets)
     return {

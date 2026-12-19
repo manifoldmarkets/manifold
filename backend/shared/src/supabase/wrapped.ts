@@ -3,12 +3,13 @@ import {
   tradingCalendar,
   wrappedPeriod,
   WrappedStats,
+  WrappedMarketRef,
   WrappedMatch,
   WRAPPED_TIME_ZONE,
 } from 'common/wrapped'
 import { peerColumns, peerCtes, peerFilters } from './wrapped-peers'
 
-export type StoredWrappedStats = WrappedStats<WrappedMatch>
+export type StoredWrappedStats = WrappedStats<WrappedMatch, WrappedMarketRef>
 
 // Decimal accumulators stay in Postgres numeric precision between refreshes.
 // Never expose this state (which includes contract and bet IDs) to the client.
@@ -263,16 +264,15 @@ creations as (
 biggest as (
   select * from creations order by traders desc, contract_id limit 1
 ),
--- Only hydrate questions for the selected highlights, never ship contract blobs.
+-- Store only the id of each highlight. get-wrapped reads the question, slug
+-- and creator again on every request, so no names are kept in user_wrapped.
 details as (
-  select c.id as contract_id, jsonb_build_object(
-    'contractId', c.id, 'question', c.question, 'slug', c.slug, 'creatorUsername', u.username
-  ) as market
+  select c.id as contract_id, jsonb_build_object('contractId', c.id) as market
   from (
     select contract_id from favorite union select contract_id from best
     union select contract_id from worst union select contract_id from longshot
     union select contract_id from biggest
-  ) ids join contracts c on c.id = ids.contract_id join users u on c.creator_id = u.id
+  ) ids join contracts c on c.id = ids.contract_id
   where c.slug is not null and c.question is not null
 ),
 -- Portfolio history uses UTC timestamps without a zone. Carry the last
