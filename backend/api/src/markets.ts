@@ -75,13 +75,12 @@ export const getMarketsSql = (args: {
   groupId: string | undefined
 }) => {
   const { sortColumn, order, beforeVal, limit, userId, groupId } = args
-  // `desc nulls last` is an order no index on these columns gives, so the
-  // default listing (newest first) read and sorted every public market for
-  // each page. created_time is never null in practice. Leaving nulls out says
-  // so to the planner, which can then walk contracts_created_time and stop at
-  // the limit, and it keeps a null from ever sorting first. The other sort
-  // columns do hold nulls, which must stay last, so they keep the clause.
-  const newestFirst = sortColumn === 'created_time' && order === 'desc'
+  // Only the unfiltered newest-first listing walks contracts_created_time
+  // directly. Leaving out nulls (none in practice) lets it stop at the limit
+  // without sorting every public market. For a quiet topic or creator that
+  // walk could pass many unrelated markets, so keep the old order there.
+  const newestFirst =
+    sortColumn === 'created_time' && order === 'desc' && !groupId && !userId
 
   return renderSql(
     select('contracts.data'),

@@ -1,8 +1,8 @@
 // GET /v0/markets lists public markets, newest first unless asked otherwise.
 // It ordered by `created_time desc nulls last`, an order the index on
 // created_time (desc, so nulls first) can't give: each page read and sorted
-// every public market. The newest-first listing now leaves nulls out and
-// orders by `created_time desc`, which the index gives directly.
+// every public market. The unfiltered newest-first listing now leaves nulls
+// out and orders by `created_time desc`, which the index gives directly.
 //
 // The statements run here on an in-memory PostgreSQL with the prod index.
 import { PGlite } from '@electric-sql/pglite'
@@ -164,8 +164,11 @@ describe('newest first', () => {
   })
 })
 
-describe('every other order', () => {
+describe('filtered listings and other orders', () => {
   const others: Partial<Args>[] = [
+    { groupId: 'topic' },
+    { userId: 'other' },
+    { groupId: 'topic', userId: 'other' },
     { order: 'asc' },
     { sortColumn: 'last_updated_time' },
     { sortColumn: 'last_updated_time', order: 'asc' },
