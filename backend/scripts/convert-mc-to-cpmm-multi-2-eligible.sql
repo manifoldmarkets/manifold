@@ -113,7 +113,9 @@ select
   s.others > 0 as has_other,
   round(s.min_prob, 6) as min_prob,
   round(s.max_prob, 6) as max_prob,
-  (s.prob_sum - 1)::float8 as prob_sum_error
+  -- Kept exact: a miss under a double's range (2e-400) would fail a cast to
+  -- float8 and with it the whole query.
+  s.prob_sum - 1 as prob_sum_error
 from
   open_markets m
   -- One market's answers at a time, by answer_contract_id.

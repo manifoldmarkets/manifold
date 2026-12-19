@@ -2817,6 +2817,16 @@ describe('the eligibility query', () => {
     await seedMarket('good6', {
       probs: [0.5, ...range(119).map(() => 0.5 / 119)],
     })
+    // Probabilities whose sum misses 1 by 2e-400 in decimals, which a double
+    // can't hold: the query must still run, and list it.
+    await seedMarket('good7', {
+      probs: [0.000001, 0.5, 0.499999],
+      answers: {
+        0: { pool_yes: 999999, pool_no: 1, prob: '-1e-400' },
+        1: { pool_yes: 1, pool_no: `1.${'0'.repeat(399)}9`, prob: 0.5 },
+        2: { pool_yes: 500001, pool_no: 499999, prob: 0.499999 },
+      },
+    })
     for (const [n, [, , seed]] of REFUSED_ROWS.entries()) await seed(`r${n}`)
 
     const eligible: string[] = []
@@ -2828,6 +2838,7 @@ describe('the eligibility query', () => {
       'good4',
       'good5',
       'good6',
+      'good7',
       ...REFUSED_ROWS.map((_, n) => `r${n}`),
     ]) {
       const report = await dryRun(id)
@@ -2845,6 +2856,7 @@ describe('the eligibility query', () => {
       'good4',
       'good5',
       'good6',
+      'good7',
     ])
     const sqlIds = await listed()
     expect(sqlIds).toEqual(expect.arrayContaining(eligible))
