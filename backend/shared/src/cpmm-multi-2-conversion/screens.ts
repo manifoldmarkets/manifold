@@ -1384,12 +1384,16 @@ const screenIndependentAnswers = (
   // a whole-market add and the drizzle by a null resolution in SQL: only rows
   // where all three agree count the same open answers everywhere.
   // Set means not null, here and in the eligibility query. A resolution time
-  // of 0, the epoch, is refused as well: settlement reads it as unset.
+  // of 0, the epoch, is refused as well: settlement reads it as unset. So is
+  // one that isn't a finite number: Postgres's 'infinity', or a date past
+  // what JavaScript can hold, reads as NaN, which settlement also reads as
+  // unset while payouts count the answer resolved.
   const inconsistent = answers.filter(
     (a) =>
       (a.resolution != null && !a.resolution) ||
       (a.resolution != null) !== (a.resolutionTime != null) ||
-      a.resolutionTime === 0
+      (a.resolutionTime != null &&
+        (!Number.isFinite(a.resolutionTime) || a.resolutionTime === 0))
   )
   if (inconsistent.length > 0)
     refuse(

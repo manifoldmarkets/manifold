@@ -133,12 +133,17 @@ from
       -- A resolution and a resolution time that don't agree, or a
       -- resolution that is the empty string: payouts, settlement and the
       -- drizzle would count different answers open. A resolution time at
-      -- the epoch too: settlement reads it as unset.
+      -- the epoch too: settlement reads it as unset. And one the script
+      -- reads as NaN: 'infinity', or a date past JavaScript's range
+      -- (8.64e15 ms either side of the epoch; a second's margin keeps the
+      -- query from dropping a market the script takes).
       count(*) filter (
         where
           a.resolution = ''
           or (a.resolution is null) <> (a.resolution_time is null)
           or a.resolution_time = to_timestamp(0)
+          or not isfinite(a.resolution_time)
+          or abs(extract(epoch from a.resolution_time)) > 8.64e12 + 1
       ) as inconsistent_resolutions,
       -- A pool side, open or resolved, that is missing or below
       -- CONVERSION_MIN_POOL_SIDE: an unresolved answer is priced from it.
