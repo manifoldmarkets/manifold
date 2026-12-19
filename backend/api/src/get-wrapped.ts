@@ -1,4 +1,5 @@
 import { createSupabaseDirectClient } from 'shared/supabase/init'
+import { withCurrentMarkets } from 'shared/supabase/wrapped-markets'
 import { withWrappedPeers } from 'shared/supabase/wrapped-peers'
 import { getStoredWrapped } from 'shared/supabase/wrapped-store'
 import {
@@ -31,5 +32,6 @@ export const getWrapped: APIHandler<'get-wrapped'> = async ({ year }, auth) => {
   }
   if ('status' in result && result.status === 'failed')
     throw new APIError(503, 'Couldn’t prepare Wrapped. Try again in a moment.')
-  return 'status' in result ? result : withWrappedPeers(pg, auth.uid, result)
+  if ('status' in result) return result
+  return withWrappedPeers(pg, auth.uid, await withCurrentMarkets(pg, result))
 }

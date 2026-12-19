@@ -6,7 +6,13 @@ import * as pgPromise from 'pg-promise'
 import { HOUSE_LIQUIDITY_PROVIDER_ID } from 'common/antes'
 import { BOT_USERNAMES, BANNED_TRADING_USER_IDS } from 'common/envs/constants'
 import { withWrappedPeers } from './wrapped-peers'
-import { hasWrappedActivity, tradingStyle } from 'common/wrapped'
+import { withCurrentMarkets } from './wrapped-markets'
+import {
+  hasWrappedActivity,
+  tradingStyle,
+  WrappedMatch,
+  WrappedStats,
+} from 'common/wrapped'
 import type { SupabaseDirectClientTimeout } from './init'
 import { getStoredWrapped } from './wrapped-store'
 import {
@@ -687,4 +693,55 @@ it('skips ineligible leaders and rechecks identities, blocks and bans on a store
     insert into user_bans values ('other','posting',null,null);
   `)
   expect(await read()).toMatchObject({ ally: null, rival: null })
+})
+
+it('reads market questions and creators fresh and drops markets that left public', async () => {
+  await db.exec(`
+    insert into users(id,username) values ('maker','maker');
+    insert into contracts(id,slug,question,creator_id,visibility,deleted) values
+      ('fresh1','fresh-one','Old question?','maker','public',false),
+      ('fresh2','fresh-two','Two?','maker','public',false),
+      ('fresh3','fresh-three','Three?','maker','public',false);
+  `)
+  const market = (slug: string) => ({
+    question: 'Stored?',
+    slug,
+    creatorUsername: 'maker',
+  })
+  const stats = {
+    year: 2026,
+    ally: null,
+    rival: null,
+    favorite: { ...market('fresh-one'), trades: 3 },
+    best: { ...market('fresh-two'), profit: 5, rank: 1, total: 2 },
+    worst: { ...market('fresh-three'), profit: -5 },
+    longshot: null,
+    biggestCreation: null,
+  } as unknown as WrappedStats<WrappedMatch>
+  const pool = {
+    manyOrNone: async (sql: string, params: unknown) =>
+      (await db.query(pgp.as.format(sql, params))).rows,
+  } as unknown as SupabaseDirectClientTimeout
+  await db.exec(`
+    update users set username='deleted_Zz9yX8wV' where id='maker';
+    update contracts set question='New question?' where id='fresh1';
+    update contracts set visibility='unlisted' where id='fresh2';
+    update contracts set deleted=true where id='fresh3';
+  `)
+  const read = await withCurrentMarkets(pool, stats)
+  expect(read.favorite).toEqual({
+    question: 'New question?',
+    slug: 'fresh-one',
+    creatorUsername: 'deleted_Zz9yX8wV',
+    trades: 3,
+  })
+  expect(read).toMatchObject({ best: null, worst: null, longshot: null })
+  expect(
+    await withCurrentMarkets(pool, {
+      ...stats,
+      favorite: null,
+      best: null,
+      worst: null,
+    })
+  ).toMatchObject({ favorite: null })
 })
