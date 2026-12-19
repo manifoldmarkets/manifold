@@ -30,9 +30,10 @@ market:
 
 Single-answer buys, sales and limit-order fills price the same while the
 pools, `p`s, orders and balances are what they would have been unconverted.
-New liquidity is where they part first. `cpmm-multi-1` throws part of a
-deposit away when it puts it in the pools; `cpmm-multi-2` doesn't, and on a
-linked market it also keeps LP shares and deploys a new provider's deposit on
+New liquidity is where they part first. To hold an answer's price,
+`cpmm-multi-1` can throw part of a deposit away as it puts it in the pools
+(none on a pool at 50%); `cpmm-multi-2` never does, and on a linked market it
+also keeps LP shares and deploys a new provider's deposit on
 its own schedule. So after an add the pools (and so fills and provider
 payouts) can differ from `cpmm-multi-1`'s while every `p` is still 0.5. That
 is the point of converting. The conversion itself moves no mana.
