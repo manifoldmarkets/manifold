@@ -1,3 +1,4 @@
+import { formatAiOdds } from './ai-hub'
 import { escapeRegExp, groupBy, sortBy, uniq } from 'lodash'
 
 export const COMMODITIES_PATH = '/commodities'
@@ -316,3 +317,97 @@ export const weeklyMovers = (markets: CommodityMarket[]) =>
     (m) => -m.traders,
     (m) => m.id
   )
+
+// Short headlines are only valid for the exact question they describe.
+// Fall back to the full list if a creator edits the wording or a market closes.
+const headlines = [
+  [
+    'Will the price of oil reach $150 before the end of 2026?',
+    'Oil',
+    'Reach $150 in 2026',
+  ],
+  ['Gold above $6k in 2026?', 'Gold', 'Above $6,000 in 2026'],
+  [
+    'CATL receives license renewal for Yichun Lithium mine by end of Feb 2027?',
+    'Lithium',
+    'Yichun renewal by end Feb ’27',
+  ],
+  [
+    'Will the LME copper cash settlement average over the 30 days ending April 30, 2027 exceed 13225 USD/t?',
+    'Copper',
+    'LME 30d > $13,225/t · Apr 30 ’27',
+  ],
+  [
+    'Will the price of silver fall below $30/ oz by end of 2026',
+    'Silver',
+    'Below $30/oz by end of 2026',
+  ],
+  [
+    'Will the world reach peak oil production before 2030?',
+    'Peak oil',
+    'Before 2030',
+  ],
+] as const
+
+export const commodityHeadlines = (markets: CommodityMarket[]) =>
+  headlines
+    .flatMap(([question, title, condition]) => {
+      const matches = markets.filter(
+        (m) => m.prob !== undefined && m.question === question
+      )
+      return matches.length === 1
+        ? [{ market: matches[0], title, condition }]
+        : []
+    })
+    .slice(0, 4)
+
+// Compare dates only at the same threshold. Sparse grids (e.g. the Cameco
+// series, with a different strike every year) have no common curve.
+export function comparableLevels(series: CommoditySeries) {
+  const counts = groupBy(series.cells, (c) => c.level)
+  return series.levels.filter((level) => counts[level].length >= 2)
+}
+
+export function defaultLevel(series: CommoditySeries) {
+  const levels = comparableLevels(series)
+  // Prefer the longest run. Among equal-length runs start with the middle level.
+  return sortBy(
+    levels,
+    (l) => -series.cells.filter((c) => c.level === l).length,
+    (l) => Math.abs(levels.indexOf(l) - (levels.length - 1) / 2)
+  ).at(0)
+}
+
+export function levelLabel(level: number, unit: string) {
+  const n = level.toLocaleString('en-US', { maximumFractionDigits: 4 })
+  if (!unit) return 'Peak oil'
+  if (unit === '%') return n + '%'
+  return unit.startsWith('$/') ? '$' + n + unit.slice(1) : n + ' ' + unit
+}
+
+// Search also covers series names (e.g. "samarium" for Sm2O3) and dollar
+// amounts entered with or without thousands separators.
+const searchKey = (s: string) =>
+  s
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f$,]/g, '')
+    .toLowerCase()
+export function matchCommodityMarkets(
+  markets: CommodityMarket[],
+  query: string
+) {
+  const words = searchKey(query).trim().split(/\s+/)
+  if (!words[0]) return markets
+  return markets.filter((m) => {
+    const key = searchKey(m.question + ' ' + (commodityPoint(m)?.label ?? ''))
+    return words.every((word) => key.includes(word))
+  })
+}
+
+// Round YES once so half-points don't inflate the two displayed prices to 101%.
+export function sideOdds(prob: number, side: 'YES' | 'NO') {
+  if (side === 'YES') return formatAiOdds(prob)
+  if (prob < 0.01) return '>99%'
+  if (prob > 0.99) return '<1%'
+  return 100 - Math.round(100 * prob) + '%'
+}

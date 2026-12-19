@@ -5,6 +5,12 @@ import {
   commodityPoint,
   commoditySeries,
   weeklyMovers,
+  sideOdds,
+  commodityHeadlines,
+  comparableLevels,
+  defaultLevel,
+  levelLabel,
+  matchCommodityMarkets,
 } from './commodities'
 
 const question =
@@ -127,4 +133,65 @@ describe('commodity series', () => {
       ['50%', '<1%', '>99%']
     )
   })
+})
+
+describe('commodity explorer', () => {
+  it('compares the same level, preferring the most dates then the middle level', () => {
+    const q = (level: number, year: number) =>
+      row(
+        level + '-' + year,
+        question.replace('4000', String(level)).replace('2027', String(year))
+      )
+    const prices = [2000, 4000, 6500].flatMap((l) => [q(l, 2027), q(l, 2028)])
+    const [full] = commoditySeries(prices)
+    expect(comparableLevels(full)).toEqual([2000, 4000, 6500])
+    expect(defaultLevel(full)).toBe(4000)
+    const [longer] = commoditySeries([...prices, q(6500, 2029)])
+    expect(defaultLevel(longer)).toBe(6500)
+    const [sparse] = commoditySeries([q(2000, 2027), q(4000, 2028)])
+    expect(defaultLevel(sparse)).toBeUndefined()
+  })
+  it('keeps zero as the sentinel for dates without levels', () => {
+    const [peak] = commoditySeries(
+      [2027, 2029].map((y) =>
+        row(
+          String(y),
+          'Will global peak oil production occur before ' + y + '?'
+        )
+      )
+    )
+    expect(defaultLevel(peak)).toBe(0)
+    expect(levelLabel(9.5, '%')).toBe('9.5%')
+    expect(levelLabel(4000, '$/kg')).toBe('$4,000/kg')
+    expect(levelLabel(25, 'thousand kg')).toBe('25 thousand kg')
+  })
+  it('never gives edited or ambiguous markets a headline', () => {
+    const gold = row('a', 'Gold above $6k in 2026?')
+    expect(commodityHeadlines([gold])[0].market).toBe(gold)
+    expect(commodityHeadlines([gold, { ...gold, id: 'b' }])).toEqual([])
+    expect(
+      commodityHeadlines([{ ...gold, question: gold.question + ' or later' }])
+    ).toEqual([])
+  })
+  it('matches shorthand names, numbers and multiple terms without grouping unknown questions', () => {
+    const sm = row(
+      'sm',
+      'Will Sm metal (Western) spot price exceed 100 USD/kg on December 31, 2026?'
+    )
+    const list = [row('hf'), sm, row('other', 'Araxá exceeds 2,000?')]
+    expect(matchCommodityMarkets(list, 'samarium 2026')).toEqual([sm])
+    expect(matchCommodityMarkets(list, 'hafnium $4,000')).toEqual([list[0]])
+    expect(matchCommodityMarkets(list, 'araxa 2000')).toEqual([list[2]])
+    expect(matchCommodityMarkets(list, ' ')).toBe(list)
+  })
+})
+it.each([
+  [0.125, '13%', '87%'],
+  [0, '<1%', '>99%'],
+  [0.99, '99%', '1%'],
+  [0.999, '>99%', '<1%'],
+  [0.01, '1%', '99%'],
+] as const)('shows complementary prices for %s', (prob, yes, no) => {
+  expect(sideOdds(prob, 'YES')).toBe(yes)
+  expect(sideOdds(prob, 'NO')).toBe(no)
 })
