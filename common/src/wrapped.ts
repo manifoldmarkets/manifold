@@ -1,27 +1,47 @@
-export const FIRST_WRAPPED_YEAR = 2022
+import { pacificStartOfDayMs } from './streak-snapshot'
 
-// Keep the most recent December edition on the cover until the next one.
-// The picker also offers this year's running totals.
+export const FIRST_WRAPPED_YEAR = 2022
+export const WRAPPED_TIME_ZONE = 'America/Los_Angeles'
+
+// Noon UTC is always on the intended Los Angeles date, even on DST changes.
+const midnight = (year: number, month: number, day: number) =>
+  pacificStartOfDayMs(new Date(Date.UTC(year, month, day, 12)))
+
+export const wrappedYearStart = (year: number) => midnight(year, 0, 1)
+
+// Pacific midnight falls on the same calendar date in UTC.
+const pacificDate = (date: Date) => new Date(pacificStartOfDayMs(date))
+export const wrappedCurrentYear = (now = new Date()) =>
+  pacificDate(now).getUTCFullYear()
+
 export function wrappedYear(now = new Date()) {
-  return now.getUTCFullYear() - (now.getUTCMonth() === 11 ? 0 : 1)
+  const local = pacificDate(now)
+  return local.getUTCFullYear() - (local.getUTCMonth() === 11 ? 0 : 1)
 }
 
 export function wrappedPeriod(year: number, now = Date.now()) {
-  const start = Date.UTC(year, 0)
-  const end = Math.min(now, Date.UTC(year + 1, 0))
-  const previousEnd = new Date(end)
-  // Feb 29 has no counterpart. Compare through all of Feb 28 last year.
-  if (previousEnd.getUTCMonth() === 1 && previousEnd.getUTCDate() === 29) {
-    previousEnd.setUTCDate(1)
-    previousEnd.setUTCMonth(2)
-    previousEnd.setUTCHours(0, 0, 0, 0)
-  }
-  previousEnd.setUTCFullYear(previousEnd.getUTCFullYear() - 1)
+  const start = wrappedYearStart(year)
+  const end = Math.max(start, Math.min(now, wrappedYearStart(year + 1)))
+  const local = pacificDate(new Date(end))
+  const previousYear = local.getUTCFullYear() - 1
+  const month = local.getUTCMonth()
+  const day = local.getUTCDate()
+  const previousDay = midnight(previousYear, month, day)
+  // Use elapsed time since midnight to keep previousEnd monotonic through a
+  // repeated hour. Clamp to the comparison day's length. Leap day maps to
+  // March 1 at midnight, with no additional trades until March 1 starts.
+  const previousEnd =
+    month === 1 && day === 29
+      ? previousDay
+      : Math.min(
+          previousDay + (end - local.getTime()),
+          midnight(previousYear, month, day + 1)
+        )
   return {
     start: new Date(start).toISOString(),
     end: new Date(end).toISOString(),
-    previousStart: new Date(Date.UTC(year - 1, 0)).toISOString(),
-    previousEnd: previousEnd.toISOString(),
+    previousStart: new Date(wrappedYearStart(year - 1)).toISOString(),
+    previousEnd: new Date(previousEnd).toISOString(),
   }
 }
 
@@ -33,7 +53,16 @@ export type WrappedMarket = {
 
 type Rank = { rank: number; total: number }
 
-export type WrappedStats = {
+export type WrappedMatch = { userId: string; markets: number; wins: number }
+export type WrappedPerson = WrappedMatch & {
+  username: string
+  name: string
+  avatarUrl: string
+}
+
+export type WrappedStats<Peer extends WrappedMatch = WrappedPerson> = {
+  ally: Peer | null
+  rival: Peer | null
   year: number
   end: string
   bonuses: {
@@ -83,7 +112,7 @@ export type WrappedStats = {
 
 export type TradingDay = { day: string; trades: number }
 
-// Input is one row per UTC date in ascending order, never a raw bet history.
+// Input is one row per Pacific calendar date in ascending order, never a raw bet history.
 export function tradingCalendar(days: TradingDay[]) {
   const months = Array<number>(12).fill(0)
   let streak = 0
@@ -109,9 +138,11 @@ export function tradingCalendar(days: TradingDay[]) {
   return { months, days: days.length, trades, streak, busiestDay }
 }
 
-export function hasWrappedActivity(s: WrappedStats) {
+export function hasWrappedActivity(s: WrappedStats<WrappedMatch>) {
   return Boolean(
-    s.trades ||
+    s.ally ||
+      s.rival ||
+      s.trades ||
       s.created ||
       s.wins ||
       s.losses ||
@@ -126,7 +157,7 @@ export function hasWrappedActivity(s: WrappedStats) {
   )
 }
 
-export function tradingStyle(s: WrappedStats) {
+export function tradingStyle(s: WrappedStats<WrappedMatch>) {
   const buys = s.yes + s.no
   if (s.created && s.created * 5 >= s.markets)
     return {

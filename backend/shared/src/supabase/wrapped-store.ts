@@ -1,7 +1,8 @@
 import { MINUTE_MS } from 'common/util/time'
-import { WrappedStats } from 'common/wrapped'
+import { wrappedYearStart } from 'common/wrapped'
 import type { SupabaseDirectClientTimeout, SupabaseTransaction } from './init'
 import {
+  StoredWrappedStats,
   wrappedQuery,
   wrappedResult,
   WrappedRow,
@@ -9,7 +10,7 @@ import {
 } from './wrapped'
 
 // Bump for formula/state changes or to repair historical re-resolutions.
-export const WRAPPED_VERSION = 1
+export const WRAPPED_VERSION = 2
 const COMMIT_LAG_MS = 15 * MINUTE_MS
 const configuredLimit = Number(process.env.WRAPPED_FULL_CONCURRENCY)
 const fullLimit =
@@ -18,18 +19,18 @@ const fullLimit =
     : 4
 
 type Entry = {
-  stats: WrappedStats | null
+  stats: StoredWrappedStats | null
   through: string | null
   cooling: boolean
   failures: number
 }
 type Outcome =
-  | WrappedStats
+  | StoredWrappedStats
   | { status: 'pending' }
   | { status: 'failed'; error: unknown }
 
 function needsWrappedRefresh(year: number, through: number, cutoff: number) {
-  const end = Date.UTC(year + 1, 0)
+  const end = wrappedYearStart(year + 1)
   return through < end && (cutoff >= end || cutoff - through >= 10 * MINUTE_MS)
 }
 
@@ -59,7 +60,7 @@ async function computeWrapped(
   user: string,
   year: number,
   cutoff: number,
-  prior?: { stats: WrappedStats; state: WrappedState }
+  prior?: { stats: StoredWrappedStats; state: WrappedState }
 ) {
   if (!prior) await tx.none("set local statement_timeout = '5min'")
   const { sql, params } = wrappedQuery(user, year, cutoff, prior)
@@ -81,7 +82,7 @@ export async function getStoredWrapped(
       return { status: 'pending' }
     // Resolutions, bets and bonuses can be timestamped before they commit.
     // Use the same delayed cutoff for refresh cadence and year-end finalization.
-    const cutoff = Math.max(Date.UTC(year, 0), Date.now() - COMMIT_LAG_MS)
+    const cutoff = Math.max(wrappedYearStart(year), Date.now() - COMMIT_LAG_MS)
     // The timing sample shares both locks, but needs no migrated table.
     if (mode === 'sample') {
       if (!(await takeSlot(tx))) return { status: 'pending' }

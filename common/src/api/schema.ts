@@ -1,4 +1,8 @@
-import { FIRST_WRAPPED_YEAR, type WrappedStats } from 'common/wrapped'
+import {
+  FIRST_WRAPPED_YEAR,
+  wrappedCurrentYear,
+  type WrappedStats,
+} from 'common/wrapped'
 import type {
   MembershipGrantResult,
   MembershipGrantView,
@@ -4208,7 +4212,7 @@ export const API = (_apiTypeCheck = {
           .number()
           .int()
           .min(FIRST_WRAPPED_YEAR)
-          .refine((year) => year <= new Date().getUTCFullYear()),
+          .refine((year) => year <= wrappedCurrentYear()),
       })
       .strict(),
     returns: {} as WrappedStats | { status: 'pending' },

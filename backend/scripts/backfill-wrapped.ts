@@ -4,6 +4,7 @@
 import { shuffle } from 'lodash'
 
 import { MINUTE_MS, sleep } from 'common/util/time'
+import { wrappedYearStart } from 'common/wrapped'
 import {
   getStoredWrapped,
   WRAPPED_VERSION,
@@ -55,8 +56,8 @@ runScript(async ({ pg }) => {
   const params = {
     year,
     version: WRAPPED_VERSION,
-    start: new Date(Date.UTC(year, 0)),
-    end: new Date(Date.UTC(year + 1, 0)),
+    start: new Date(wrappedYearStart(year)),
+    end: new Date(wrappedYearStart(year + 1)),
   }
   const sql = write ? candidates + missing : candidates
   const plan = await pg.manyOrNone<{ 'QUERY PLAN': string }>(

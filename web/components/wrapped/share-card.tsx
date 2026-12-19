@@ -71,9 +71,25 @@ export function Finale({ s, username }: { s: WrappedStats; username: string }) {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const entries = highlights(s)
+  const peers = [
+    ...(s.ally
+      ? [{ label: 'Biggest ally', username: s.ally.username, color: '#e0ff82' }]
+      : []),
+    ...(s.rival
+      ? [
+          {
+            label: 'Biggest rival',
+            username: s.rival.username,
+            color: '#ff9ba8',
+          },
+        ]
+      : []),
+  ]
+  const hasPeers = peers.length > 0
   const summary = [
     `My Manifold Wrapped ${s.year} · ${name}`,
     ...entries.map(([key, value]) => key + ' · ' + number(value)),
+    ...peers.map((peer) => `${peer.label} · @${peer.username}`),
     'https://manifold.markets/wrapped',
   ].join('\n')
 
@@ -239,14 +255,44 @@ export function Finale({ s, username }: { s: WrappedStats; username: string }) {
               <g
                 key={label}
                 transform={`translate(${36 + 243 * (i % 2)} ${
-                  438 + 101 * Math.floor(i / 2)
+                  hasPeers
+                    ? 420 + 70 * Math.floor(i / 2)
+                    : 438 + 101 * Math.floor(i / 2)
                 })`}
               >
-                <text fontSize={Math.min(46, 340 / number(value).length)}>
+                <text
+                  fontSize={Math.min(
+                    hasPeers ? 38 : 46,
+                    340 / number(value).length
+                  )}
+                >
                   {number(value)}
                 </text>
-                <text y="30" fontSize="20" fill="#d0bffa">
+                <text
+                  y={hasPeers ? 23 : 30}
+                  fontSize={hasPeers ? 18 : 20}
+                  fill="#d0bffa"
+                >
                   {label}
+                </text>
+              </g>
+            ))}
+            {peers.map(({ label, username, color }, i) => (
+              <g
+                key={label}
+                transform={`translate(36 ${
+                  peers.length === 1 ? 565 : 547 + 33 * i
+                })`}
+              >
+                <text fontSize="21" fill={color}>
+                  {label}
+                </text>
+                <text
+                  x="468"
+                  textAnchor="end"
+                  fontSize={Math.min(23, 315 / (username.length + 1))}
+                >
+                  @{username}
                 </text>
               </g>
             ))}

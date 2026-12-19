@@ -1,9 +1,19 @@
 import { EPSILON } from 'common/util/math'
-import { tradingCalendar, wrappedPeriod, WrappedStats } from 'common/wrapped'
+import {
+  tradingCalendar,
+  wrappedPeriod,
+  WrappedStats,
+  WrappedMatch,
+  WRAPPED_TIME_ZONE,
+} from 'common/wrapped'
+import { peerColumns, peerCtes, peerFilters } from './wrapped-peers'
+
+export type StoredWrappedStats = WrappedStats<WrappedMatch>
 
 // Decimal accumulators stay in Postgres numeric precision between refreshes.
 // Never expose this state (which includes contract and bet IDs) to the client.
 export type WrappedState = {
+  positions: Record<string, { yes: boolean; won: boolean }>
   daily: Record<string, number>
   markets: Record<string, number>
   volume: string
@@ -20,9 +30,9 @@ export type WrappedState = {
   } | null
 }
 
-export type WrappedResult = { stats: WrappedStats; state: WrappedState }
+export type WrappedResult = { stats: StoredWrappedStats; state: WrappedState }
 export type WrappedRow = Omit<
-  WrappedStats,
+  StoredWrappedStats,
   'year' | 'end' | keyof ReturnType<typeof tradingCalendar>
 > & { state: WrappedState }
 
@@ -41,6 +51,8 @@ export function wrappedQuery(
     params: {
       user,
       ...period,
+      ...peerFilters,
+      zone: WRAPPED_TIME_ZONE,
       epsilon: EPSILON,
       since: from?.end ?? period.start,
       previousSince: from?.previousEnd ?? period.previousStart,
@@ -82,7 +94,7 @@ const MARKET_FILTER = `c.token = 'MANA' and c.visibility = 'public' and c.delete
 // Full calculations read the user's trades and whole-market metrics once.
 const FULL_SOURCES = `
 settled as materialized (
-  select m.contract_id, m.profit, c.outcome_type, c.resolution
+  select m.contract_id, m.profit, m.total_shares_yes, m.total_shares_no, c.outcome_type, c.resolution
   from user_contract_metrics m join contracts c on c.id = m.contract_id
   where m.user_id = $[user] and m.answer_id is null
     and c.resolution_time >= $[since] and c.resolution_time < $[end]
@@ -107,9 +119,9 @@ resolved as materialized (
     and c.resolution <> 'CANCEL' and ${MARKET_FILTER}
 ),
 settled as materialized (
-  select c.id as contract_id, m.profit, c.outcome_type, c.resolution
+  select c.id as contract_id, m.profit, m.total_shares_yes, m.total_shares_no, c.outcome_type, c.resolution
   from resolved c cross join lateral (
-    select profit from user_contract_metrics
+    select profit, total_shares_yes, total_shares_no from user_contract_metrics
     where user_id = $[user] and contract_id = c.id
       and coalesce(answer_id, '') = '' and answer_id is null
     limit 1
@@ -138,7 +150,7 @@ with prior as materialized (
   select $[state:json]::jsonb as state, $[stats:json]::jsonb as stats
 ),
 trades as materialized (
-  select b.contract_id, (b.created_time at time zone 'UTC')::date as day,
+  select b.contract_id, (b.created_time at time zone $[zone])::date as day,
     b.created_time, b.bet_id, b.amount, b.shares, b.outcome, b.prob_before,
     c.outcome_type, c.resolution, c.resolution_time
   from contract_bets b join contracts c on c.id = b.contract_id
@@ -178,6 +190,7 @@ topics as (
   group by g.id, g.name order by markets desc, g.name, g.id limit 3
 ),
 ${sources},
+${peerCtes},
 first_buys as (
   select distinct on (contract_id) outcome = resolution as correct,
     case when outcome = 'YES' then prob_before else 1 - prob_before end as probability
@@ -291,13 +304,13 @@ comments as (
     and c.visibility = 'public' and c.deleted is not true and cc.visibility = 'public'
     and cc.data->>'deleted' is distinct from 'true' and cc.data->>'hidden' is distinct from 'true'
 )
-select previous.trades + coalesce((stats->>'previousTrades')::bigint,0) as "previousTrades",
+select ${peerColumns}, previous.trades + coalesce((stats->>'previousTrades')::bigint,0) as "previousTrades",
   comments.*, (totals.volume + coalesce((state->>'volume')::numeric,0))::float8 as volume,
   yes + coalesce((stats->>'yes')::bigint,0) as yes,
   no + coalesce((stats->>'no')::bigint,0) as no,
   against + coalesce((stats->>'against')::bigint,0) as against,
   jsonb_build_object(
-    'daily', counts.daily, 'markets', counts.markets,
+    'daily', counts.daily, 'markets', counts.markets, 'positions', positions.markets,
     'volume', (totals.volume + coalesce((state->>'volume')::numeric,0))::text,
     'bonuses', jsonb_build_object('streak', bonuses.streak::text, 'creator', bonuses.creator::text, 'referral', bonuses.referral::text),
     'picks', jsonb_build_object('total', picks.total, 'correct', picks.correct, 'probability', picks.probability::text),
@@ -347,7 +360,7 @@ select previous.trades + coalesce((stats->>'previousTrades')::bigint,0) as "prev
     and c.visibility = 'public' and c.deleted is not true and c.token = 'MANA'
     and p.event_type in ('open','add','close')
     and p.data->>'reason' is distinct from 'flip' and p.data->>'reason' is distinct from 'resolve-market') as "perpTrades"
-from prior, counts, picks, bonuses, previous, comments, marks, (
+from prior, counts, positions, picks, bonuses, previous, comments, marks, (
   select coalesce(sum(abs(amount)), 0) as volume,
     count(*) filter (where amount > 0 and outcome = 'YES') as yes,
     count(*) filter (where amount > 0 and outcome = 'NO') as no,

@@ -1,4 +1,5 @@
 import { createSupabaseDirectClient } from 'shared/supabase/init'
+import { withWrappedPeers } from 'shared/supabase/wrapped-peers'
 import { getStoredWrapped } from 'shared/supabase/wrapped-store'
 import {
   APIError,
@@ -8,7 +9,8 @@ import {
 
 export const getWrapped: APIHandler<'get-wrapped'> = async ({ year }, auth) => {
   requireSignedInSession(auth, 'see your Wrapped')
-  const job = getStoredWrapped(createSupabaseDirectClient(), auth.uid, year)
+  const pg = createSupabaseDirectClient()
+  const job = getStoredWrapped(pg, auth.uid, year)
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<undefined>((resolve) => {
     timer = setTimeout(() => resolve(undefined), 8000)
@@ -29,5 +31,5 @@ export const getWrapped: APIHandler<'get-wrapped'> = async ({ year }, auth) => {
   }
   if ('status' in result && result.status === 'failed')
     throw new APIError(503, 'Couldn’t prepare Wrapped. Try again in a moment.')
-  return result
+  return 'status' in result ? result : withWrappedPeers(pg, auth.uid, result)
 }

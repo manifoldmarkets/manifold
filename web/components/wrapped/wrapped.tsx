@@ -11,6 +11,9 @@ import { useEffect, useRef, useState } from 'react'
 
 import {
   FIRST_WRAPPED_YEAR,
+  WRAPPED_TIME_ZONE,
+  wrappedCurrentYear,
+  wrappedYearStart,
   hasWrappedActivity,
   WrappedStats,
 } from 'common/wrapped'
@@ -49,7 +52,7 @@ export function Wrapped({
   const [index, setIndex] = useState(0)
   const touch = useRef<{ x: number; y: number }>()
   const info = useRef<HTMLDialogElement>(null)
-  const now = new Date().getUTCFullYear()
+  const now = wrappedCurrentYear()
   const active = data && hasWrappedActivity(data)
   const slides = [
     { label: 'Your year in predictions', content: null },
@@ -368,14 +371,16 @@ export function Wrapped({
           </button>
         </div>
         <p>
-          Dates use UTC, from January 1
+          Dates use Pacific time, from January 1
           {data
             ? ' through ' +
-              new Date(Date.parse(data.end) - 1).toLocaleDateString('en-US', {
+              new Date(
+                Math.max(wrappedYearStart(year), Date.parse(data.end) - 1)
+              ).toLocaleDateString('en-US', {
                 month: 'long',
                 day: 'numeric',
                 year: 'numeric',
-                timeZone: 'UTC',
+                timeZone: WRAPPED_TIME_ZONE,
               })
             : ''}
           . Comparisons use the same period a year earlier.
@@ -403,6 +408,12 @@ export function Wrapped({
           the year, even if you traded earlier. Flat and cancelled markets drop
           out. Portfolio change uses the last available account snapshots at
           each boundary and includes open positions.
+        </p>
+        <p>
+          Allies and rivals held a larger position on the same or opposite side
+          as you when a public binary market resolved YES or NO. We rank by the
+          difference between those counts, with at least ten markets on the
+          relevant side. Wins count correct sides, regardless of profit.
         </p>
         <p>
           League ranks compare scores across divisions for your highest scoring

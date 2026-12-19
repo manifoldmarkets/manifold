@@ -3,6 +3,9 @@ import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import * as pgPromise from 'pg-promise'
 
+import { HOUSE_LIQUIDITY_PROVIDER_ID } from 'common/antes'
+import { BOT_USERNAMES, BANNED_TRADING_USER_IDS } from 'common/envs/constants'
+import { withWrappedPeers } from './wrapped-peers'
 import { hasWrappedActivity, tradingStyle } from 'common/wrapped'
 import type { SupabaseDirectClientTimeout } from './init'
 import { getStoredWrapped } from './wrapped-store'
@@ -29,10 +32,12 @@ insert into txns(to_id, category, amount, token, created_time) values
   ('a','UNIQUE_BETTOR_BONUS',12.5,'M$','2026-01-03Z'),
   ('a','REFERRAL',10,'CASH','2026-01-03Z'),
   ('a','REFERRAL',20,'M$','2025-01-03Z');
-create table users (id text primary key, username text, created_time timestamptz);
+create table users (id text primary key, username text, created_time timestamptz, name text default 'Display', is_bot bool default false, data jsonb default '{}');
+create table user_bans(user_id text,ban_type text,end_time timestamptz,ended_at timestamptz);
+create table private_users(id text primary key,data jsonb);
 create table contracts(id text primary key, token text default 'MANA', visibility text default 'public', deleted bool, created_time timestamptz default '2026-02-01Z', creator_id text default 'a', unique_bettor_count int default 2, resolution text default 'YES', resolution_time timestamptz default '2026-08-10Z', outcome_type text default 'BINARY', slug text default 'question', question text default 'Hello?');
 create table contract_bets(user_id text, contract_id text, created_time timestamptz, amount numeric, outcome text default 'YES', prob_before numeric default 0.17, shares numeric default 100, bet_id text default 'b', is_api bool, is_redemption bool, data jsonb default '{}');
-create table user_contract_metrics(contract_id text,user_id text,profit numeric, answer_id text);
+create table user_contract_metrics(contract_id text,user_id text,profit numeric, answer_id text, total_shares_yes numeric, total_shares_no numeric);
 create table contract_comments(contract_id text, user_id text, created_time timestamptz,likes int, visibility text, data jsonb);
 create table group_contracts(contract_id text, group_id text);
 create table groups(id text primary key, name text);
@@ -47,15 +52,15 @@ insert into users values('a','alice','2022-08-10Z'),('e','empty','2026-01-03Z');
 insert into contracts(id,visibility) values('yes','public'),('no','public'),('private','unlisted'),('cancel','public');
 update contracts set resolution='CANCEL' where id='cancel';
 insert into contract_bets(user_id,contract_id,created_time,amount) values
-('a','yes','2026-01-01T00:00:00Z',12),('a','yes','2026-01-02T02:00:00Z',20),('a','no','2026-12-31T23:59:59.99999Z',-15),('a','yes','2026-01-02Z',0),('a','yes','2027-01-01Z',120),('a','private','2026-06-30Z',15),('a','yes','2025-12-31Z',10),('b','yes','2026-02-01Z',60);
+('a','yes','2026-01-01T08:00:00Z',12),('a','yes','2026-01-02T10:00:00Z',20),('a','no','2027-01-01T07:59:59.99999Z',-15),('a','yes','2026-01-02Z',0),('a','yes','2027-01-01T08:00:00Z',120),('a','private','2026-06-30Z',15),('a','yes','2025-12-31Z',10),('b','yes','2026-02-01Z',60);
 insert into contract_bets(user_id,contract_id,created_time,amount,is_api,is_redemption,data) values
 ('a','yes','2026-01-05Z',5,true,false,'{}'),('a','yes','2026-01-05Z',6,false,true,'{}'),('a','yes','2026-01-05Z',5,false,false,'{"isAutoRedemption":true}');
 insert into user_contract_metrics values ('yes','a',90,null),('yes','a',200,'1'),('yes','b',90,null),('yes','c',110,null),('no','a',-42,null),('private','a',10000,null),('cancel','a',-1000,null);
 insert into leagues values ('a',2,100),('b',2,200),('c',2,100),('d',2,50),('a',3,1000);
 insert into leagues_season_end_times values(2,'2026-03-01Z','complete'),(3,'2026-04-01Z','active');
 insert into groups values('1','World'); insert into group_contracts values('yes','1'),('no','1');
-insert into user_portfolio_history (user_id,ts,balance,investment_value,total_deposits) values ('a','2025-12-31',100,80,50),('a','2026-02-10',240,50,150),('a','2027-01-01',200,50,10);
-insert into contract_comments values('yes','a','2026-01-01Z',5,'public','{}'), ('yes','a','2026-01-01Z',10,'public','{"hidden":true}');
+insert into user_portfolio_history (user_id,ts,balance,investment_value,total_deposits) values ('a','2025-12-31',100,80,50),('a','2026-02-10',240,50,150),('a','2027-01-01 08:00:00',200,50,10);
+insert into contract_comments values('yes','a','2026-01-01T08:00:00Z',5,'public','{}'), ('yes','a','2026-01-01T08:00:00Z',10,'public','{"hidden":true}');
 insert into contract_bets(user_id,contract_id,created_time,amount,outcome,prob_before) values
   ('b','no','2026-01-02Z',1,'NO',.85),
   ('b','no','2026-01-03Z',2,'YES',.9),
@@ -63,9 +68,9 @@ insert into contract_bets(user_id,contract_id,created_time,amount,outcome,prob_b
 insert into contract_comments values ('yes','writer','2026-04-02Z',8,'public','{}');
 insert into social_posts values ('writer','2026-04-02Z',null,null,'mirror',null),('writer','2026-04-02Z',null,null,null,null);
 insert into user_reactions values ('writer','like','2026-05-01Z');
-insert into user_follows values ('writer','2026-01-01Z');
-insert into contract_perp_events values ('writer','2026-01-01Z','yes','open','{}'),
-  ('writer','2026-01-01Z','yes','close','{"reason":"flip"}');
+insert into user_follows values ('writer','2026-01-01T08:00:00Z');
+insert into contract_perp_events values ('writer','2026-01-01T08:00:00Z','yes','open','{}'),
+  ('writer','2026-01-01T08:00:00Z','yes','close','{"reason":"flip"}');
 `)
   await db.exec(
     readFileSync(
@@ -90,11 +95,11 @@ async function compute(
   return wrappedResult(row, year, params.end)
 }
 
-async function recap(user: string, now = Date.UTC(2027, 0)) {
+async function recap(user: string, now = Date.UTC(2027, 0, 1, 8)) {
   return (await compute(user, 2026, now)).stats
 }
 
-it('uses UTC half-open windows, filled public orders, and the last portfolio mark at each boundary', async () => {
+it('uses LA half-open windows, filled public orders, and the last portfolio mark at each boundary', async () => {
   const s = await recap('a')
   expect(s).toMatchObject({
     trades: 3,
@@ -188,7 +193,7 @@ it('merges the half-open windows exactly, including leap day, late resolutions a
     insert into contract_bets(user_id,contract_id,created_time,amount,prob_before,bet_id) values
       ('delta','first','2023-02-28T23:59Z',1,.8,'prior'),
       ('delta','first','2023-03-01Z',1,.8,'prior2'),
-      ('delta','first','2024-01-01Z',3.1,.1,'1'),
+      ('delta','first','2024-01-01T08:00Z',3.1,.1,'1'),
       ('delta','late','2024-02-28Z',1.2,.2,'2'),
       ('delta','late','2024-02-29Z',2.3,.8,'3'),
       ('delta','tie','2024-02-29T15:00Z',1.2,.3,'4'),
@@ -202,7 +207,7 @@ it('merges the half-open windows exactly, including leap day, late resolutions a
       ('delta','REFERRAL',0.1,'M$','2024-02-28Z'),
       ('delta','REFERRAL',0.2,'M$','2024-10-01Z');
   `)
-  const end = Date.UTC(2025, 0)
+  const end = Date.UTC(2025, 0, 1, 8)
   const full = await compute('delta', 2024, end)
   expect(full.stats).toMatchObject({
     previousTrades: 2,
@@ -215,10 +220,10 @@ it('merges the half-open windows exactly, including leap day, late resolutions a
     bonuses: { total: 0.3, payments: 2 },
   })
   const splits = [
-    Date.UTC(2024, 0),
-    Date.UTC(2024, 1, 29),
+    Date.UTC(2024, 0, 1, 8),
+    Date.UTC(2024, 1, 29, 8),
     Date.UTC(2024, 1, 29, 14),
-    Date.UTC(2024, 2),
+    Date.UTC(2024, 2, 1, 8),
     Date.UTC(2024, 9, 1),
     Date.UTC(2024, 10, 1),
     Date.UTC(2024, 11, 31),
@@ -239,7 +244,7 @@ it('refreshes old comments and carries a pick across the watermark even without 
   await db.exec(
     "insert into contract_comments values ('yes','b','2026-01-02Z',3,'public','{}')"
   )
-  const end = Date.UTC(2027, 0)
+  const end = Date.UTC(2027, 0, 1, 8)
   const refreshed = await compute('b', 2026, end, first)
   expect(refreshed.stats.likesReceived).toBe(3)
   expect(refreshed).toEqual(await compute('b', 2026, end))
@@ -298,7 +303,7 @@ it('guards the private store, retries failures and only finalizes once', async (
       .rows
   ).toHaveLength(0)
   const pg = fixturePool()
-  const start = Date.UTC(2026, 11, 31, 23, 58)
+  const start = Date.UTC(2027, 0, 1, 7, 58)
   const now = jest.spyOn(Date, 'now').mockReturnValue(start)
   try {
     for (const busy of ['wrapped.user', 'wrapped.full'] as const) {
@@ -307,7 +312,7 @@ it('guards the private store, retries failures and only finalizes once', async (
       })
     }
     expect(await getStoredWrapped(pg, 'a', 2026, 'sample')).toMatchObject({
-      end: '2026-12-31T23:43:00.000Z',
+      end: '2027-01-01T07:43:00.000Z',
       trades: 2,
     })
     expect(
@@ -324,15 +329,15 @@ it('guards the private store, retries failures and only finalizes once', async (
     expect(first).toMatchObject({ trades: 2 })
     now.mockReturnValue(start + 60000)
     expect(await getStoredWrapped(pg, 'a', 2026)).toEqual(first)
-    now.mockReturnValue(Date.UTC(2027, 0))
+    now.mockReturnValue(Date.UTC(2027, 0, 1, 8))
     expect(await getStoredWrapped(pg, 'a', 2026)).toEqual(first)
-    now.mockReturnValue(Date.UTC(2027, 0, 1, 0, 14))
+    now.mockReturnValue(Date.UTC(2027, 0, 1, 8, 14))
     expect(await getStoredWrapped(pg, 'a', 2026, 'backfill')).toEqual(first)
     expect(await getStoredWrapped(pg, 'a', 2026)).toMatchObject({
-      end: '2026-12-31T23:59:00.000Z',
+      end: '2027-01-01T07:59:00.000Z',
       trades: 2,
     })
-    now.mockReturnValue(Date.UTC(2027, 0, 1, 0, 15))
+    now.mockReturnValue(Date.UTC(2027, 0, 1, 8, 15))
     const final = await getStoredWrapped(fixturePool('wrapped.full'), 'a', 2026)
     expect(final).toEqual(await recap('a'))
     expect(final).toMatchObject({ trades: 3 })
@@ -351,18 +356,18 @@ it('serves the stored snapshot on refresh failure and during cooldown, then retr
   const pg = fixturePool()
   const now = jest
     .spyOn(Date, 'now')
-    .mockReturnValue(Date.UTC(2026, 0, 1, 0, 5))
+    .mockReturnValue(Date.UTC(2026, 0, 1, 8, 5))
   try {
     const first = await getStoredWrapped(pg, 'e', 2026)
-    expect(first).toMatchObject({ end: '2026-01-01T00:00:00.000Z' })
-    now.mockReturnValue(Date.UTC(2026, 0, 1, 1))
+    expect(first).toMatchObject({ end: '2026-01-01T08:00:00.000Z' })
+    now.mockReturnValue(Date.UTC(2026, 0, 1, 9))
     expect(await readWithoutTxns('e')).toEqual(first)
     expect(await getStoredWrapped(pg, 'e', 2026)).toEqual(first)
     await db.exec(
       "update user_wrapped set retry_after = now() where user_id = 'e'"
     )
     expect(await getStoredWrapped(pg, 'e', 2026)).toMatchObject({
-      end: '2026-01-01T00:45:00.000Z',
+      end: '2026-01-01T08:45:00.000Z',
     })
   } finally {
     now.mockRestore()
@@ -411,4 +416,176 @@ it('counts a resolution, bet and bonus committed after the previous snapshot', a
   } finally {
     now.mockRestore()
   }
+})
+
+async function makeMatchMarkets(viewer: string, n: number) {
+  // The viewer alternates YES and NO, winning two out of each three. These
+  // positions have no trades in the year and no profit, but still qualify.
+  await db.query(
+    `
+    insert into users(id,username) values ($1,$1)`,
+    [viewer]
+  )
+  await db.query(
+    `
+    insert into contracts (id,resolution,resolution_time)
+    select $1 || i, case when (i%2=0) = (i%3<>0) then 'YES' else 'NO' end,
+      '2026-01-01 08:00Z'::timestamptz + (i-1)*interval '1 day'
+    from generate_series(1,$2::int) i`,
+    [viewer, n]
+  )
+  await addPositions(viewer, viewer, n, 0)
+}
+
+async function addPositions(
+  viewer: string,
+  id: string,
+  together: number,
+  against: number
+) {
+  await db.query(
+    'insert into users(id,username) values ($1,$1) on conflict do nothing',
+    [id]
+  )
+  await db.query(
+    `
+    insert into user_contract_metrics(contract_id,user_id,profit,total_shares_yes,total_shares_no)
+    select $1||i, $2, 0, case when (i%2=0)=(i<=$3::int) then 5 else 2 end,
+      case when (i%2=0)=(i<=$3::int) then 2 else 5 end
+    from generate_series(1,$4::int) i`,
+    [viewer, id, together, together + against]
+  )
+}
+
+it('ranks by net agreement, breaks ties by count then id, and matches stored refreshes', async () => {
+  await makeMatchMarkets('viewer', 24)
+  await addPositions('viewer', 'buddy', 12, 1)
+  await addPositions('viewer', 'less', 11, 0)
+  await addPositions('viewer', 'frequent', 14, 6)
+  await addPositions('viewer', 'rival2', 1, 11)
+  await addPositions('viewer', 'rival1', 1, 11)
+  await addPositions('viewer', 'often', 6, 14)
+  const end = Date.UTC(2027, 0, 1, 8)
+  const full = await compute('viewer', 2026, end)
+  expect(full.stats.ally).toEqual({ userId: 'buddy', markets: 12, wins: 8 })
+  expect(full.stats.rival).toEqual({ userId: 'rival1', markets: 11, wins: 7 })
+  expect(hasWrappedActivity(full.stats)).toBe(true)
+  expect(Object.keys(full.state.positions)).toHaveLength(24)
+  for (const day of [9, 10, 12, 13, 20, 25]) {
+    const first = await compute('viewer', 2026, Date.UTC(2026, 0, day + 1, 8))
+    if (day === 9)
+      expect(first.stats).toMatchObject({ ally: null, rival: null })
+    if (day === 10) expect(first.stats.ally?.markets).toBe(10)
+    expect(await compute('viewer', 2026, end, first)).toEqual(full)
+  }
+  const pg = fixturePool()
+  const clock = jest
+    .spyOn(Date, 'now')
+    .mockReturnValue(Date.UTC(2026, 0, 13, 8, 15))
+  try {
+    await getStoredWrapped(pg, 'viewer', 2026, 'backfill')
+    clock.mockReturnValue(end + 900000)
+    expect(await getStoredWrapped(pg, 'viewer', 2026)).toEqual(full.stats)
+    const row = (
+      await db.query(
+        "select stats,state from user_wrapped where user_id='viewer'"
+      )
+    ).rows[0]
+    expect(row).toEqual(full)
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it('requires ten qualifying net positions and skips tied, answer-level and out-of-period rows', async () => {
+  await makeMatchMarkets('threshold', 20)
+  await addPositions('threshold', 'same', 20, 0)
+  await addPositions('threshold', 'opposite', 0, 20)
+  await db.exec(`
+    update contracts set visibility='unlisted' where id='threshold11';
+    update contracts set token='CASH' where id='threshold12';
+    update contracts set outcome_type='MULTIPLE_CHOICE' where id='threshold13';
+    update contracts set resolution='CANCEL' where id='threshold14';
+    update contracts set resolution_time='2026-01-01 07:59:59Z' where id='threshold15';
+    update contracts set resolution_time='2027-01-01 08:00Z' where id='threshold16';
+    update contracts set deleted=true where id='threshold17';
+    update user_contract_metrics set total_shares_no=total_shares_yes where contract_id='threshold18' and user_id='threshold';
+    update user_contract_metrics set total_shares_no=total_shares_yes where contract_id='threshold19' and user_id<>'threshold';
+    update user_contract_metrics set answer_id='1' where contract_id='threshold20' and user_id<>'threshold';
+  `)
+  const s = await recap('threshold')
+  expect(s.ally).toEqual({ userId: 'same', markets: 10, wins: 7 })
+  expect(s.rival).toEqual({ userId: 'opposite', markets: 10, wins: 7 })
+  await db.exec("update contracts set resolution='MKT' where id='threshold10'")
+  expect(await recap('threshold')).toMatchObject({ ally: null, rival: null })
+})
+
+it('skips ineligible leaders and rechecks identities, blocks and bans on a stored read', async () => {
+  const viewer = 'exclude'
+  await makeMatchMarkets(viewer, 15)
+  const excluded = [
+    HOUSE_LIQUIDITY_PROVIDER_ID,
+    BANNED_TRADING_USER_IDS[0],
+    'botflag',
+    'legacybot',
+    'knownbot',
+    'apiuser',
+    'banned',
+    'oldban',
+    'deleted',
+    'anonymous',
+    'blocked',
+    'blockedby',
+  ]
+  for (const id of excluded) await addPositions(viewer, id, 15, 0)
+  await addPositions(viewer, 'human', 10, 0)
+  await addPositions(viewer, 'other', 0, 10)
+  await db.query("update users set username=$1 where id='knownbot'", [
+    BOT_USERNAMES[0].toUpperCase(),
+  ])
+  await db.exec(`
+    update users set is_bot=true where id='botflag';
+    update users set data='{"isBot":true}' where id='legacybot';
+    update users set data='{"userDeleted":true}' where id='deleted';
+    update users set username='deleted_Ab3dE7gH' where id='anonymous';
+    update users set data='{"isBannedFromPosting":true}' where id='oldban';
+    update users set data='{"avatarUrl":"avatar.png"}' where id='human';
+    insert into user_bans values ('banned','trading',null,null),('human','modAlert',null,null),
+      ('human','posting','2020-01-01Z',null),('other','trading',null,now());
+    insert into private_users values ('exclude','{"blockedUserIds":["blocked"],"blockedByUserIds":["blockedby"]}');
+    insert into contract_bets(user_id,contract_id,created_time,amount,is_api) values
+      ('apiuser','exclude1','2026-01-01 08:00Z',10,true),
+      ('apiuser','exclude1','2026-01-04Z',10,true),
+      ('apiuser','exclude1','2026-01-05Z',10,false),
+      ('apiuser','exclude1','2026-01-01 07:59Z',10,false),
+      ('human','exclude1','2026-01-04Z',10,true),
+      ('human','exclude1','2026-01-05Z',10,false),
+      ('human','exclude1','2027-01-01 08:00Z',10,true);
+  `)
+  const stats = await recap(viewer)
+  expect(stats.ally).toEqual({ userId: 'human', markets: 10, wins: 7 })
+  expect(stats.rival).toEqual({ userId: 'other', markets: 10, wins: 7 })
+  const pool = {
+    manyOrNone: async (sql: string, params: unknown) =>
+      (await db.query(pgp.as.format(sql, params))).rows,
+  } as unknown as SupabaseDirectClientTimeout
+  const read = () => withWrappedPeers(pool, viewer, stats)
+  await db.exec(
+    "update users set username='renamed',name='New Name' where id='human'"
+  )
+  expect((await read()).ally).toMatchObject({
+    username: 'renamed',
+    name: 'New Name',
+    avatarUrl: 'avatar.png',
+  })
+  await db.exec(
+    `update private_users set data='{"blockedByUserIds":["human"],"blockedUserIds":["other"]}'`
+  )
+  expect(await read()).toMatchObject({ ally: null, rival: null })
+  await db.exec(`
+    update private_users set data='{}';
+    update users set data='{"userDeleted":true}' where id='human';
+    insert into user_bans values ('other','posting',null,null);
+  `)
+  expect(await read()).toMatchObject({ ally: null, rival: null })
 })

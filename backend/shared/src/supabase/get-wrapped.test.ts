@@ -40,7 +40,7 @@ it('returns pending at eight seconds and awaits the same job after sending', asy
   if (!('continue' in result)) throw Error('Missing continuation')
   expect(result.result).toEqual({ status: 'pending' })
   const done = result.continue()
-  finish({ year: 2026 } as WrappedStats)
+  finish({ year: 2026, ally: null, rival: null } as WrappedStats)
   await done
   expect(getStoredWrapped).toHaveBeenCalledTimes(1)
   expect(getStoredWrapped).toHaveBeenCalledWith({}, 'alice', 2026)
@@ -48,7 +48,7 @@ it('returns pending at eight seconds and awaits the same job after sending', asy
 
 it('returns fast results directly and cancels the deadline', async () => {
   jest.useFakeTimers()
-  const stats = { year: 2026 } as WrappedStats
+  const stats = { year: 2026, ally: null, rival: null } as WrappedStats
   jest.mocked(getStoredWrapped).mockResolvedValueOnce(stats)
   expect(await request()).toEqual(stats)
   expect(jest.getTimerCount()).toBe(0)

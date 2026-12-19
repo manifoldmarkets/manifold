@@ -6,6 +6,7 @@ import { formatMoney } from 'common/util/format'
 import { useMarketLink } from 'web/components/usa-map/market-link'
 import type { WrappedMarket, WrappedStats } from 'common/wrapped'
 import { contractPath } from 'common/contract'
+import { Matchups } from './matchups'
 import { sparkle } from './sky'
 
 export const number = (n: number) => n.toLocaleString('en-US')
@@ -481,6 +482,8 @@ export function stories(s: WrappedStats) {
   }
   if (s.picks && s.picks.total >= 3)
     add('You vs. the market', <FirstPicks picks={s.picks} />)
+  if (s.ally || s.rival)
+    add('Your matchups', <Matchups ally={s.ally} rival={s.rival} />)
   if (s.longshot)
     add(
       'Long shot',
