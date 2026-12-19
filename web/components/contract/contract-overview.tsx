@@ -1,4 +1,5 @@
 import clsx from 'clsx'
+import { useConditionOverlay } from './condition-overlay-context'
 import { ReactNode, memo, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useEvent } from 'client-common/hooks/use-event'
@@ -1374,9 +1375,13 @@ export const useTimePicker = (
     defaultTimePeriod ?? 'allTime'
   )
 
-  const start = contract.createdTime
+  const overlay = useConditionOverlay()
+  const start = Math.min(contract.createdTime, overlay?.[0]?.x ?? Infinity)
   const endRange = getEndDate(contract)
-  const end = endRange ?? Date.now()
+  const end = Math.max(
+    endRange ?? Date.now(),
+    overlay?.[overlay.length - 1]?.x ?? 0
+  )
   const maxRange = end - start
 
   const zoomParams = useZoom((scale) => {

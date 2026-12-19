@@ -424,11 +424,12 @@ export const MultiValueHistoryChart = <P extends HistoryPoint>(props: {
     rightmostDate,
   } = props
 
+  const overlayStart = useConditionOverlay()?.[0]?.x
   useLayoutEffect(() => {
     if (props.xScale) {
       zoomParams?.setXScale(props.xScale)
     }
-  }, [w])
+  }, [w, overlayStart])
 
   useLayoutEffect(() => {
     const propStartDate = props.xScale.domain()[0]?.valueOf()
@@ -780,11 +781,12 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
     yTickFormat,
   } = props
 
+  const overlayStart = useConditionOverlay()?.[0]?.x
   useLayoutEffect(() => {
     if (props.xScale) {
       zoomParams?.setXScale(props.xScale)
     }
-  }, [w])
+  }, [w, overlayStart])
 
   useLayoutEffect(() => {
     const propStartDate = props.xScale.domain()[0]?.valueOf()
@@ -1067,11 +1069,12 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
     rightmostDate,
   } = props
 
+  const overlayStart = useConditionOverlay()?.[0]?.x
   useLayoutEffect(() => {
     if (props.xScale) {
       zoomParams?.setXScale(props.xScale)
     }
-  }, [w])
+  }, [w, overlayStart])
 
   useLayoutEffect(() => {
     const propStartDate = props.xScale.domain()[0]?.valueOf()

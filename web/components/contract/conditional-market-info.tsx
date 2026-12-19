@@ -1,16 +1,15 @@
 import { LinkIcon } from '@heroicons/react/solid'
-import { ReactNode, useMemo, useState } from 'react'
+import { ReactNode, useEffect, useMemo, useState } from 'react'
+import { getBetPointsBetween } from 'common/bets'
+import { getEndDate } from '../charts/helpers'
+import { HistoryPoint } from 'common/chart'
 import { Contract, contractPath, isMultiCpmm } from 'common/contract'
 import {
   getConditionOutcomeLabel,
   getConditionStatus,
   StoredMarketCondition,
 } from 'common/conditional-market'
-import {
-  getAnswerProbability,
-  getInitialProbability,
-  getProbability,
-} from 'common/calculate'
+import { getAnswerProbability, getProbability } from 'common/calculate'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { Checkbox } from 'web/components/widgets/checkbox'
@@ -122,7 +121,11 @@ export function ConditionalMarketInfo(props: {
 }) {
   const { contract, source, children } = props
   if (!contract.condition || !source) return <>{children}</>
-  if (contract.condition.outcome === 'CANCEL') {
+  if (
+    contract.condition.outcome === 'CANCEL' &&
+    isMultiCpmm(source) &&
+    !contract.condition.answerId
+  ) {
     return (
       <>
         <span className="text-ink-500 text-xs">
@@ -134,11 +137,7 @@ export function ConditionalMarketInfo(props: {
     )
   }
   return (
-    <ConditionDetails
-      initial={source}
-      condition={contract.condition}
-      child={contract}
-    >
+    <ConditionDetails initial={source} condition={contract.condition}>
       {children}
     </ConditionDetails>
   )
@@ -147,71 +146,76 @@ export function ConditionalMarketInfo(props: {
 function ConditionDetails(props: {
   initial: Contract
   condition: StoredMarketCondition
-  child: Contract
   children: ReactNode
 }) {
-  const { condition, child, children } = props
+  const { condition, children } = props
   const source = useLiveContract(props.initial)
   const [overlay, setOverlay] = useState(false)
-  const status = getConditionStatus(source, condition)
   const answerId =
     condition.answerId ?? (isMultiCpmm(source) ? condition.outcome : undefined)
-  const invert = condition.outcome === 'NO'
-  const beforeTime = useMemo(() => Date.now(), [source.id])
-  const { data: bets, error } = useAPIGetter(
-    'bet-points',
-    {
-      contractId: source.id,
-      answerId,
-      afterTime: source.createdTime - 1,
-      beforeTime,
+  const answer = isMultiCpmm(source)
+    ? source.answers.find((a) => a.id === answerId)
+    : undefined
+  const [history, setHistory] = useState<HistoryPoint[]>()
+  const [error, setError] = useState(false)
+
+  useEffect(() => {
+    if (
+      !overlay ||
+      source.visibility !== 'public' ||
+      !(source.outcomeType === 'BINARY' || isMultiCpmm(source))
+    )
+      return
+    let active = true
+    setError(false)
+    getBetPointsBetween(source, {
+      afterTime: source.createdTime,
+      beforeTime: Math.max(source.lastBetTime ?? 0, Date.now()) + 1,
+      filterRedemptions: source.outcomeType === 'BINARY',
+      includeZeroShareRedemptions: isMultiCpmm(source),
       limit: 5000,
-      includeZeroShareRedemptions: true,
-    },
-    undefined,
-    undefined,
-    overlay && source.visibility === 'public'
-  )
+    })
+      .then((points) => {
+        if (active)
+          setHistory(
+            points.filter((p) =>
+              answerId ? p.answerId === answerId : !p.answerId
+            )
+          )
+      })
+      .catch(() => {
+        if (active) setError(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [overlay, source, answerId])
+
   const points = useMemo(() => {
-    if (!overlay || !bets || source.visibility !== 'public') return undefined
-    const ordered = [...bets].sort((a, b) => a.createdTime - b.createdTime)
+    if (!overlay || !history || source.visibility !== 'public') return undefined
     const probability =
       isMultiCpmm(source) && answerId
         ? getAnswerProbability(source, answerId)
         : source.outcomeType === 'BINARY'
         ? getProbability(source)
-        : 0
-    const initial =
-      ordered[0]?.probBefore ??
-      (source.outcomeType === 'BINARY'
-        ? getInitialProbability(source)
-        : probability)
-    const transform = (p: number) => (invert ? 1 - p : p)
-    const history = [
-      { x: source.createdTime, y: transform(initial) },
-      ...ordered.map((b) => ({ x: b.createdTime, y: transform(b.probAfter) })),
+        : undefined
+    if (probability === undefined) return undefined
+    const ordered = [...history].sort((a, b) => a.x - b.x)
+    const end =
+      answer?.resolutionTime ??
+      getEndDate(source) ??
+      Math.max(Date.now(), ordered[ordered.length - 1]?.x ?? 0)
+    return [
+      ...ordered,
+      { x: Math.max(end, ordered[ordered.length - 1]?.x ?? 0), y: probability },
     ]
-    const answer = isMultiCpmm(source)
-      ? source.answers.find((a) => a.id === answerId)
-      : undefined
-    const end = answer?.resolutionTime ?? source.resolutionTime ?? Date.now()
-    const last =
-      status === 'met'
-        ? 1
-        : status === 'failed' && source.resolution !== 'CANCEL'
-        ? 0
-        : transform(probability)
-    history.push(
-      { x: end, y: last },
-      { x: Math.max(end, child.resolutionTime ?? Date.now()), y: last }
-    )
-    return history
-  }, [overlay, bets, source, answerId, invert, status, child.resolutionTime])
+  }, [overlay, history, source, answerId, answer?.resolutionTime])
+
   return (
     <ConditionOverlayContext.Provider value={points}>
       <Row className="flex-wrap items-center gap-x-3 gap-y-1">
         <Checkbox
-          label="Overlay source probability"
+          label="Overlay source graph"
           checked={overlay}
           toggle={setOverlay}
           className="text-xs"
@@ -221,9 +225,11 @@ function ConditionDetails(props: {
           <span className="text-ink-500 text-xs">
             {error
               ? 'Could not load source chart.'
-              : !bets
+              : !history
               ? 'Loading source chart…'
-              : 'Dashed indigo line: required outcome probability'}
+              : answer
+              ? `Dashed indigo line: ${answer.text} (source market)`
+              : 'Dashed indigo line: source market YES probability'}
           </span>
         )}
       </Row>

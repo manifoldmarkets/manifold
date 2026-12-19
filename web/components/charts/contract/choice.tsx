@@ -209,7 +209,12 @@ export const ChoiceContractChart = (props: {
     // line's last point at the answer's current probability.
   }, [answers, multiPoints, start, end, now, rightestPointX])
 
-  const rightmostDate = getRightmostVisibleDate(end, rightestPointX, now)
+  const overlay = useConditionOverlay()
+  const chartStart = Math.min(start, first(overlay)?.x ?? Infinity)
+  const rightmostDate = Math.max(
+    getRightmostVisibleDate(end, rightestPointX, now),
+    last(overlay)?.x ?? 0
+  )
   const chosenAnswerIds = buildArray(selectedAnswerIds, highlightAnswerId)
   const chosenKey = chosenAnswerIds.join(',')
 
@@ -223,7 +228,6 @@ export const ChoiceContractChart = (props: {
   const viewMin = viewDomain?.[0]?.getTime()
   const viewMax = viewDomain?.[1]?.getTime()
 
-  const overlay = useConditionOverlay()
   const [lowestPoint, highestPoint] = useMemo(() => {
     if (!zoomY || overlay) return [0, 1]
 
@@ -281,8 +285,8 @@ export const ChoiceContractChart = (props: {
   // depend on changes, so the lines are not rebuilt when only the highlighted
   // answer does.
   const xScale = useMemo(
-    () => scaleTime([start, rightmostDate], [0, width]),
-    [start, rightmostDate, width]
+    () => scaleTime([chartStart, rightmostDate], [0, width]),
+    [chartStart, rightmostDate, width]
   )
   const yScale = useMemo(
     () => scaleLinear([lowestPoint, highestPoint], [height, 0]),
