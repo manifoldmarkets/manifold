@@ -219,7 +219,9 @@ from
               abs(a.prob - a.pool_no / nullif(a.pool_yes + a.pool_no, 0)) <= 0.000001 + 1e-12,
               false
             )
-            or not coalesce(a.prob >= 0 and a.prob <= 1, false)
+            -- As a double reads it: -1e-400 reads as -0, 1.00000000000000001
+            -- as 1, so these bounds are a hair wider than the script's.
+            or not coalesce(a.prob >= -1e-323 and a.prob <= 1 + 2e-16, false)
           )
       ) as stored_prob_mismatches,
       min(a.pool_no / nullif(a.pool_yes + a.pool_no, 0)) filter (

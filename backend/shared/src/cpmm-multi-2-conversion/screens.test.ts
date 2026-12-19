@@ -710,6 +710,28 @@ const INDEPENDENT_REFUSED: [
     withIndependentAnswer(1, { resolution: 'NO', prob: 0, resolutionTime: 0 }),
     ['answer_resolution_inconsistent'],
   ],
+  // Postgres's 'infinity', or a date past JavaScript's range, reads as NaN:
+  // settlement reads it as unset, payouts count the answer resolved.
+  [
+    'answer_resolution_inconsistent',
+    'a resolution at a time read as NaN',
+    withIndependentAnswer(1, {
+      resolution: 'NO',
+      prob: 0,
+      resolutionTime: NaN,
+    }),
+    ['answer_resolution_inconsistent'],
+  ],
+  [
+    'answer_resolution_inconsistent',
+    'a resolution at an infinite time',
+    withIndependentAnswer(1, {
+      resolution: 'NO',
+      prob: 0,
+      resolutionTime: Infinity,
+    }),
+    ['answer_resolution_inconsistent'],
+  ],
   [
     'answer_resolution_inconsistent',
     'a resolution time with no resolution',

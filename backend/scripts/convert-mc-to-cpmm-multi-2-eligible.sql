@@ -168,10 +168,13 @@ from
       max(
         abs(a.prob - a.pool_no / nullif(a.pool_yes + a.pool_no, 0))
       ) as max_stored_prob_error,
-      -- Stored probabilities below 0 or above 1 (stored_prob_out_of_range).
+      -- Stored probabilities below 0 or above 1 (stored_prob_out_of_range),
+      -- as a double reads them: -1e-400 reads as -0 and 1.00000000000000001
+      -- as 1, so the bounds are a hair wide, never narrower than the
+      -- script's.
       count(*) filter (
         where
-          not coalesce(a.prob >= 0 and a.prob <= 1, false)
+          not coalesce(a.prob >= -1e-323 and a.prob <= 1 + 2e-16, false)
       ) as stored_probs_out_of_range,
       -- Answers cpmm-multi-2 can add liquidity to: those within 1%-99%.
       count(*) filter (

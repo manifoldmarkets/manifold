@@ -3128,6 +3128,30 @@ const INDEPENDENT_REFUSED_ROWS: [
   ],
   [
     'answer_resolution_inconsistent',
+    "an answer resolved at Postgres's 'infinity'",
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: {
+          3: { resolution: 'NO', resolution_time: 'infinity', prob: 0 },
+        },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
+    "an answer resolved past JavaScript's date range",
+    (id) =>
+      seedIndependentMarket(id, {
+        answers: {
+          3: {
+            resolution: 'NO',
+            resolution_time: '280000-01-01 00:00:00+00',
+            prob: 0,
+          },
+        },
+      }),
+  ],
+  [
+    'answer_resolution_inconsistent',
     'an answer resolved at the epoch',
     (id) =>
       seedIndependentMarket(id, {
@@ -3756,6 +3780,24 @@ describe('the eligibility query for independent markets', () => {
           answers: {
             0: { subsidy_pool: '1e-400' },
             2: { subsidy_pool: '-1e-400' },
+          },
+        }),
+    ],
+    // Stored probabilities a hair outside 0-1 in decimals that a double reads
+    // as -0 and 1, as the script reads them: the query must list them too.
+    [
+      'ig10',
+      (id) =>
+        seedIndependentMarket(id, {
+          answers: { 0: { pool_yes: 1e7, pool_no: 1, prob: '-1e-400' } },
+        }),
+    ],
+    [
+      'ig11',
+      (id) =>
+        seedIndependentMarket(id, {
+          answers: {
+            0: { pool_yes: 1, pool_no: 1e7, prob: '1.00000000000000001' },
           },
         }),
     ],
