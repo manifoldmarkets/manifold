@@ -51,6 +51,7 @@ import {
   getContractMetrics,
 } from 'shared/helpers/user-contract-metrics'
 import { partialAnswerToRow } from 'shared/supabase/answers'
+import { getBonusBannedUserIds } from 'shared/supabase/user-bans'
 import {
   bulkInsertBetsQuery,
   cancelLimitOrdersQuery,
@@ -498,11 +499,22 @@ export const executeNewBetResult = async (
         (sumsToOne ? true : m.answerId == candidateBet.answerId)
     )
   ) {
+    // The bonus goes to the answer's creator, or else the market's.
+    const answerCreatorId =
+      newBet.answerId && 'answers' in contract
+        ? (contract.answers as Answer[]).find((a) => a.id == newBet.answerId)
+            ?.userId
+        : undefined
+    const bonusBannedUserIds = await getBonusBannedUserIds(
+      pgTrans,
+      filterDefined([answerCreatorId, contract.creatorId])
+    )
     const { balanceUpdate, txnQuery } = getUniqueBettorBonusQuery(
       contract,
       user,
       newBet,
-      creator
+      creator,
+      bonusBannedUserIds
     )
     if (balanceUpdate) {
       userBalanceUpdates.push(balanceUpdate)

@@ -2529,6 +2529,7 @@ export const API = (_apiTypeCheck = {
             marketControl: z.boolean().optional(),
             trading: z.boolean().optional(),
             purchase: z.boolean().optional(),
+            bonus: z.boolean().optional(),
             modAlert: z.boolean().optional(), // false to clear active mod alert
           })
           .optional(),
@@ -2538,6 +2539,7 @@ export const API = (_apiTypeCheck = {
             marketControl: z.number().optional(),
             trading: z.number().optional(),
             purchase: z.number().optional(),
+            bonus: z.number().optional(),
             modAlert: z.number().optional(), // mod alerts don't auto-expire, but included for type consistency
           })
           .optional(),

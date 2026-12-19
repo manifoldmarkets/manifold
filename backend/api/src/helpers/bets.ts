@@ -590,7 +590,9 @@ export const getUniqueBettorBonusQuery = (
   contract: MarketContract,
   bettor: User,
   bet: CandidateBet,
-  creator?: User // Optional: pass creator to check their bonus eligibility
+  creator?: User, // Optional: pass creator to check their bonus eligibility
+  // Accounts banned from bonuses (ban_type 'bonus'): paid no bonus.
+  bonusBannedUserIds: string[] = []
 ) => {
   const { answerId, isRedemption, isApi } = bet
 
@@ -618,7 +620,8 @@ export const getUniqueBettorBonusQuery = (
     isUnlisted ||
     isRedemption ||
     isUnfilledLimitOrder ||
-    isApi
+    isApi ||
+    bonusBannedUserIds.includes(creatorId)
   )
     return {
       balanceUpdate: undefined,
