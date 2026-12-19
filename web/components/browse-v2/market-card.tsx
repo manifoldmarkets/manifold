@@ -27,6 +27,7 @@ import { BsRocketTakeoff } from 'react-icons/bs'
 import { FaArrowDown, FaArrowUp } from 'react-icons/fa'
 
 import { BetDialog, MultiBetDialog } from 'web/components/bet/bet-dialog'
+import { BrowseAnswerIcon } from 'web/components/contract/answer-format'
 import { getAnswerColor } from 'web/components/charts/contract/choice'
 import {
   ContractRow,
@@ -81,12 +82,14 @@ export function MarketCard(props: { contract: Contract; section: string }) {
         </h3>
         {isBinary ? (
           <BinaryOdds contract={contract as BinaryContract} />
-        ) : !isMulti ? (
+        ) : isMulti ? (
+          <BrowseAnswerIcon contract={contract} />
+        ) : (
           <ContractStatusLabel
             contract={contract}
             className="shrink-0 text-lg font-semibold"
           />
-        ) : null}
+        )}
       </div>
 
       {isMulti && <TopAnswers contract={contract as MultiContract} />}
@@ -129,6 +132,7 @@ export function MarketListRow(props: { contract: Contract; section: string }) {
       contract={contract}
       trackingPostfix={section}
       compactMobile
+      showAnswerFormat
       faded={
         (isClosed(contract) && contract.creatorId !== user?.id) ||
         contract.isResolved
