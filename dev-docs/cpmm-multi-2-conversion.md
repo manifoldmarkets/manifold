@@ -28,8 +28,13 @@ market:
 - undoing a resolution restores probabilities from the pools rather than from
   the last bets.
 
-Single-answer buys, sales and limit-order fills price the same until a `p`
-moves.
+Single-answer buys, sales and limit-order fills price the same while the
+pools, `p`s, orders and balances are what they would have been unconverted.
+New liquidity is where they part first: `cpmm-multi-2` keeps LP shares and
+deploys a new provider's deposit on its own schedule, so after an add the
+pools (and so fills and provider payouts) can differ from `cpmm-multi-1`'s
+while every `p` is still 0.5. That is the point of converting: the deposit
+isn't thrown away in part.
 
 Per market, in one transaction begun at READ COMMITTED whatever the session's
 default (`backend/shared/src/cpmm-multi-2-conversion/convert.ts`):
@@ -139,11 +144,15 @@ Why the orders need nothing done to them:
   asks whether some answer's `p` is off 0.5 (`hasGeneralP`). So given the
   same pools, orders and balances, a converted market fills an order placed
   before the conversion with exactly the amounts, shares and maker balances
-  `cpmm-multi-1` would have. That lasts until the first `p` moves off 0.5,
-  or an answer is added the `cpmm-multi-2` way. A liquidity add first waits
-  as pending, and adding it doesn't always move a `p` (equal pools stay at
-  0.5 on both mechanisms). Once a `p` moves, the market fills orders as every
-  new multiple choice market fills its own.
+  `cpmm-multi-1` would have. That lasts while the pools, orders and balances
+  stay what they would have been unconverted: until the first `p` moves off
+  0.5, an answer is added the `cpmm-multi-2` way, or new liquidity is
+  deployed. `cpmm-multi-2` keeps LP shares and deploys a new provider's
+  deposit on its own schedule (`common/src/liquidity-units.ts`), so after an
+  add the pools can differ from `cpmm-multi-1`'s while every `p` is still
+  0.5, and so can fills and provider payouts. Mana is conserved either way.
+  From then on the market fills orders as every new multiple choice market
+  fills its own.
 - What does read the mechanism only refuses trades, as on any `cpmm-multi-2`
   market: a trade that drains a pool side, a single-answer trade or
   multi-sell more than 1e-6 from summing to one, and a basket buy of two or
@@ -175,7 +184,7 @@ Why the orders need nothing done to them:
   columns show which markets take new answers, to hold them back if wanted.
 - Expiry (`expireLimitOrders`), cancelling and the order book read orders by
   market, whatever the mechanism.
-- Bets and sales read the market's orders once to prepare, then lock the
+- Bets and sales read the market's orders while preparing, then lock the
   market's row and read them again to execute
   (`lockContractAndGetBetData`); the conversion holds that lock until it
   commits. A trade that waited for it executes on the market as
