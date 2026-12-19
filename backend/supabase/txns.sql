@@ -31,6 +31,10 @@ alter table txns enable row level security;
 drop policy if exists "public read" on txns;
 
 -- Indexes
+drop index if exists txns_category_created_time;
+
+create index txns_category_created_time on public.txns using btree (category, created_time desc);
+
 drop index if exists txns_category_native;
 
 create index txns_category_native on public.txns using btree (category);
@@ -42,6 +46,10 @@ create index txns_category_to_id on public.txns using btree (category, to_id);
 drop index if exists txns_category_to_id_from_id;
 
 create index txns_category_to_id_from_id on public.txns using btree (category, to_id, from_id);
+
+drop index if exists txns_created_time;
+
+create index txns_created_time on public.txns using btree (created_time desc);
 
 drop index if exists txns_from_created_time;
 
