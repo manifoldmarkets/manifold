@@ -1,21 +1,22 @@
 import clsx from 'clsx'
 import { keyBy } from 'lodash'
-import { type ComponentProps, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { getDisplayProbability } from 'common/calculate'
-import type { BinaryContract } from 'common/contract'
-import { ENV } from 'common/envs/constants'
+import { getVersusAnswers } from 'common/versus'
+import { WelcomePick, welcomePick } from 'common/welcome-picks'
 import { welcome } from 'web/lib/welcome-rollout'
 import { WELCOME_FLOW_TOPICS } from 'common/topics'
 import type { User } from 'common/user'
 import { formatMoney, formatPercent } from 'common/util/format'
-import { introductoryMarkets, pickFirstBetMarkets } from 'common/welcome-flow'
+import { pickFirstBetMarkets } from 'common/welcome-flow'
 import { BuyPanel } from 'web/components/bet/bet-panel'
 import { MarketRowSkeleton } from 'web/components/browse-v2/market-card'
 import { useLiveContract } from 'web/hooks/use-contract'
 import { api, followTopic, followUser } from 'web/lib/api/api'
 import { track } from 'web/lib/service/analytics'
 import { GuideBack, GuideHeader } from './welcome-guide'
+import { loadWelcomeSlate, minimumTraders } from './welcome-market-sources'
 
 const topics = keyBy(WELCOME_FLOW_TOPICS, 'name')
 const chipNames = [
@@ -39,7 +40,11 @@ const topicAccounts: Partial<Record<string, string>> = {
 const location = 'onboarding first bet'
 type Outcome = 'YES' | 'NO'
 
-export async function loadWelcomeMarkets(topic: string) {
+export async function loadWelcomeMarkets(
+  topic: string,
+  userKey = 'preview'
+): Promise<WelcomePick[]> {
+  if (topic === 'Popular' && welcome.practice) return loadWelcomeSlate(userKey)
   const groupId = topics[topic]?.groupId
   const contracts = await api('search-markets-full', {
     term: '',
@@ -47,13 +52,12 @@ export async function loadWelcomeMarkets(topic: string) {
     sort: 'score',
     contractType: 'BINARY',
     token: 'MANA',
-    limit: welcome.practice && ENV === 'DEV' ? 48 : 24,
+    limit: 24,
     ...(groupId && { gids: groupId }),
   })
-  const minimum = ENV === 'PROD' ? 10 : 1
-  return welcome.practice
-    ? introductoryMarkets(contracts, Date.now(), minimum)
-    : pickFirstBetMarkets(contracts, Date.now(), 3, minimum)
+  return pickFirstBetMarkets(contracts, Date.now(), 3, minimumTraders).map(
+    (contract) => ({ contract })
+  )
 }
 
 export default function WelcomeFirstBet({
@@ -68,8 +72,8 @@ export default function WelcomeFirstBet({
   user?: User
   replay?: boolean
   navigation?: { onBack: () => void; onSkip: () => void }
-  marketsByTopic: Partial<Record<string, BinaryContract[]>>
-  saveMarkets: (topic: string, markets: BinaryContract[]) => void
+  marketsByTopic: Partial<Record<string, WelcomePick[]>>
+  saveMarkets: (topic: string, markets: WelcomePick[]) => void
   followedTopics: Set<string>
   finish: (outcome: 'bet' | 'no-markets') => Promise<void>
 }) {
@@ -83,7 +87,7 @@ export default function WelcomeFirstBet({
   useEffect(() => {
     if (markets) return
     let active = true
-    loadWelcomeMarkets(topic)
+    loadWelcomeMarkets(topic, user?.id)
       .then((picks) => {
         if (!active) return
         if (picks.length === 0 && topic === 'Popular') {
@@ -98,7 +102,7 @@ export default function WelcomeFirstBet({
     return () => {
       active = false
     }
-  }, [topic, markets, finish, saveMarkets])
+  }, [topic, markets, finish, saveMarkets, user?.id])
 
   const selectTopic = (name: string) => {
     if (name === topic) return
@@ -113,7 +117,7 @@ export default function WelcomeFirstBet({
     if (account) void followUser(account).catch(console.error)
   }
 
-  const openTicket = (contract: BinaryContract, outcome: Outcome) => {
+  const openTicket = ({ contract, answer }: WelcomePick, outcome: Outcome) => {
     if (!replay)
       track('bet intent', {
         location,
@@ -121,14 +125,24 @@ export default function WelcomeFirstBet({
         token: contract.token,
         contractId: contract.id,
         signedOut: !user,
+        answerId: answer?.id,
       })
     setTicket({ contractId: contract.id, outcome })
   }
 
   const choosingAmount = welcome.practice ? ticket : undefined
+  const [unavailable, setUnavailable] = useState<string[]>([])
+  const available = markets
+    ?.filter((p) => !unavailable.includes(p.contract.id))
+    .slice(0, 3)
   const questions = choosingAmount
-    ? markets?.filter((c) => c.id === choosingAmount.contractId)
-    : markets
+    ? available?.filter((p) => p.contract.id === choosingAmount.contractId)
+    : available
+  const empty = available?.length === 0
+  useEffect(() => {
+    if (empty && topic === 'Popular') void finish('no-markets')
+  }, [empty, topic, finish])
+
   return (
     <>
       {navigation && (
@@ -205,75 +219,37 @@ export default function WelcomeFirstBet({
             Nothing open here right now
           </p>
         ) : (
-          questions.map((contract) => (
-            <div key={contract.id} className="space-y-2 py-3">
-              <div
-                className={clsx(
-                  'flex items-center gap-2',
-                  welcome.practice && 'flex-wrap'
-                )}
-              >
-                <span
-                  className={clsx(
-                    'min-w-0 flex-1 font-medium',
-                    welcome.practice
-                      ? 'basis-3/4 break-words leading-snug'
-                      : 'line-clamp-2 text-sm'
-                  )}
-                >
-                  {contract.question}
-                </span>
-                <span className="text-ink-700 text-sm font-semibold tabular-nums">
-                  {formatPercent(getDisplayProbability(contract))}
-                </span>
-                {/* The open ticket has its own live Yes/No selector. */}
-                {ticket?.contractId !== contract.id &&
-                  (['YES', 'NO'] as const).map((outcome) => (
-                    <button
-                      key={outcome}
-                      type="button"
-                      className={clsx(
-                        'hover:text-ink-0 rounded-md px-2.5 py-1.5 text-sm font-semibold transition-colors',
-                        welcome.practice && 'min-h-[44px] grow basis-[45%]',
-                        outcome === 'YES'
-                          ? 'bg-teal-600/10 text-teal-700 hover:bg-teal-700'
-                          : 'bg-scarlet-500/10 text-scarlet-700 hover:bg-scarlet-700'
-                      )}
-                      aria-label={`Predict ${outcome} on ${contract.question}`}
-                      onClick={() => openTicket(contract, outcome)}
-                    >
-                      {outcome === 'YES' ? 'Yes' : 'No'}
-                    </button>
-                  ))}
-              </div>
-              {ticket?.contractId === contract.id && (
-                // The ticket pulls itself out by -mx-2 below sm; pad it back
-                // so the list doesn't scroll sideways.
-                <div
-                  className={clsx(
-                    'px-2 sm:px-0',
-                    welcome.practice && 'motion-safe:animate-slide-up-and-fade'
-                  )}
-                >
-                  <LiveBuyPanel
-                    contract={contract}
-                    inModal
-                    compact
-                    initialOutcome={ticket.outcome}
-                    location={location}
-                    onBetPlaced={(bet) => {
-                      if (!replay)
-                        track('onboarding first bet placed', {
-                          contractId: contract.id,
-                          topic,
-                          amount: bet.amount,
-                        })
-                      void finish('bet')
-                    }}
-                  />
-                </div>
-              )}
-            </div>
+          questions.map((pick) => (
+            <WelcomeQuestion
+              key={pick.contract.id}
+              pick={pick}
+              outcome={
+                ticket?.contractId === pick.contract.id
+                  ? ticket.outcome
+                  : undefined
+              }
+              openTicket={openTicket}
+              onUnavailable={() => {
+                setUnavailable((ids) =>
+                  ids.includes(pick.contract.id)
+                    ? ids
+                    : [...ids, pick.contract.id]
+                )
+                setTicket((prev) =>
+                  prev?.contractId === pick.contract.id ? undefined : prev
+                )
+              }}
+              onFilled={(amount) => {
+                if (!replay)
+                  track('onboarding first bet placed', {
+                    contractId: pick.contract.id,
+                    answerId: pick.answer?.id,
+                    topic,
+                    amount,
+                  })
+                void finish('bet')
+              }}
+            />
           ))
         )}
       </div>
@@ -290,7 +266,166 @@ export default function WelcomeFirstBet({
   )
 }
 
-function LiveBuyPanel({ contract, ...props }: ComponentProps<typeof BuyPanel>) {
-  const liveContract = useLiveContract(contract)
-  return <BuyPanel contract={liveContract} {...props} />
+// A prefetch can go stale during practice. Keep the same answer in view
+// and retire closed markets instead of letting a stale ticket submit.
+function WelcomeQuestion({
+  pick,
+  outcome,
+  openTicket,
+  onUnavailable,
+  onFilled,
+}: {
+  pick: WelcomePick
+  outcome?: Outcome
+  openTicket: (pick: WelcomePick, outcome: Outcome) => void
+  onUnavailable: () => void
+  onFilled: (amount: number) => void
+}) {
+  const contract = useLiveContract(pick.contract)
+  const [, refresh] = useState(0)
+  const now = Date.now()
+  useEffect(() => {
+    if (!contract.closeTime) return
+    const ms = contract.closeTime - Date.now()
+    if (ms <= 0 || ms >= 2147483647) return
+    const timer = window.setTimeout(() => refresh((n) => n + 1), ms + 1)
+    return () => window.clearTimeout(timer)
+  }, [contract.closeTime])
+  const live = welcomePick(contract, now, minimumTraders, pick.answer?.id)
+  const answer =
+    pick.answer && contract.outcomeType === 'MULTIPLE_CHOICE'
+      ? contract.answers.find((a) => a.id === pick.answer?.id)
+      : undefined
+  const versus = getVersusAnswers(contract)
+  // Do not unmount an open ticket on an ordinary price update.
+  const chance =
+    contract.outcomeType === 'BINARY'
+      ? getDisplayProbability(contract)
+      : answer?.prob
+  const unavailable = !outcome
+    ? !live
+    : chance === undefined ||
+      !Number.isFinite(chance) ||
+      chance <= 0 ||
+      chance >= 1 ||
+      !!contract.resolution ||
+      contract.token !== 'MANA' ||
+      contract.deleted ||
+      contract.isResolved ||
+      contract.visibility !== 'public' ||
+      contract.creatorBannedFromBetting ||
+      (contract.closeTime !== undefined &&
+        (!Number.isFinite(contract.closeTime) || contract.closeTime <= now)) ||
+      (!!pick.answer && (!answer || !!answer.resolution)) ||
+      (!!versus && (versus.main.id !== answer?.id || !!versus.other.resolution))
+  useEffect(() => {
+    if (unavailable) onUnavailable()
+  }, [unavailable, onUnavailable])
+  if (unavailable || chance === undefined) return null
+  const label = answer
+    ? contract.question + ' — ' + answer.text
+    : contract.question
+  return (
+    <div className="space-y-2 py-3">
+      <div
+        className={clsx(
+          'flex items-center gap-2',
+          welcome.practice && 'flex-wrap'
+        )}
+      >
+        <span
+          className={clsx(
+            'min-w-0 flex-1 font-medium',
+            welcome.practice
+              ? 'basis-3/4 break-words leading-snug'
+              : 'line-clamp-2 text-sm'
+          )}
+        >
+          {contract.question}
+          {answer && !versus && (
+            <span className="text-ink-700 mt-1 block text-sm">
+              Yes means <strong>{answer.text}</strong>
+            </span>
+          )}
+        </span>
+        {!versus && (
+          <span className="text-ink-700 text-sm font-semibold tabular-nums">
+            {formatPercent(chance)}
+          </span>
+        )}
+        {/* The open ticket has its own live Yes/No selector. */}
+        {!outcome &&
+          live &&
+          (['YES', 'NO'] as const).map((outcome) => {
+            const side = outcome === 'YES' ? versus?.main : versus?.other
+            return (
+              <button
+                key={outcome}
+                type="button"
+                className={clsx(
+                  'hover:text-ink-0 rounded-md px-2.5 py-1.5 text-sm font-semibold transition-colors',
+                  welcome.practice && 'min-h-[44px] grow basis-[45%]',
+                  outcome === 'YES'
+                    ? 'bg-teal-600/10 text-teal-700 hover:bg-teal-700'
+                    : 'bg-scarlet-500/10 text-scarlet-700 hover:bg-scarlet-700'
+                )}
+                aria-label={side ? undefined : `Predict ${outcome} on ${label}`}
+                onClick={() => openTicket(live, outcome)}
+              >
+                {side ? (
+                  <span className="block break-words">
+                    {side.text}{' '}
+                    <span className="font-normal tabular-nums">
+                      {formatPercent(side.prob)}
+                    </span>
+                  </span>
+                ) : outcome === 'YES' ? (
+                  'Yes'
+                ) : (
+                  'No'
+                )}
+              </button>
+            )
+          })}
+      </div>
+      {outcome && (
+        // The ticket pulls itself out by -mx-2 below sm; pad it back
+        // so the list doesn't scroll sideways.
+        <div
+          className={clsx(
+            'px-2 sm:px-0',
+            welcome.practice && 'motion-safe:animate-slide-up-and-fade'
+          )}
+        >
+          <BuyPanel
+            contract={contract}
+            inModal
+            compact
+            pseudonym={
+              versus
+                ? {
+                    YES: {
+                      pseudonymName: versus.main.text,
+                      pseudonymColor: 'green',
+                    },
+                    NO: {
+                      pseudonymName: versus.other.text,
+                      pseudonymColor: 'red',
+                    },
+                  }
+                : undefined
+            }
+            multiProps={
+              answer && contract.outcomeType === 'MULTIPLE_CHOICE'
+                ? { answers: contract.answers, answerToBuy: answer }
+                : undefined
+            }
+            initialOutcome={outcome}
+            location={location}
+            onBetPlaced={(bet) => onFilled(bet.amount)}
+          />
+        </div>
+      )}
+    </div>
+  )
 }

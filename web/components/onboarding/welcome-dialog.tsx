@@ -1,7 +1,7 @@
 import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { BinaryContract } from 'common/contract'
+import type { WelcomePick } from 'common/welcome-picks'
 import {
   assignedGuide,
   chooseGuide,
@@ -87,7 +87,7 @@ export default function WelcomeDialog({
       }).includes('first-bet'))
   const followedTopics = useRef(new Set<string>())
   const [marketsByTopic, setMarketsByTopic] = useState<
-    Partial<Record<string, BinaryContract[]>>
+    Partial<Record<string, WelcomePick[]>>
   >({})
   const [saving, setSaving] = useState(false)
   const [retryOutcome, setRetryOutcome] = useState<Outcome>()
@@ -133,7 +133,7 @@ export default function WelcomeDialog({
     if (guide !== 'a' || !firstBetStep || step !== 'guide') return
     let active = true
     void loadFirstBet()
-      .then(({ loadWelcomeMarkets }) => loadWelcomeMarkets('Popular'))
+      .then(({ loadWelcomeMarkets }) => loadWelcomeMarkets('Popular', user?.id))
       .then((picks) => {
         if (active && picks.length) setMarketsByTopic({ Popular: picks })
       })
@@ -141,7 +141,7 @@ export default function WelcomeDialog({
     return () => {
       active = false
     }
-  }, [step, firstBetStep, guide])
+  }, [step, firstBetStep, guide, user?.id])
 
   const finish = useCallback(
     async (outcome: Outcome) => {
@@ -199,7 +199,7 @@ export default function WelcomeDialog({
     )
   }
   const saveMarkets = useCallback(
-    (topic: string, markets: BinaryContract[]) =>
+    (topic: string, markets: WelcomePick[]) =>
       setMarketsByTopic((previous) => ({ ...previous, [topic]: markets })),
     []
   )

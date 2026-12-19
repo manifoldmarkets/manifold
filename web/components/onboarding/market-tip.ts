@@ -1,6 +1,6 @@
 import { Contract, tradingAllowed } from 'common/contract'
 import { welcome } from 'web/lib/welcome-rollout'
-import { welcomeQuestionRank } from 'common/welcome-flow'
+import { welcomeTipRank } from 'common/welcome-picks'
 
 export function marketTipProps(contract: Contract) {
   if (
@@ -13,9 +13,6 @@ export function marketTipProps(contract: Contract) {
     return {}
   return {
     'data-welcome-tip': 'market',
-    'data-welcome-rank':
-      contract.outcomeType === 'BINARY'
-        ? welcomeQuestionRank(contract.question, new Date().getUTCFullYear())
-        : 4,
+    'data-welcome-rank': welcomeTipRank(contract, Date.now()),
   }
 }
