@@ -31,12 +31,20 @@ import { CommodityTicket } from 'web/components/commodities/commodity-dialog'
 import { PriceGrid, SeriesPicker } from 'web/components/commodities/price-grid'
 import { Page } from 'web/components/layout/page'
 import { SEO } from 'web/components/SEO'
-import { useAPIGetter } from 'web/hooks/use-api-getter'
+import { useAPIGetterWithCall } from 'client-common/hooks/use-api-getter'
 import { track } from 'web/lib/service/analytics'
 
 export default function CommoditiesPage() {
   // Keep the market list out of the initial Next.js page data.
-  const { data, error, refresh } = useAPIGetter('get-commodities', {})
+  const { data, error, refresh } = useAPIGetterWithCall(
+    'get-commodities',
+    {},
+    async (): Promise<CommoditiesData> => {
+      const res = await fetch('/api/commodities-preview')
+      if (!res.ok) throw new Error('Preview unavailable')
+      return res.json()
+    }
+  )
   const user = useUser()
   const reload = useEvent(refresh)
   useEffect(() => {
@@ -65,6 +73,10 @@ export default function CommoditiesPage() {
             </span>
           )}
         </header>
+        <p className="bg-primary-50 text-ink-800 rounded-lg px-3 py-2 text-xs">
+          <strong>Preview</strong> · Live Manifold odds · Market list and
+          trending from Dec 19, 2026 · Signed-in bets use real mana.
+        </p>
         {error && (
           <p role="status" className="text-ink-700">
             {data ? 'Couldn’t refresh prices.' : 'Couldn’t load commodities.'}{' '}
