@@ -26,30 +26,43 @@ const eligible = `
       (v.data->'blockedUserIds' ? u.id or v.data->'blockedByUserIds' ? u.id)
   )`
 
-// Rank counts first. OFFSET 0 keeps eligibility and the relatively expensive
-// API fraction downstream of the sort. Stop at the first qualifying person,
-// without an arbitrary shortlist that could be entirely bots.
+// Require a positive net so an ally can never also be a rival. Rank first,
+// then skip ineligible profiles (bots, house, banned, deleted or blocked)
+// before spending any of the 25 API checks on recent qualifying bets.
 function winner(kind: 'ally' | 'rival') {
   const [primary, other, wins] =
     kind === 'ally'
       ? ['together', 'against', 'won_together']
       : ['against', 'together', 'won_against']
+  const rank = 'net desc, markets desc, user_id'
   return `
-  select jsonb_build_object('userId',candidate.user_id,'markets',candidate.${primary},'wins',candidate.${wins})
+  select jsonb_build_object('userId',candidate.user_id,'markets',candidate.markets,'wins',candidate.wins)
   from (
-    select * from tallies where ${primary} >= 10
-    order by ${primary} - ${other} desc, ${primary} desc, user_id
-    offset 0
+    select ranked.* from (
+      select user_id, ${primary} - ${other} as net, ${primary} as markets, ${wins} as wins
+      from tallies where ${primary} >= 10 and ${primary} > ${other}
+      order by ${rank}
+      offset 0
+    ) ranked
+    cross join lateral (
+      select 1 from users u where u.id = ranked.user_id and ${eligible}
+      limit 1
+    ) person
+    order by ${rank}
+    limit 25
   ) candidate
-  cross join lateral (
-    select u.id from users u where u.id = candidate.user_id and ${eligible}
-    limit 1
-  ) person
-  where (select 2 * count(*) filter (where b.is_api) <= count(*)
-    from contract_bets b where b.user_id = person.id
-      and b.created_time >= $[start] and b.created_time < $[end]
-      and b.is_redemption is not true and b.amount <> 0 and abs(b.amount) < 'Infinity'::numeric
-      and b.data->>'isAutoRedemption' is distinct from 'true')
+  where (
+    select 2 * count(*) filter (where recent.is_api) <= count(*)
+    from (
+      select b.is_api from contract_bets b where b.user_id = candidate.user_id
+        and b.created_time >= $[start] and b.created_time < $[end]
+        and b.is_redemption is not true and b.amount <> 0 and abs(b.amount) < 'Infinity'::numeric
+        and b.data->>'isAutoRedemption' is distinct from 'true'
+      order by b.created_time desc
+      limit 200
+    ) recent
+  )
+  order by ${rank}
   limit 1`
 }
 

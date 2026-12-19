@@ -14,7 +14,6 @@ function highlights(s: WrappedStats) {
     ['Trades', s.trades],
     ['Markets traded', s.markets],
     ['Markets created', s.created],
-    ['Day streak', s.streak > 1 ? s.streak : 0],
     ['Comments', s.comments],
     ['Perp trades', s.perpTrades],
     ['Trading days', s.days],

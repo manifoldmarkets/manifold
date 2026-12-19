@@ -34,6 +34,7 @@ type Props = {
   year: number
   setYear: (year: number) => void
   username: string | null | undefined
+  currentBettingStreak?: number
   data: WrappedStats | null | undefined
   login: () => void
   retryDisabled?: boolean
@@ -44,6 +45,7 @@ export function Wrapped({
   year,
   setYear,
   username,
+  currentBettingStreak,
   data,
   login,
   retry,
@@ -58,7 +60,10 @@ export function Wrapped({
     { label: 'Your year in predictions', content: null },
     ...(active
       ? [
-          ...stories(data),
+          ...stories(
+            data,
+            data.year === now ? currentBettingStreak : undefined
+          ),
           {
             label: 'Your forecasting style',
             content: <Finale s={data} username={username ?? ''} />,
@@ -388,8 +393,9 @@ export function Wrapped({
         <p>
           Trades count filled or partly filled orders on public mana markets by
           placement date. We exclude API orders and redemptions. Volume adds
-          buys and sells. Streaks count consecutive trading days within the
-          year.
+          buys and sells. We count one trading day for each Pacific date with at
+          least one qualifying trade. Your prediction streak is separate and
+          includes days covered by streak freezes.
         </p>
         <p>
           YES and NO count buys, including individual answers. Underdogs use the
@@ -410,10 +416,11 @@ export function Wrapped({
           each boundary and includes open positions.
         </p>
         <p>
-          Allies and rivals held a larger position on the same or opposite side
-          as you when a public binary market resolved YES or NO. We rank by the
-          difference between those counts, with at least ten markets on the
-          relevant side. Wins count correct sides, regardless of profit.
+          For public binary markets that resolved YES or NO, we use the side
+          where each trader held more shares at resolution. Allies took your
+          side more often than they opposed you. Rivals did the reverse. We rank
+          by the difference and require at least ten markets on the relevant
+          side. Wins count correct sides, regardless of profit.
         </p>
         <p>
           League ranks compare scores across divisions for your highest scoring

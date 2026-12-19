@@ -1,4 +1,5 @@
 import { pacificStartOfDayMs } from './streak-snapshot'
+import { DAY_MS } from './util/time'
 
 export const FIRST_WRAPPED_YEAR = 2022
 export const WRAPPED_TIME_ZONE = 'America/Los_Angeles'
@@ -43,6 +44,18 @@ export function wrappedPeriod(year: number, now = Date.now()) {
     previousStart: new Date(wrappedYearStart(year - 1)).toISOString(),
     previousEnd: new Date(previousEnd).toISOString(),
   }
+}
+
+// The end is exclusive. Compare calendar dates in UTC so a 23- or 25-hour
+// Pacific day counts exactly once, even when the period ends at midnight.
+export function wrappedPeriodDays(year: number, end: string) {
+  const last = pacificDate(new Date(Date.parse(end) - 1))
+  const date = Date.UTC(
+    last.getUTCFullYear(),
+    last.getUTCMonth(),
+    last.getUTCDate()
+  )
+  return 1 + (date - Date.UTC(year, 0, 1)) / DAY_MS
 }
 
 export type WrappedMarket = {
@@ -175,10 +188,10 @@ export function tradingStyle(s: WrappedStats<WrappedMatch>) {
       reason:
         'You backed the less likely side on most of your YES and NO buys.',
     }
-  if (s.streak >= 30)
+  if (s.days >= 30 && s.days * 5 >= wrappedPeriodDays(s.year, s.end) * 4)
     return {
       name: 'The Regular',
-      reason: 'You traded for at least 30 days in a row.',
+      reason: 'You traded on most days of the year.',
     }
   if (s.perpTrades > s.trades)
     return {

@@ -520,6 +520,68 @@ it('requires ten qualifying net positions and skips tied, answer-level and out-o
   expect(await recap('threshold')).toMatchObject({ ally: null, rival: null })
 })
 
+it('requires a positive net even when both sides reach ten markets', async () => {
+  await makeMatchMarkets('split', 21)
+  await addPositions('split', 'even', 10, 11)
+  expect(await recap('split', Date.UTC(2026, 0, 21, 8))).toMatchObject({
+    ally: null,
+    rival: null,
+  })
+  expect(await recap('split')).toMatchObject({
+    ally: null,
+    rival: { userId: 'even', markets: 11 },
+  })
+})
+
+it('checks API share on only the most recent 200 qualifying period bets', async () => {
+  await makeMatchMarkets('sample', 10)
+  await addPositions('sample', 'switcher', 10, 0)
+  await db.exec(`
+    insert into contract_bets(user_id,contract_id,created_time,amount,is_api)
+    select 'switcher','sample1','2026-01-02Z'::timestamptz + i * interval '1 minute',1,i <= 300
+    from generate_series(1,500) i;
+  `)
+  expect((await recap('sample')).ally?.userId).toBe('switcher')
+  await db.exec(
+    "update contract_bets set is_api = not is_api where user_id = 'switcher'"
+  )
+  expect((await recap('sample')).ally).toBeNull()
+})
+
+it('allows exactly half API bets after filtering and limiting the sample', async () => {
+  await makeMatchMarkets('half', 10)
+  await addPositions('half', 'mixed', 0, 10)
+  // The newest 100 are API, the next 100 are human and the 201st is API.
+  await db.exec(`
+    insert into contract_bets(user_id,contract_id,created_time,amount,is_api)
+    select 'mixed','half1','2026-01-02Z'::timestamptz + i * interval '1 minute',1,i = 1 or i > 101
+    from generate_series(1,201) i;
+    insert into contract_bets(user_id,contract_id,created_time,amount,is_api,is_redemption,data) values
+      ('mixed','half1','2026-01-03Z',0,true,false,'{}'),
+      ('mixed','half1','2026-01-03Z','Infinity',true,false,'{}'),
+      ('mixed','half1','2026-01-03Z',1,true,true,'{}'),
+      ('mixed','half1','2026-01-03Z',1,true,false,'{"isAutoRedemption":true}');
+  `)
+  expect((await recap('half')).rival?.userId).toBe('mixed')
+})
+
+it('checks at most 25 eligible profiles, skipping bots before the cutoff', async () => {
+  await makeMatchMarkets('cutoff', 11)
+  for (let i = 1; i <= 26; i++) {
+    await addPositions('cutoff', `heavy${i}`, 11, 0)
+  }
+  await addPositions('cutoff', 'manual', 10, 0)
+  await db.exec(`
+    insert into contract_bets(user_id,contract_id,created_time,amount,is_api)
+    select 'heavy'||i,'cutoff1','2026-01-02Z',1,true from generate_series(1,26) i;
+  `)
+  expect((await recap('cutoff')).ally).toBeNull()
+  await db.exec("update users set is_bot = true where id = 'heavy1'")
+  expect((await recap('cutoff')).ally).toBeNull()
+  await db.exec("update users set is_bot = true where id = 'heavy2'")
+  expect((await recap('cutoff')).ally?.userId).toBe('manual')
+})
+
 it('skips ineligible leaders and rechecks identities, blocks and bans on a stored read', async () => {
   const viewer = 'exclude'
   await makeMatchMarkets(viewer, 15)

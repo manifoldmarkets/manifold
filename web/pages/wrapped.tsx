@@ -15,7 +15,7 @@ export default function WrappedPage() {
     <>
       <SEO
         title={year ? `Manifold Wrapped ${year}` : 'Manifold Wrapped'}
-        description="Relive your year in predictions, from your longest streak to the long shots you called."
+        description="Relive your year in predictions, from your busiest trading day to the long shots you called."
         url="/wrapped"
         image="https://manifold.markets/wrapped-cover.png"
         imageAlt="Manifold Wrapped"
@@ -27,6 +27,7 @@ export default function WrappedPage() {
           year={year}
           setYear={setYear}
           username={user === null ? null : user?.username}
+          currentBettingStreak={user?.currentBettingStreak}
         />
       ) : (
         <div className="min-h-screen bg-[#0d0a21]" />
@@ -43,10 +44,12 @@ function AccountRecap({
   year,
   setYear,
   username,
+  currentBettingStreak,
 }: {
   year: number
   setYear: (year: number) => void
   username: string | undefined | null
+  currentBettingStreak?: number
 }) {
   const [cache, setCache] = useState<Partial<Record<number, WrappedStats>>>({})
   const failures = useRef(new Map<number, number>())
@@ -90,7 +93,7 @@ function AccountRecap({
   }, [year, username, cached, attempt])
   return (
     <Wrapped
-      {...{ year, setYear, username }}
+      {...{ year, setYear, username, currentBettingStreak }}
       data={error?.year === year ? null : cached}
       login={() => firebaseLogin()}
       retryDisabled={error?.year === year && !error.retryable}

@@ -4,7 +4,7 @@ import { ReactNode, useState } from 'react'
 
 import { formatMoney } from 'common/util/format'
 import { useMarketLink } from 'web/components/usa-map/market-link'
-import type { WrappedMarket, WrappedStats } from 'common/wrapped'
+import { WrappedMarket, wrappedPeriodDays, WrappedStats } from 'common/wrapped'
 import { contractPath } from 'common/contract'
 import { Matchups } from './matchups'
 import { sparkle } from './sky'
@@ -422,7 +422,7 @@ function Sides({ s }: { s: WrappedStats }) {
   )
 }
 
-export function stories(s: WrappedStats) {
+export function stories(s: WrappedStats, currentBettingStreak = 0) {
   const chapters: { label: string; content: ReactNode }[] = []
   const add = (label: string, content: ReactNode) =>
     chapters.push({ label, content })
@@ -430,10 +430,7 @@ export function stories(s: WrappedStats) {
     add(
       'Trading floor',
       <Spread
-        title={`${count(s.markets, 'question')}. ${count(
-          s.days,
-          'trading day'
-        )}.`}
+        title={`${count(s.markets, 'question')}.`}
         figure={
           <Orbit
             value={number(s.trades)}
@@ -444,10 +441,20 @@ export function stories(s: WrappedStats) {
         <p>
           {comparison(s)} Your buys and sells totaled {mana(s.volume)}.
         </p>
-        {s.streak > 1 && (
+        <p>
+          You traded on{' '}
+          <b className="text-[var(--pop)]">
+            {number(s.days)} of {count(wrappedPeriodDays(s.year, s.end), 'day')}
+          </b>
+          .
+        </p>
+        {currentBettingStreak > 1 && (
           <p>
-            Your longest streak lasted{' '}
-            <b className="text-[var(--pop)]">{count(s.streak, 'day')}</b>.
+            Your prediction streak is at{' '}
+            <b className="text-[var(--pop)]">
+              {count(currentBettingStreak, 'day')}
+            </b>
+            .
           </p>
         )}
       </Spread>
