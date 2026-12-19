@@ -40,7 +40,7 @@ export default function CommoditiesPage() {
     'get-commodities',
     {},
     async (): Promise<CommoditiesData> => {
-      const res = await fetch('/api/commodities-preview')
+      const res = await fetch('/api/preview/commodities')
       if (!res.ok) throw new Error('Preview unavailable')
       return res.json()
     }
