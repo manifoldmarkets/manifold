@@ -33,60 +33,41 @@ export function useConditionalSource(contract: Contract) {
 export function ConditionalMarketRule(props: {
   contract: Contract
   source?: Contract
-  placement: 'header' | 'description'
 }) {
-  const { contract, source, placement } = props
+  const { contract, source } = props
   if (!contract.condition) return null
-  if (source && placement === 'header') {
+  if (source) {
     return <LiveConditionalRule {...props} source={source} />
   }
   return <ConditionalRule {...props} />
 }
 
-function LiveConditionalRule(props: {
-  contract: Contract
-  source: Contract
-  placement: 'header' | 'description'
-}) {
+function LiveConditionalRule(props: { contract: Contract; source: Contract }) {
   const source = useLiveContract(props.source)
   return <ConditionalRule {...props} source={source} />
 }
 
-function ConditionalRule(props: {
-  contract: Contract
-  source?: Contract
-  placement: 'header' | 'description'
-}) {
-  const { contract, source, placement } = props
+function ConditionalRule(props: { contract: Contract; source?: Contract }) {
+  const { contract, source } = props
   const condition = contract.condition
   if (!condition) return null
   const displaySource = source ?? condition.source
   const outcomeLabel = getConditionOutcomeLabel(source, condition)
   const status = source ? getConditionStatus(source, condition) : undefined
   return (
-    <Col
-      className={
-        placement === 'header'
-          ? 'border-primary-300 bg-canvas-50 mt-2 gap-1 rounded-lg border px-3 py-2.5'
-          : 'border-ink-200 bg-canvas-50 mb-3 gap-1 rounded-lg border px-3 py-3'
-      }
-    >
+    <Col className="border-primary-300 bg-canvas-50 mt-2 gap-1 rounded-lg border px-3 py-2.5">
       <Row className="items-center gap-1.5">
         <LinkIcon className="text-primary-600 h-4 w-4 shrink-0" />
         <span className="text-primary-700 text-sm font-semibold">
-          {placement === 'header'
-            ? 'Conditional market'
-            : 'Resolution condition'}
+          Conditional market
         </span>
-        {placement === 'header' && (
-          <span className="text-ink-500 ml-auto text-xs">
-            {contract.conditionCancelled || status === 'failed'
-              ? 'Condition failed'
-              : status === 'met'
-              ? 'Condition met'
-              : 'Awaiting source resolution'}
-          </span>
-        )}
+        <span className="text-ink-500 ml-auto text-xs">
+          {contract.conditionCancelled || status === 'failed'
+            ? 'Condition failed'
+            : status === 'met'
+            ? 'Condition met'
+            : 'Awaiting source resolution'}
+        </span>
       </Row>
       <div className="text-ink-900 text-sm leading-relaxed">
         Only resolves normally if{' '}
@@ -104,12 +85,6 @@ function ConditionalRule(props: {
         Otherwise, this market automatically resolves{' '}
         <span className="font-bold">N/A</span>.
       </div>
-      {placement === 'description' && (
-        <span className="text-ink-500 text-xs">
-          If the source resolution is undone, any dependent resolution is undone
-          as well.
-        </span>
-      )}
     </Col>
   )
 }

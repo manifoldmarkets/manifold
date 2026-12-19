@@ -428,7 +428,6 @@ export function ContractPageContent(props: ContractParams) {
                 <ConditionalMarketRule
                   contract={liveContract}
                   source={conditionalSource}
-                  placement="header"
                 />
               </Col>
               <Row className="text-ink-600 flex-wrap items-center justify-between gap-y-1 text-sm">
@@ -587,7 +586,6 @@ export function ContractPageContent(props: ContractParams) {
                 creatorId={props.contract.creatorId}
                 isSweeps={isCashContract}
                 description={description}
-                conditionalSource={conditionalSource}
                 creatorBannedFromBetting={liveContract.creatorBannedFromBetting}
                 contract={liveContract}
               />
@@ -615,7 +613,6 @@ export function ContractPageContent(props: ContractParams) {
                 creatorId={props.contract.creatorId}
                 isSweeps={isCashContract}
                 description={description}
-                conditionalSource={conditionalSource}
                 creatorBannedFromBetting={liveContract.creatorBannedFromBetting}
                 contract={liveContract}
               />

@@ -659,7 +659,11 @@ export const MultiValueHistoryChart = <P extends HistoryPoint>(props: {
             y1={ttParams.y}
           />
         )}
-        <ConditionalOverlayLine xScale={xScale} yScale={yScale} />
+        <ConditionalOverlayLine
+          xScale={xScale}
+          yScale={yScale}
+          hoverX={ttParams?.x}
+        />
       </SVGChart>
       {showZoomer && zoomParams && (
         <ZoomSlider zoomParams={zoomParams} className="relative top-4" />
@@ -973,7 +977,11 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
         {mouse && (
           <SliceMarker color="#5BCEFF" x={mouse.x} y0={py0} y1={mouse.y} />
         )}
-        <ConditionalOverlayLine xScale={xScale} yScale={yScale} />
+        <ConditionalOverlayLine
+          xScale={xScale}
+          yScale={yScale}
+          hoverX={mouse?.x}
+        />
       </SVGChart>
       {showZoomer && zoomParams && (
         <ZoomSlider
@@ -1224,7 +1232,11 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
             />
           </g>
         )}
-        <ConditionalOverlayLine xScale={xScale} yScale={yScale} />
+        <ConditionalOverlayLine
+          xScale={xScale}
+          yScale={yScale}
+          hoverX={mouse?.x}
+        />
       </SVGChart>
 
       {showZoomer && zoomParams && (
@@ -1238,22 +1250,31 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
   )
 }
 
-function ConditionalOverlayTooltip(props: { time: number }) {
-  const points = useConditionOverlay()
-  const { time } = props
+function getConditionalOverlayProbability(
+  points: HistoryPoint[] | undefined,
+  time: number
+) {
   if (
     !points?.length ||
     time < points[0].x ||
     time > points[points.length - 1].x
   )
-    return null
+    return undefined
 
   // The overlay is a step chart, so each probability holds until the next bet.
   const index = bisector((point: HistoryPoint) => point.x).right(points, time)
-  const probability = points[index - 1].y
+  return points[index - 1].y
+}
+
+function ConditionalOverlayTooltip(props: { time: number }) {
+  const probability = getConditionalOverlayProbability(
+    useConditionOverlay(),
+    props.time
+  )
+  if (probability === undefined) return null
   return (
     <div className="text-ink-500 mt-1 text-xs">
-      Source market: {formatPct(probability)}
+      Conditional market: {formatPct(probability)}
     </div>
   )
 }
@@ -1261,7 +1282,9 @@ function ConditionalOverlayTooltip(props: { time: number }) {
 function ConditionalOverlayLine(props: {
   xScale: ScaleTime<number, number>
   yScale: ScaleContinuousNumeric<number, number>
+  hoverX?: number
 }) {
+  const { xScale, yScale, hoverX } = props
   const points = useConditionOverlay()
   if (!points?.length) return null
 
@@ -1277,15 +1300,32 @@ function ConditionalOverlayLine(props: {
     visiblePoints.push({ ...lastVisible, x: end })
   }
 
+  const hoverProbability =
+    hoverX === undefined
+      ? undefined
+      : getConditionalOverlayProbability(visiblePoints, +xScale.invert(hoverX))
+
   return (
-    <LinePath
-      data={visiblePoints}
-      px={(p) => props.xScale(p.x)}
-      py={(p) => props.yScale(p.y)}
-      curve={curveStepAfter}
-      className="stroke-primary-500 pointer-events-none"
-      strokeWidth={2}
-      strokeDasharray="5 4"
-    />
+    <g className="pointer-events-none">
+      <LinePath
+        data={visiblePoints}
+        px={(p) => xScale(p.x)}
+        py={(p) => yScale(p.y)}
+        curve={curveStepAfter}
+        className="stroke-primary-500"
+        strokeWidth={2}
+        strokeDasharray="5 4"
+      />
+      {hoverX !== undefined && hoverProbability !== undefined && (
+        <circle
+          cx={hoverX}
+          cy={yScale(hoverProbability)}
+          r={3}
+          className="fill-primary-500"
+          stroke="white"
+          strokeWidth={1}
+        />
+      )}
+    </g>
   )
 }
