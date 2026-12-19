@@ -7,13 +7,15 @@ import {
 } from './contract'
 import { parseSportsStart } from './sports-schedule'
 import { getVersusAnswers } from './versus'
-import { createRNG } from './util/random'
 import { DAY_MS, HOUR_MS } from './util/time'
 import { pickFirstBetMarkets, welcomeQuestionRank } from './welcome-flow'
 
-export type WelcomePick =
+type Slot = 'sports' | 'politics' | 'other'
+
+export type WelcomePick = { slot?: Slot } & (
   | { contract: BinaryContract; answer?: never }
   | { contract: CPMMMultiContract; answer: Answer }
+)
 
 // A multi-answer ticket is a bet on exactly one named answer. Never
 // substitute a new favorite for the user's selection on a price update.
@@ -21,7 +23,8 @@ export function welcomePick(
   c: Contract,
   now: number,
   minimum: number,
-  answerId?: string
+  answerId?: string,
+  slot?: Slot
 ): WelcomePick | undefined {
   if (
     !c.question?.trim() ||
@@ -39,9 +42,16 @@ export function welcomePick(
     const start = parseSportsStart(c.sportsStartTimestamp)
     if (start === null || start < now - DAY_MS) return
   }
+  if (slot === 'sports') {
+    const time = welcomeGameTime(c)
+    if (!time || !Number.isFinite(sportsWindow(time.at, now))) return
+    // An actively traded game may have a deep book before ten people join.
+    if (Number.isFinite(c.volume) && c.volume >= 1000)
+      minimum = Math.min(minimum, 5)
+  }
   if (c.outcomeType === 'BINARY') {
     if (!answerId && pickFirstBetMarkets([c], now, 1, minimum).length)
-      return { contract: c }
+      return { contract: c, slot }
     return
   }
   if (
@@ -84,7 +94,7 @@ export function welcomePick(
     : versus
     ? versus.main
     : valid.sort((a, b) => b.prob - a.prob)[0]
-  return answer ? { contract: c, answer } : undefined
+  return answer ? { contract: c, answer, slot } : undefined
 }
 
 const normalized = (q: string) => q.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
@@ -113,59 +123,127 @@ export function welcomeTipRank(c: Contract, now: number) {
   return (c.uniqueBettorCount >= 10 ? 0 : 2) + rank
 }
 
+// The Sports spotlight ranks by volume. Apply it within time windows so
+// a season-long future can never outrank a game starting this evening.
+export function sportsWindow(start: number, now: number) {
+  const wait = start - now
+  if (!Number.isFinite(wait) || wait <= 0 || wait > 7 * DAY_MS) return Infinity
+  return wait <= DAY_MS ? 0 : wait <= 3 * DAY_MS ? 1 : 2
+}
+
+export function welcomeGameTime(c: Contract) {
+  if ('sportsStartTimestamp' in c) {
+    const at =
+      typeof c.sportsStartTimestamp === 'string' &&
+      parseSportsStart(c.sportsStartTimestamp)
+    if (at) return { at, label: 'Starts' }
+    return
+  }
+  // Community matches can have a trading deadline but no provider kickoff.
+  // Restrict this fallback to named head-to-head games and label it honestly.
+  if (
+    c.closeTime &&
+    'answers' in c &&
+    Array.isArray(c.answers) &&
+    getVersusAnswers(c) &&
+    /\s(?:vs\.?|at|v)\s/i.test(c.question)
+  )
+    return { at: c.closeTime, label: 'Closes' }
+  return undefined
+}
+
 type Pools = {
   sports: Contract[]
   election: Contract[]
-  ai: Contract[]
-  popular: Contract[]
+  politics: Contract[]
+  featured: Contract[]
+  other: Contract[]
 }
 
-// Each feed is already ordered by its source. Keep a few spares so a
-// closed question can be replaced without another network round trip.
+const plainQuestion = (c: Contract) =>
+  c.outcomeType === 'BINARY' &&
+  !!c.question &&
+  c.question.length <= 84 &&
+  c.question.trim().endsWith('?') &&
+  !/[@#$%<>[\]{}=;|]|\b(?:I|me|my|our|you|your|Manifold|conditional|assuming|if|unless|and|or|NSFW|sex|porn|dead|die|kill|war)\b/i.test(
+    c.question
+  )
+
+const politics =
+  /\b(?:elected|elections?|president(?:ial)?|prime minister|senate|congress|governor|nominee|democrats?|republicans?|parliament|mayor|second term)\b/i
+const everyday =
+  /\b(?:moon|mars|astronauts?|starship|movies?|films?|box office|oscars?|cinema|netflix|disney|albums?|songs?|grammys?|spotify|youtube|nintendo|gta|grand theft auto|video games?|playstation|xbox|iphone)\b/i
+
+// Return separate reserves. Removal of an expired pick must not shift a
+// different category up or promote a second market from the same category.
 export function welcomeSlate(
   pools: Pools,
   now: number,
-  minimum: number,
-  userKey: string
-) {
+  minimum: number
+): WelcomePick[] {
   const year = new Date(now).getUTCFullYear()
-  const shortlist = (list: Contract[]) => {
-    const seen = new Set<string>()
-    return list.flatMap((c) => {
-      if (!suitableQuestion(c, year)) return []
-      const key = normalized(c.question)
-      if (seen.has(key)) return []
-      const pick = welcomePick(c, now, minimum)
-      if (!pick) return []
-      seen.add(key)
-      return [pick]
-    })
+  function shortlist(slot: Slot, list: Contract[]) {
+    const picks: WelcomePick[] = []
+    for (const c of list) {
+      if (!suitableQuestion(c, year)) continue
+      if (picks.some((p) => duplicate(p.contract, c))) continue
+      const pick = welcomePick(c, now, minimum, undefined, slot)
+      if (pick) picks.push(pick)
+    }
+    return picks
   }
-  const sports = shortlist(pools.sports)
-  const election = shortlist(pools.election).sort(
-    (a, b) => b.contract.uniqueBettorCount - a.contract.uniqueBettorCount
+  const sports = shortlist('sports', pools.sports)
+  const windowFor = (p: WelcomePick) =>
+    sportsWindow(welcomeGameTime(p.contract)?.at ?? NaN, now)
+  sports.sort((a, b) => windowFor(a) - windowFor(b))
+
+  const leaders = [...pools.election].sort(
+    (a, b) => b.uniqueBettorCount - a.uniqueBettorCount
   )
-  const ai = shortlist(pools.ai).slice(0, 5)
-  const index = Math.floor(createRNG('welcome-ai:' + userKey)() * ai.length)
-  const orderedAI = ai.slice(index).concat(ai.slice(0, index))
-  const popular = shortlist(pools.popular)
-  const picked: WelcomePick[] = []
-  const add = (pick: WelcomePick) => {
+  const alternates = pools.politics.filter(
+    (c) => plainQuestion(c) && politics.test(c.question)
+  )
+  const political = shortlist('politics', [...leaders, ...alternates])
+
+  // Handpicked, recognizable questions lead. The independent topic search
+  // keeps the slot useful after those resolve, without resorting to site jargon.
+  const simple = (c: Contract) =>
+    plainQuestion(c) &&
+    !politics.test(c.question) &&
+    !('sportsStartTimestamp' in c)
+  const everydayQuestions = pools.other.filter(
+    (c) =>
+      simple(c) &&
+      everyday.test(c.question) &&
+      /^(?:will|can|is|does|has|are|do)\b/i.test(c.question)
+  )
+  const other = shortlist('other', [
+    ...pools.featured.filter(simple),
+    ...everydayQuestions,
+  ])
+  return [...sports.slice(0, 6), ...political.slice(0, 6), ...other.slice(0, 6)]
+}
+
+const duplicate = (a: Contract, b: Contract) =>
+  a.id === b.id || normalized(a.question) === normalized(b.question)
+
+export function visibleWelcomePicks(
+  picks: WelcomePick[],
+  unavailable: readonly string[]
+) {
+  const shown: WelcomePick[] = []
+  for (const pick of picks) {
+    if (unavailable.includes(pick.contract.id)) continue
     if (
-      picked.some(
+      shown.some(
         (p) =>
-          p.contract.id === pick.contract.id ||
-          normalized(p.contract.question) === normalized(pick.contract.question)
+          (pick.slot && p.slot === pick.slot) ||
+          duplicate(p.contract, pick.contract)
       )
     )
-      return false
-    picked.push(pick)
-    return true
+      continue
+    shown.push(pick)
+    if (shown.length === 3) break
   }
-  for (const slot of [sports, election, orderedAI]) slot.some(add)
-  for (const pick of [...popular, ...sports, ...election, ...orderedAI]) {
-    if (picked.length >= 6) break
-    add(pick)
-  }
-  return picked
+  return shown
 }

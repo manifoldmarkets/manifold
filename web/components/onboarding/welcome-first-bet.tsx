@@ -2,9 +2,15 @@ import clsx from 'clsx'
 import { keyBy } from 'lodash'
 import { useEffect, useState } from 'react'
 
+import { formatTimeShort, fromNow } from 'client-common/lib/time'
 import { getDisplayProbability } from 'common/calculate'
 import { getVersusAnswers } from 'common/versus'
-import { WelcomePick, welcomePick } from 'common/welcome-picks'
+import {
+  visibleWelcomePicks,
+  welcomeGameTime,
+  WelcomePick,
+  welcomePick,
+} from 'common/welcome-picks'
 import { welcome } from 'web/lib/welcome-rollout'
 import { WELCOME_FLOW_TOPICS } from 'common/topics'
 import type { User } from 'common/user'
@@ -132,9 +138,7 @@ export default function WelcomeFirstBet({
 
   const choosingAmount = welcome.practice ? ticket : undefined
   const [unavailable, setUnavailable] = useState<string[]>([])
-  const available = markets
-    ?.filter((p) => !unavailable.includes(p.contract.id))
-    .slice(0, 3)
+  const available = markets && visibleWelcomePicks(markets, unavailable)
   const questions = choosingAmount
     ? available?.filter((p) => p.contract.id === choosingAmount.contractId)
     : available
@@ -284,14 +288,29 @@ function WelcomeQuestion({
   const contract = useLiveContract(pick.contract)
   const [, refresh] = useState(0)
   const now = Date.now()
+  const game = pick.slot === 'sports' ? welcomeGameTime(contract) : undefined
+  const deadline = Math.min(
+    game?.at ?? Infinity,
+    contract.closeTime ?? Infinity
+  )
   useEffect(() => {
-    if (!contract.closeTime) return
-    const ms = contract.closeTime - Date.now()
+    const ms = deadline - Date.now()
     if (ms <= 0 || ms >= 2147483647) return
     const timer = window.setTimeout(() => refresh((n) => n + 1), ms + 1)
     return () => window.clearTimeout(timer)
-  }, [contract.closeTime])
-  const live = welcomePick(contract, now, minimumTraders, pick.answer?.id)
+  }, [deadline])
+  useEffect(() => {
+    if (!game?.at) return
+    const timer = window.setInterval(() => refresh((n) => n + 1), 60000)
+    return () => window.clearInterval(timer)
+  }, [game?.at])
+  const live = welcomePick(
+    contract,
+    now,
+    minimumTraders,
+    pick.answer?.id,
+    pick.slot
+  )
   const answer =
     pick.answer && contract.outcomeType === 'MULTIPLE_CHOICE'
       ? contract.answers.find((a) => a.id === pick.answer?.id)
@@ -309,6 +328,7 @@ function WelcomeQuestion({
       chance <= 0 ||
       chance >= 1 ||
       !!contract.resolution ||
+      (pick.slot === 'sports' && (!game || game.at <= now)) ||
       contract.token !== 'MANA' ||
       contract.deleted ||
       contract.isResolved ||
@@ -342,6 +362,15 @@ function WelcomeQuestion({
           )}
         >
           {contract.question}
+          {game && (
+            <time
+              className="text-ink-600 mt-0.5 block text-sm font-normal"
+              dateTime={new Date(game.at).toISOString()}
+              title={formatTimeShort(game.at)}
+            >
+              {game.label} {fromNow(game.at)}
+            </time>
+          )}
           {answer && !versus && (
             <span className="text-ink-700 mt-1 block text-sm">
               Yes means <strong>{answer.text}</strong>
