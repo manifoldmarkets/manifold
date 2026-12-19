@@ -9,6 +9,7 @@ import { ErrorRequestHandler, RequestHandler } from 'express'
 import { hrtime } from 'node:process'
 import { withMonitoringContext } from 'shared/monitoring/context'
 import { log, metrics } from 'shared/utils'
+import { refuseBlockedClients } from './helpers/blocked-clients'
 import { typedEndpoint } from './helpers/endpoint'
 import { ipRateLimitMiddleware } from './helpers/rate-limit'
 import { handleMcpRequest } from './mcp'
@@ -145,6 +146,9 @@ app.get('/healthz/live', healthzLive)
 app.get('/healthz/ready', healthzReady)
 
 app.use(compression())
+// Before request logging: a refused client sends several requests a second,
+// and each would otherwise write a log line.
+app.use(refuseBlockedClients)
 app.use(requestMonitoring)
 
 app.options('*', allowCorsUnrestricted)
