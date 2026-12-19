@@ -85,8 +85,13 @@ export function ContractTabs(props: {
     (totalComments > 0 ? `${shortFormatNumber(totalComments)} ` : '') +
     maybePluralize('Comment', totalComments)
 
+  const isCapped = isBetCountCapped(liveContract.outcomeType, totalBets)
+  // A count that stopped at its cap, or could not be read, is only a floor.
+  // The market can hold more trades than it says, so the list ends when a
+  // page comes back empty.
+  const totalBetsIsFloor = !!totalBetsUnknown || isCapped
   const tradesTitle = getTradesTitle(totalBets, {
-    isCapped: isBetCountCapped(liveContract.outcomeType, totalBets),
+    isCapped,
     isUnknown: !!totalBetsUnknown,
   })
 
@@ -164,7 +169,7 @@ export function ContractTabs(props: {
                   contract={liveContract}
                   bets={bets}
                   totalBets={totalBets}
-                  totalBetsUnknown={totalBetsUnknown}
+                  totalBetsIsFloor={totalBetsIsFloor}
                   setReplyToBet={setReplyTo}
                   setGraphUser={setGraphUser}
                   setHideGraph={setHideGraph}

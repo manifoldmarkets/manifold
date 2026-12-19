@@ -10,7 +10,6 @@ import {
 } from 'common/antes'
 import { DisplayUser } from 'common/api/user-types'
 import { Bet } from 'common/bet'
-import { isBetCountCapped } from 'common/bet-count'
 import { Contract, CPMMNumericContract, MarketContract } from 'common/contract'
 import { groupBy, minBy, sortBy, uniqBy } from 'lodash'
 import { Fragment, memo, useEffect, useRef, useState } from 'react'
@@ -34,7 +33,7 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   contract: Contract
   bets: Bet[]
   totalBets: number
-  totalBetsUnknown?: boolean
+  totalBetsIsFloor?: boolean
   setReplyToBet?: (bet: Bet) => void
   setGraphUser?: (user: DisplayUser | undefined) => void
   setHideGraph?: (hide: boolean) => void
@@ -43,7 +42,7 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
     contract,
     setReplyToBet,
     totalBets,
-    totalBetsUnknown,
+    totalBetsIsFloor: countIsFloor,
     setGraphUser,
     setHideGraph,
   } = props
@@ -178,11 +177,6 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   const totalItems = totalBets + visibleLps.length
   const totalLoadedItems = bets.length + visibleLps.length
 
-  // A count that stopped at its cap, or could not be read, is only a floor:
-  // the market can hold more trades than it says. Then the list ends when a
-  // page comes back empty, not when it reaches the count.
-  const countIsFloor =
-    !!totalBetsUnknown || isBetCountCapped(outcomeType, totalBets)
   const shouldLoadMore =
     (countIsFloor || totalLoadedItems < totalItems) &&
     !finishedLoadingMatchingBets
