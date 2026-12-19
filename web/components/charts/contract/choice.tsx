@@ -1,3 +1,4 @@
+import { useConditionOverlay } from '../../contract/condition-overlay-context'
 import { Answer } from 'common/answer'
 import { getAnswerProbability, getContractBetMetrics } from 'common/calculate'
 import { HistoryPoint, MultiPoints } from 'common/chart'
@@ -222,8 +223,9 @@ export const ChoiceContractChart = (props: {
   const viewMin = viewDomain?.[0]?.getTime()
   const viewMax = viewDomain?.[1]?.getTime()
 
+  const overlay = useConditionOverlay()
   const [lowestPoint, highestPoint] = useMemo(() => {
-    if (!zoomY) return [0, 1]
+    if (!zoomY || overlay) return [0, 1]
 
     let minX = start
     let maxX = end
@@ -273,7 +275,7 @@ export const ChoiceContractChart = (props: {
     })
 
     return getFittedProbDomain(min, max, GRAPH_Y_DIVISOR)
-  }, [graphedData, zoomY, start, end, viewMin, viewMax])
+  }, [graphedData, zoomY, start, end, viewMin, viewMax, overlay])
 
   // The same scale objects from render to render unless something they
   // depend on changes, so the lines are not rebuilt when only the highlighted

@@ -42,6 +42,11 @@ const deleteMarketMain = async (
       "Sign in on the website to delete someone else's market."
     )
 
+  if (contract.conditionCancelled)
+    throw new APIError(
+      403,
+      'Automatically cancelled conditional markets cannot be deleted.'
+    )
   const { resolution, uniqueBettorCount, siblingContractId } = contract
 
   if (contract.token === 'CASH')

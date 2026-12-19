@@ -192,6 +192,7 @@ type CancelUniqueBettorBonus = {
   category: 'CANCEL_UNIQUE_BETTOR_BONUS'
   data: {
     contractId: string
+    resolutionTime?: number
   }
 }
 

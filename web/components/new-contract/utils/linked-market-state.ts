@@ -189,6 +189,10 @@ export function restoreMarketDraft(
       data.hasManuallyEditedCloseDate ??
       (!!data.closeDate || !!data.neverCloses),
     // Assign even when absent: an older/unlinked draft must clear a current link.
+    condition: data.condition,
+    ...(data.condition && data.outcomeType === 'MULTIPLE_CHOICE'
+      ? { shouldAnswersSumToOne: true }
+      : {}),
     linkedToContractId: data.linkedToContractId,
     linkRelation: data.linkRelation,
     visibility: data.visibility,

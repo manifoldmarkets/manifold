@@ -1,3 +1,6 @@
+jest.mock('shared/conditional-markets', () => ({
+  getConditionalChildren: jest.fn().mockResolvedValue([]),
+}))
 jest.mock('api/helpers/endpoint', () => ({
   APIError: jest.requireActual('common/api/utils').APIError,
 }))
@@ -37,9 +40,15 @@ jest.mock('shared/websockets/helpers', () => ({
   broadcastUpdatedContract: jest.fn(),
 }))
 
-import { createSupabaseDirectClient } from 'shared/supabase/init'
+import {
+  createSupabaseDirectClient,
+  SupabaseTransaction,
+} from 'shared/supabase/init'
+import { getConditionalChildren } from 'shared/conditional-markets'
+import { updateContract } from 'shared/supabase/contracts'
+import { Contract } from 'common/contract'
 import { getContract, getUser } from 'shared/utils'
-import { unresolveMain } from './unresolve'
+import { unresolveMain, unresolveInTransaction } from './unresolve'
 
 const creatorId = 'creator'
 const recently = Date.now() - 60 * 1000
@@ -197,4 +206,49 @@ it('rejects an answer that does not exist with a 400', async () => {
 
   await expect(result).rejects.toMatchObject({ code: 400 })
   expect(tx.one).not.toHaveBeenCalled()
+})
+
+it('unresolves automatic N/A dependents in the source transaction', async () => {
+  const source = {
+    ...indieMulti('source'),
+    mechanism: 'cpmm-1',
+    outcomeType: 'BINARY',
+    pool: { YES: 100, NO: 100 },
+    p: 0.5,
+    isResolved: true,
+    resolution: 'NO',
+    resolutionTime: recently,
+  } as unknown as Contract
+  const deadline = Date.now() + 60_000
+  const child = {
+    ...source,
+    id: 'child',
+    creatorId: 'different-creator',
+    resolution: 'CANCEL',
+    condition: { contractId: source.id, outcome: 'YES' },
+    conditionCancelled: true,
+    conditionCloseTime: deadline,
+  } as Contract
+  jest.mocked(getContract).mockResolvedValueOnce(source)
+  jest.mocked(getConditionalChildren).mockResolvedValueOnce([child])
+  const tx = fakeTx([])
+  const result = await unresolveInTransaction(
+    tx as unknown as SupabaseTransaction,
+    source.id,
+    undefined,
+    creatorId
+  )
+  expect(result.conditionalUpdates).toHaveLength(1)
+  expect(updateContract).toHaveBeenCalledWith(
+    tx,
+    child.id,
+    expect.objectContaining({ isResolved: false, closeTime: deadline }),
+    { broadcast: false }
+  )
+  expect(updateContract).toHaveBeenCalledWith(
+    tx,
+    source.id,
+    expect.objectContaining({ isResolved: false }),
+    { broadcast: false }
+  )
 })

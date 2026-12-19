@@ -417,6 +417,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'pin-comment': pinComment,
   comments: getComments,
   market: createMarket,
+  'conditional-market': createMarket,
   'market/:contractId/group': addOrRemoveTopicFromContract,
   'market/:contractId/groups': getContractTopics,
   'group/:slug': getGroup,

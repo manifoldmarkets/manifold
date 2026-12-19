@@ -79,6 +79,7 @@ export function DangerZone(props: {
     hasReviewed
 
   const canDelete =
+    !contract.conditionCancelled &&
     isCreator &&
     isResolved &&
     resolution === 'CANCEL' &&
@@ -113,6 +114,7 @@ export function DangerZone(props: {
     contract.answers.some((answer) => !!answer.resolution)
 
   const canUnresolve =
+    !contract.conditionCancelled &&
     isResolved &&
     !isIndependentMulti &&
     (token === 'CASH'

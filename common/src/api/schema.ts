@@ -141,6 +141,7 @@ import {
   FullMarket,
   closePerpPositionSchema,
   createMarketProps,
+  marketConditionSchema,
   createPerpSchema,
   placePerpTradeSchema,
   resolveMarketProps,
@@ -1091,6 +1092,15 @@ export const API = (_apiTypeCheck = {
     authed: true,
     returns: {} as LiteMarket,
     props: createMarketProps,
+  },
+  'conditional-market': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    returns: {} as LiteMarket,
+    props: createMarketProps.and(
+      z.object({ condition: marketConditionSchema })
+    ),
   },
   'market/:contractId/update': {
     method: 'POST',
@@ -4027,6 +4037,7 @@ export const API = (_apiTypeCheck = {
           neverCloses: z.boolean().optional(),
           hasManuallyEditedCloseDate: z.boolean().optional(),
           inheritedCloseTimeFrom: z.string().optional(),
+          condition: marketConditionSchema.optional(),
           linkedToContractId: z.string().optional(),
           linkRelation: z.enum(MARKET_LINK_RELATIONS).optional(),
           visibility: z.string(),
