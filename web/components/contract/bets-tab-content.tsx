@@ -189,10 +189,7 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   // Bumped whenever the filters change, so a page requested under earlier
   // filters can be dropped when it arrives.
   const filtersEpochRef = useRef(0)
-  const loadMore = useEvent(async () => {
-    if (!shouldLoadMore) return false
-    const epoch = filtersEpochRef.current
-
+  const loadPage = async (epoch: number) => {
     try {
       const newBets = await api('bets', {
         contractId: contract.id,
@@ -217,9 +214,28 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
       return false
     } catch (err) {
       console.error(err)
-      if (filtersEpochRef.current === epoch) setLoadFailed(true)
+      if (filtersEpochRef.current !== epoch) return true
+      setLoadFailed(true)
       return false
     }
+  }
+
+  // The filter effect and the observer can ask for the same page at once.
+  const inFlightRef = useRef<{
+    epoch: number
+    promise: Promise<boolean>
+  } | null>(null)
+  const loadMore = useEvent(() => {
+    if (!shouldLoadMore) return Promise.resolve(false)
+    const epoch = filtersEpochRef.current
+    const inFlight = inFlightRef.current
+    if (inFlight?.epoch === epoch) return inFlight.promise
+
+    const promise = loadPage(epoch).finally(() => {
+      if (inFlightRef.current?.promise === promise) inFlightRef.current = null
+    })
+    inFlightRef.current = { epoch, promise }
+    return promise
   })
   useEffect(() => {
     filtersEpochRef.current++
@@ -517,10 +533,11 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
               size="xs"
               color="gray-outline"
               className="shrink-0"
-              onClick={() => {
+              onClick={async () => {
                 setLoadFailed(false)
-                // Remount the observer so paging restarts even if it stayed visible.
-                setRetryKey((key) => key + 1)
+                // Loading rows can push the observer out of view. Retry here,
+                // then remount it on success so it takes over paging again.
+                if (await loadMore()) setRetryKey((key) => key + 1)
               }}
             >
               Try again
