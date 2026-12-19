@@ -413,6 +413,23 @@ export const getContractVoters = async (
   )
 }
 
+// Each feed's latest price at or before the cutoff: one index lookup per feed
+// on oracle_prices (feed_id, ts). `select distinct on (feed_id) ... order by
+// feed_id, ts desc` asks for the same rows, but Postgres has no skip scan, so
+// it read every feed's whole history up to the cutoff (millions of rows,
+// about two minutes) on each scoring run.
+export const PERP_PREVIOUS_PRICES_SQL = `
+  select feeds.feed_id, latest.price
+  from unnest($1::text[]) as feeds(feed_id)
+  cross join lateral (
+    select oracle_prices.price
+    from oracle_prices
+    where oracle_prices.feed_id = feeds.feed_id
+      and oracle_prices.ts <= millis_to_ts($2)
+    order by oracle_prices.ts desc
+    limit 1
+  ) as latest`
+
 export const getPerpDailyPriceChanges = async (
   pg: SupabaseDirectClientTimeout,
   contracts: Contract[],
@@ -427,14 +444,7 @@ export const getPerpDailyPriceChanges = async (
   const rows = await pg.manyOrNone<{
     feed_id: string
     price: number | string
-  }>(
-    `select distinct on (feed_id) feed_id, price
-     from oracle_prices
-     where feed_id = any($1)
-       and ts <= millis_to_ts($2)
-     order by feed_id, ts desc`,
-    [feedIds, cutoff]
-  )
+  }>(PERP_PREVIOUS_PRICES_SQL, [feedIds, cutoff])
   const previousPriceByFeed = Object.fromEntries(
     rows.map((row) => [row.feed_id, Number(row.price)])
   )

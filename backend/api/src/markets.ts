@@ -14,7 +14,6 @@ import {
   renderSql,
   from,
 } from 'shared/supabase/sql-builder'
-import { buildArray } from 'common/util/array'
 
 const SORT_COLUMNS = {
   'created-time': 'created_time',
@@ -56,7 +55,34 @@ export const getMarkets: APIHandler<'markets'> = async ({
     ? await getBeforeValue(pg, before, sortColumn)
     : undefined
 
-  const q = buildArray(
+  const query = getMarketsSql({
+    sortColumn,
+    order: order ?? 'desc',
+    beforeVal,
+    limit,
+    userId,
+    groupId,
+  })
+  return await pg.map(query, undefined, (r) => toLiteMarket(r.data))
+}
+
+export const getMarketsSql = (args: {
+  sortColumn: (typeof SORT_COLUMNS)[keyof typeof SORT_COLUMNS]
+  order: 'asc' | 'desc'
+  beforeVal: string | null | undefined
+  limit: number | undefined
+  userId: string | undefined
+  groupId: string | undefined
+}) => {
+  const { sortColumn, order, beforeVal, limit, userId, groupId } = args
+  // Only the unfiltered newest-first listing walks contracts_created_time
+  // directly. Leaving out nulls (none in practice) lets it stop at the limit
+  // without sorting every public market. For a quiet topic or creator that
+  // walk could pass many unrelated markets, so keep the old order there.
+  const newestFirst =
+    sortColumn === 'created_time' && order === 'desc' && !groupId && !userId
+
+  return renderSql(
     select('contracts.data'),
     from('contracts'),
     where(`visibility = 'public'`),
@@ -65,9 +91,10 @@ export const getMarkets: APIHandler<'markets'> = async ({
     groupId && where('group_contracts.group_id = ${groupId}', { groupId }),
     userId && where('creator_id = ${userId}', { userId }),
     beforeVal !== undefined && where(`${sortColumn} < $1`, [beforeVal]),
-    orderBy(`${sortColumn} ${order ?? 'desc'} nulls last`),
+    newestFirst && where('created_time is not null'),
+    orderBy(
+      newestFirst ? 'created_time desc' : `${sortColumn} ${order} nulls last`
+    ),
     limit && lim(limit)
   )
-  const query = renderSql(q)
-  return await pg.map(query, undefined, (r) => toLiteMarket(r.data))
 }

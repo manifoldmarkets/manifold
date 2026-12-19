@@ -158,10 +158,9 @@ import { getMarketProb } from './get-market-prob'
 import { getMarketProbs } from './get-market-probs'
 import { getMarketProbsHistory } from './get-market-probs-history'
 import { getMarketsByIds } from './get-markets'
-import { getmaxminprofit2025 } from './get-max-min-profit-2025'
+import { getWrapped } from './get-wrapped'
 import { getMe } from './get-me'
 import { getModReports } from './get-mod-reports'
-import { getmonthlybets2025 } from './get-monthly-bets-2025'
 import { getNextLoanAmount } from './get-next-loan-amount'
 import { getPositions } from './get-positions'
 import { getPredictle } from './get-predictle-markets'
@@ -665,8 +664,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'unclaim-trophy': unclaimTrophy,
   'get-user-trophies': getUserTrophies,
   'get-user-calibration': getUserCalibration,
-  'get-monthly-bets-2025': getmonthlybets2025,
-  'get-max-min-profit-2025': getmaxminprofit2025,
+  'get-wrapped': getWrapped,
   'get-pending-clarifications': getPendingClarifications,
   'apply-pending-clarification': applyPendingClarification,
   'cancel-pending-clarification': cancelPendingClarification,

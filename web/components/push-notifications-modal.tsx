@@ -24,6 +24,11 @@ import { useNativeMessages } from 'web/hooks/use-native-messages'
 import { nativeToWebMessageType } from 'common/native-message'
 import { MesageTypeMap } from 'common/native-message'
 import { useEvent } from 'client-common/hooks/use-event'
+import {
+  type UserTrophies,
+  refreshUserTrophies,
+  useUserTrophies,
+} from 'web/hooks/use-user-trophies'
 
 export function PushNotificationsModal(props: {
   privateUser: PrivateUser
@@ -112,12 +117,45 @@ export function PushNotificationsModal(props: {
   // Once Getting Started launches, the bonus ends and turning push on earns
   // Stay in the Loop instead.
   const getsTrophy = starterTrophiesLaunched()
+  // Wait for a read that started after the prompt opened before showing
+  // the amount. A read already in flight may predate a claim.
+  const readTrophies = open && getsTrophy && !privateUser.pushToken
+  const { trophies, loading, error } = useUserTrophies(
+    readTrophies ? user.id : undefined,
+    'if-stale',
+    Infinity
+  )
+  // The account whose read, started since the prompt opened, has finished.
+  // Keyed by account so another account never uses this one's read.
+  const [readFor, setReadFor] = useState<string>()
+  useEffect(() => {
+    if (!readTrophies) return
+    let ignore = false
+    refreshUserTrophies(user.id).then(
+      () => {
+        if (!ignore) setReadFor(user.id)
+      },
+      () => undefined
+    )
+    // Closing, a new push token or another account starts over.
+    return () => {
+      ignore = true
+      setReadFor(undefined)
+    }
+  }, [readTrophies, user.id])
+
   const bonusEligible =
     hasFullBonusAccess(user) && !getsTrophy && !privateUser.pushToken
   const reward = privateUser.pushToken
     ? 0
     : getsTrophy
-    ? getStayInTheLoopMana(user)
+    ? shouldHidePushReward({
+        trophies,
+        loading: loading || readFor !== user.id,
+        error,
+      })
+      ? 0
+      : getStayInTheLoopMana(user)
     : bonusEligible
     ? PUSH_NOTIFICATION_BONUS
     : 0
@@ -144,8 +182,8 @@ export function PushNotificationsModal(props: {
           <Col className={'justify-between gap-2'}>
             <Col className={'gap-1 text-lg'}>
               <span>1. Go to your settings</span>
-              <span>3. Search & tap Manifold</span>
-              <span>2. Tap Notifications</span>
+              <span>2. Search & tap Manifold</span>
+              <span>3. Tap Notifications</span>
               <span>4. Tap Allow Notifications</span>
               {reward > 0 && (
                 <span>
@@ -226,6 +264,25 @@ export function PushNotificationsModal(props: {
       </Col>
     </Modal>
   )
+}
+
+// Hide the amount while loading, after a failed read or without Getting Started
+// stats. When in doubt, offering nothing is the safer mistake.
+// Also hide it if Stay in the Loop already paid or push reads as on without a
+// token. Only the old push bonus transaction does that (see push_enabled in
+// starter-trophy-stats), and claim-trophy pays no mana after that bonus.
+export function shouldHidePushReward(read: {
+  trophies: UserTrophies | undefined
+  loading: boolean
+  error: Error | undefined
+}): boolean {
+  const { trophies } = read
+  if (read.loading || read.error || !trophies?.starter) return true
+  const { trophyId, milestoneId } = PUSH_BONUS_MILESTONE
+  const rewarded = trophies.rewarded.some(
+    (r) => r.trophyId === trophyId && r.milestoneId === milestoneId
+  )
+  return rewarded || trophies.starter.pushEnabled > 0
 }
 
 // The mana that claiming Stay in the Loop pays this account, by the trophy

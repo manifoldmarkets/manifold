@@ -666,6 +666,7 @@ export function ContractPageContent(props: ContractParams) {
                 liveContract={liveContract}
                 bets={bets}
                 totalBets={totalBets}
+                totalBetsUnknown={props.totalBetsUnknown}
                 comments={comments}
                 totalPositions={props.totalPositions}
                 replyTo={replyTo}
