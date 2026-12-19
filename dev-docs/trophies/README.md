@@ -87,7 +87,7 @@ Every account can earn Getting Started trophies after launch. For older accounts
 - **Member** stays claimable even if the payment was before launch. The backfill skips it. A lapsed member can claim the badge and collect seven days of their paid tier after paying again.
 - **Bring a Friend** counts only people who sign up at or after launch. The backfill skips this step so the referrer can collect even if their friend joins during a live run. The lifetime Referrals trophy still counts qualifying referrals from any date.
 
-The profile and claim endpoint both use `getStarterStats`.
+The profile uses `getStarterStatsWithTracking`. Claims use the same stats through `getStarterStats`.
 
 New accounts start with M1,000 until the Getting Started launch and M500 from that instant. Signup uses the transaction start time, matching the account creation timestamp used for backfill eligibility.
 
@@ -108,7 +108,11 @@ New accounts start with M1,000 until the Getting Started launch and M500 from th
 
 Member keeps counting after the first month. Each `paid` row in `membership_payments` counts from its start to its end or the next paid start, whichever comes first. This includes the whole current period and excludes free extensions. Divide the total by 30 days and round to the nearest month, with a minimum of one for any paid history.
 
-The bet stats (trades, markets, days, sales and limit orders) read the account's first 500 bets and orders. Only those placed in mana markets and not via the API count, but API bets and bets in other currencies still use up the 500. Arbitrage legs, redemptions and automatic full-set redemptions (`isAutoRedemption`) don't use it up and never count, but the read stops after 3,000 rows in all. These limits also apply to pre-launch accounts. A heavy trader whose first sale or limit order fell outside their first 500 bets cannot earn that trophy through later trades. The Next trophy card can keep asking for it. The remaining counts stop at their top milestone. Wins shows at most 3.
+The bet stats (trades, markets, days, sales and limit orders) read the account's first 500 bets and orders. Only those placed in mana markets and not via the API count, but API bets and bets in other currencies still use up the 500. Arbitrage legs, redemptions and automatic full-set redemptions (`isAutoRedemption`) don't use it up and never count, but the read stops after 3,000 rows in all. These limits also apply to pre-launch accounts. The remaining counts stop at their top milestone. Wins shows at most 3.
+
+Once an account has 500 [counted trades](../user-stats.md#how-trades-are-counted) and is at least 10 days old, the profile and claims skip the bet read (Tod, 19 Dec). The database checks the account's age against the top Days Active milestone. All five stats return exactly their top milestone. Only the owner gets `starterTradeStatsUntracked: true`. Cards show a check and “Done”. Pins show no count. Until both cutoffs are met, the first bets still decide progress, even if API or cash bets filled the window. The launch backfill always uses the raw counts.
+
+For pre-launch accounts already past both cutoffs, the [one-off autoclaim](#one-off-autoclaim-at-500-trades) recorded the steps their first bets missed with no prize (Tod, 19 Dec). It left Limit Order and First Sale payable if earned since launch. Unclaimed steps the first bets did show still pay. Accounts that reach 500 later or were created at or after launch claim with the usual prizes.
 
 From launch, `set-push-token` stops paying the automatic M1,000 bonus for everyone. Turning on push earns Stay in the Loop. Only a token in the format the push sender accepts (`Expo.isExpoPushToken`) counts, so any other string sent to `set-push-token` earns nothing (Tod, 17 Dec). The format can still be copied by a script. An old `PUSH_NOTIFICATION_BONUS` transaction counts as having reached the milestone even if its token was later removed. The backfill records that milestone with zero mana and zero freezes. On ordinary claims, the payout also checks for that transaction and withholds Stay in the Loop's M500 if the account already received the old bonus.
 
@@ -284,6 +288,12 @@ A launch copy captures each stat as it stood at launch. A stat reached and then 
 Account Age needs no backfill: the milestones reached before launch are computed from the signup date. Whether one pays is fixed by its anniversary, not by when it is claimed (`getNoPrizeMilestones`), so a claim that crosses an anniversary can't pay for it, and before a launch time is set no Account Age milestone pays an account.
 
 Dev ran the starter-only backfill with `--live` on 2 December. All 1,277 older dev accounts already have markers, so rerunning the script skips them. Test the expanded backfill with an unmarked pre-launch fixture.
+
+### One-off autoclaim at 500 trades
+
+Run once after launch, **right before deploying the API that unlocks these steps**. Running it after deploy could take prizes away from accounts that crossed 500 since then.
+
+Select the Firebase destination and set `NEXT_PUBLIC_FIREBASE_ENV` to match, as for the launch backfill. Preview with `yarn --cwd=backend/scripts ts-node trophies-autoclaim-long-history.ts` (optional `--limit=100` or `--concurrency=N`). Check the counts, then run the same command with `--apply` and no limit. Fix failures and retry before deploy. Existing receipts are left alone. Bots are included and never paid.
 
 ### Dev only
 

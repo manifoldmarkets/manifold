@@ -29,8 +29,14 @@ import {
   STARTER_STATS_ROW_LIMIT,
   assertStarterStatsReadable,
   getStarterStats,
+  getStarterStatsWithTracking,
 } from 'shared/starter-trophy-stats'
-import { EMPTY_STARTER_STATS, StarterStats } from 'common/trophies'
+import {
+  EMPTY_STARTER_STATS,
+  STARTER_TRADE_STAT_KEYS,
+  StarterStats,
+  getStarterStatCap,
+} from 'common/trophies'
 import { createStreakFreezeUsedNotification } from 'shared/create-notification'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { resetBettingStreaksInternal } from 'scheduler/jobs/reset-betting-streaks'
@@ -76,6 +82,8 @@ beforeAll(async () => {
       is_bot boolean not null default false
     );
     create table private_users (id text primary key, data jsonb not null);
+    create table user_stats (user_id text primary key, trades int);
+    create table user_stats_baseline (user_id text primary key, trades int);
     create table user_bans (
       user_id text not null, ban_type text not null,
       end_time timestamptz, ended_at timestamptz
@@ -143,6 +151,8 @@ let betId = 0
 beforeEach(async () => {
   await db.exec(`
     delete from contract_bets;
+    delete from user_stats;
+    delete from user_stats_baseline;
     delete from user_contract_metrics;
     delete from contracts where id not in ('m1', 'm2', 'cash1');
     delete from group_members;
@@ -406,23 +416,6 @@ describe('starter bet stats', () => {
     })
   })
 
-  it.each([
-    ['API bets', 'm1', true],
-    ['bets in another currency', 'cash1', null],
-  ] as const)('spends the bet limit on %s', async (_, contractId, isApi) => {
-    await addUser('u')
-    await rows(
-      `insert into contract_bets
-        (bet_id, user_id, contract_id, amount, created_time, is_redemption, is_api)
-       select 'other-' || n, 'u', $3, 100,
-         $1::timestamptz + n * interval '1 second', false, $4
-       from generate_series(1, $2) n`,
-      [at(0), STARTER_STATS_BET_LIMIT, contractId, isApi]
-    )
-    await bet('u', 'm2', 100, 1)
-    await expectStats('u', {})
-  })
-
   it('stops reading at the row limit', async () => {
     await addUser('u')
     await rows(
@@ -441,6 +434,124 @@ describe('starter bet stats', () => {
       starterMarkets: 1,
       starterDays: 1,
     })
+  })
+})
+
+describe('starter bet stats at 500 counted trades', () => {
+  const topMilestones = Object.fromEntries(
+    STARTER_TRADE_STAT_KEYS.map((key) => [key, getStarterStatCap(key)])
+  )
+  const addTrader = (ageDays = 60) =>
+    rows(
+      `insert into users (id, created_time) values ('u', now() - $1 * interval '1 day')`,
+      [ageDays]
+    )
+  const addBuys = (count: number, days = 1) =>
+    rows(
+      `insert into contract_bets (bet_id, user_id, contract_id, amount, created_time)
+       select 'buy-' || n, 'u', 'm1', 10, $1::timestamptz + (n % $3) * interval '1 day'
+       from generate_series(1, $2) n`,
+      [at(0), count, days]
+    )
+
+  it('keeps the raw stats at 499 counted trades', async () => {
+    await addTrader()
+    await addBuys(499)
+    await bet('u', 'm2', 10, 1, { isApi: true }) // fills the window
+    await db.exec(`
+      insert into user_stats values ('u', 300);
+      insert into user_stats_baseline values ('u', 199), ('other', 500);
+    `)
+    expect(await getStarterStatsWithTracking(pg, 'u')).toEqual({
+      stats: {
+        ...EMPTY_STARTER_STATS,
+        starterTrades: 1,
+        starterMarkets: 1,
+        starterDays: 1,
+      },
+      tradeStatsUntracked: false,
+    })
+  })
+
+  it.each([
+    [300, 200],
+    [500, 0],
+    [0, 500],
+  ])(
+    'unlocks only the five bet ladders with %i live and %i baseline trades',
+    async (live, baseline) => {
+      await addTrader()
+      await addBuys(live + baseline)
+      if (live) await rows(`insert into user_stats values ('u', $1)`, [live])
+      if (baseline)
+        await rows(`insert into user_stats_baseline values ('u', $1)`, [
+          baseline,
+        ])
+      await rows(
+        `insert into user_contract_views (user_id, contract_id, last_page_view_ts)
+         values ('u', 'm1', now())`
+      )
+      await expectStats('u', { ...topMilestones, starterViews: 1 })
+    }
+  )
+
+  it('reports exactly the caps even with 60 days of trades', async () => {
+    await addTrader()
+    await addBuys(501, 60)
+    await rows(`insert into user_stats values ('u', 501)`)
+    await expectStats('u', topMilestones)
+  })
+
+  it('still tracks the raw window at 9 days old with 500 trades', async () => {
+    await addTrader(9)
+    await addBuys(500)
+    await rows(`insert into user_stats values ('u', 500)`)
+    expect(await getStarterStatsWithTracking(pg, 'u')).toEqual({
+      stats: {
+        ...EMPTY_STARTER_STATS,
+        starterTrades: 1,
+        starterMarkets: 1,
+        starterDays: 1,
+      },
+      tradeStatsUntracked: false,
+    })
+  })
+
+  it('stops tracking at exactly 10 days and never reads contract_bets', async () => {
+    // Keep now() fixed and make even an empty bet read fail.
+    await db.exec('begin')
+    try {
+      await addTrader(10)
+      await db.exec(`
+        insert into user_stats values ('u', 500);
+        alter table contract_bets rename to unreadable_bets;
+      `)
+      expect(await getStarterStatsWithTracking(pg, 'u')).toEqual({
+        stats: { ...EMPTY_STARTER_STATS, ...topMilestones },
+        tradeStatsUntracked: true,
+      })
+    } finally {
+      await db.exec('rollback')
+    }
+  })
+
+  it.each([
+    ['API bets', 'm1', true],
+    ['bets in another currency', 'cash1', null],
+  ] as const)('spends the bet limit on %s', async (_, contractId, isApi) => {
+    await addTrader()
+    await rows(
+      `insert into contract_bets
+        (bet_id, user_id, contract_id, amount, created_time, is_redemption, is_api)
+       select 'other-' || n, 'u', $3, 1,
+         $1::timestamptz + n * interval '1 second', false, $4
+       from generate_series(1, $2) n`,
+      [at(0), STARTER_STATS_BET_LIMIT, contractId, isApi]
+    )
+    await expectStats('u', {})
+    await bet('u', 'm2', 100, 1)
+    await rows(`insert into user_stats values ('u', 1)`)
+    await expectStats('u', {})
   })
 })
 

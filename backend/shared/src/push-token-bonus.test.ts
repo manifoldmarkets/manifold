@@ -105,6 +105,8 @@ beforeAll(async () => {
       amount numeric not null
     );
     -- Read by the starter stats, and empty here.
+    create table user_stats (user_id text primary key, trades int);
+    create table user_stats_baseline (user_id text primary key, trades int);
     create table user_bans (
       user_id text not null, ban_type text not null,
       end_time timestamptz, ended_at timestamptz

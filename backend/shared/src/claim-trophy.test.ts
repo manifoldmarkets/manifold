@@ -80,6 +80,10 @@ import {
   getTrophyStatValue,
 } from 'common/trophies'
 import { backfillStarterTrophies } from 'shared/backfill-starter-trophies'
+import {
+  autoclaimLongHistoryStarterTrophies,
+  getLongHistoryStarterCandidates,
+} from 'shared/autoclaim-long-history-starter'
 import * as membershipGrants from 'shared/membership-grants'
 import { relayMembershipBroadcast } from 'shared/relay-membership-broadcast'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -302,6 +306,7 @@ beforeEach(async () => {
     delete from old_post_comments;
     delete from old_posts;
     delete from user_stats;
+    delete from user_stats_baseline;
     delete from user_contract_metrics;
     delete from user_contract_views;
     delete from group_members;
@@ -621,6 +626,239 @@ describe('the trophy launch backfill', () => {
     }
   })
 
+  const oldSignup = Math.min(START, Date.now()) - 60 * DAY
+  const fillWindow = async () => {
+    await addUser('old', { createdTime: oldSignup })
+    // All 500 buys were in one market on one day, with no limit orders.
+    await rows(
+      `insert into contract_bets (bet_id, user_id, contract_id, amount, created_time)
+       select 'buy-' || n, 'old', 'm1', 1, $1 from generate_series(1, 500) n`,
+      [at(-1)]
+    )
+    await rows(`insert into user_stats_baseline values ('old', 500)`)
+  }
+
+  it('uses raw bets at launch and pays Limit Order once at 500 counted trades', async () => {
+    await fillWindow()
+    expect(await trophiesOf('old', 'old')).not.toHaveProperty(
+      'starterTradeStatsUntracked'
+    )
+    expect(await backfillStarterTrophies(pg(), 'old', pg(), true)).toEqual([
+      { trophyId: 'starter-trades', milestoneId: 'first-trade' },
+    ])
+    const own = await trophiesOf('old', 'old')
+    expect(own.starter?.starterLimitOrders).toBe(1)
+    expect(own.starterTradeStatsUntracked).toBe(true)
+    for (const viewer of ['visitor', undefined]) {
+      expect(await trophiesOf('old', viewer)).not.toHaveProperty(
+        'starterTradeStatsUntracked'
+      )
+    }
+
+    const claimLimitOrder = () =>
+      claim('old', 'starter-limit-orders', 'limit-order')
+    expect((await claimLimitOrder()).prize).toMatchObject({
+      mana: 0,
+      freezes: 0,
+      membership: [{ tier: 'basic', days: 1, grantedDays: 1 }],
+    })
+    expect((await claimLimitOrder()).prize).toEqual(nothing)
+    expect(await grantRows('old')).toHaveLength(1)
+
+    // After an admin unclaim the rule still reaches it, but the receipt
+    // stays, so claiming it again records it and pays nothing.
+    await unclaim(ENV_CONFIG.adminIds[0], 'old', 'starter-limit-orders')
+    // The autoclaim must leave a paid receipt without a claim alone too.
+    await autoclaimLongHistoryStarterTrophies(pg(), 'old', true)
+    const again = await claimLimitOrder()
+    expect(again.newlyClaimed.map((c) => c.milestoneId)).toEqual([
+      'limit-order',
+    ])
+    expect(again.prize).toEqual(nothing)
+    expect(await grantRows('old')).toHaveLength(1)
+  })
+
+  describe('the one-off autoclaim at 500 trades', () => {
+    const run = (apply: boolean) =>
+      autoclaimLongHistoryStarterTrophies(pg(), 'old', apply)
+
+    it('only records missing steps, once, leaving raw progress payable', async () => {
+      await addUser('old', { createdTime: oldSignup })
+      await bet('old', 'm1', 10, -1)
+      await backfillStarterTrophies(pg(), 'old', pg(), true)
+      // Reach Hat Trick, Curious and Back Again after launch.
+      await bet('old', 'm2', 10, 0)
+      await bet('old', 'm3', 10, 0)
+      await db.exec(`
+        insert into user_stats_baseline values ('old', 300);
+        insert into user_stats values ('old', 200);
+      `)
+      const preview = await run(false)
+      expect(preview.map((m) => m.milestoneId).sort()).toEqual(
+        [
+          'high-five',
+          'getting-going',
+          'in-the-groove',
+          'explorer',
+          'globetrotter',
+          'cartographer',
+          'three-days',
+          'five-days',
+          'full-week',
+          'ten-days',
+          'first-sale',
+          'limit-order',
+        ].sort()
+      )
+      expect(await claimRows('old')).toHaveLength(1)
+      expect(await rewardRows('old')).toHaveLength(1)
+
+      expect(new Set(await run(true))).toEqual(new Set(preview))
+      expect(await claimRows('old')).toHaveLength(1 + preview.length)
+      expect(await rewardRows('old')).toHaveLength(1 + preview.length)
+      await expectZeroReceipts('old')
+      expect(await run(true)).toEqual([])
+      expect(await run(false)).toEqual([])
+      expect((await claim('old', 'starter-days', 'ten-days')).prize).toEqual(
+        nothing
+      )
+      expect(await grantRows('old')).toEqual([])
+      expect((await claim('old', 'starter-trades', 'hat-trick')).prize).toEqual(
+        {
+          ...nothing,
+          mana: 50,
+        }
+      )
+    })
+
+    it('pays for a limit order and a split Pacific-day sale beyond the window', async () => {
+      await fillWindow()
+      await backfillStarterTrophies(pg(), 'old', pg(), true)
+      // The order is exactly at launch. The sale straddles UTC midnight.
+      await rows(
+        `insert into contract_bets (bet_id, user_id, contract_id, amount, created_time, data)
+         values ('order', 'old', 'm1', 0.1, $1, '{"limitProb":0.4}'),
+                ('sell1', 'old', 'm1', -5, $1::timestamptz + interval '23 hours', '{}'),
+                ('sell2', 'old', 'm1', -4.99999999999999, $1::timestamptz + interval '25 hours', '{}')`,
+        [new Date(START)]
+      )
+      const recorded = await run(true)
+      expect(recorded.some((m) => m.milestoneId === 'limit-order')).toBe(false)
+      expect(recorded.some((m) => m.milestoneId === 'first-sale')).toBe(false)
+      expect((await claim('old', 'starter-sells', 'first-sale')).prize).toEqual(
+        {
+          ...nothing,
+          mana: 50,
+        }
+      )
+      expect(
+        (await claim('old', 'starter-limit-orders', 'limit-order')).prize
+          .membership
+      ).toMatchObject([{ tier: 'basic', days: 1, grantedDays: 1 }])
+    })
+
+    it('ignores ineligible orders, redemptions and sales across markets or Pacific days', async () => {
+      await fillWindow()
+      await rows(
+        `insert into contract_bets (bet_id, user_id, contract_id, amount, created_time, data, is_api, is_redemption)
+         values ('early', 'old', 'm1', 2, $1::timestamptz - interval '1 second', '{"limitProb":0.4}', false, false),
+                ('earlySale', 'old', 'm1', -10, $1::timestamptz - interval '1 second', '{}', false, false),
+                ('silent', 'old', 'm1', 1, $1, '{"limitProb":0.4,"silent":true}', false, false),
+                ('empty', 'old', 'm1', 0, $1, '{"limitProb":0.4}', false, false),
+                ('api', 'old', 'm1', 10, $1, '{"limitProb":0.4}', true, false),
+                ('cash', 'old', 'cash1', 1, $1, '{"limitProb":0.4}', false, false),
+                ('redeem', 'old', 'm1', 1, $1, '{"limitProb":0.4}', false, true),
+                ('auto', 'old', 'm1', -10, $1, '{"isAutoRedemption":true}', false, false),
+                ('sell1', 'old', 'm1', -5, $1::timestamptz + interval '7 hours', '{}', false, false),
+                ('sell2', 'old', 'm1', -5, $1::timestamptz + interval '8 hours', '{}', false, false),
+                ('sell3', 'old', 'm2', -5, $1::timestamptz + interval '8 hours', '{}', false, false)`,
+        [new Date(START)]
+      )
+      await bet('old', 'm1', -10, 0, { isApi: true })
+      await bet('old', 'm1', -10, 0, { isRedemption: true })
+      await bet('old', 'cash1', -10, 0)
+      expect(await run(true)).toEqual(
+        expect.arrayContaining([
+          { trophyId: 'starter-limit-orders', milestoneId: 'limit-order' },
+          { trophyId: 'starter-sells', milestoneId: 'first-sale' },
+        ])
+      )
+    })
+
+    it('leaves a 9-day-old account alone even if it joined before launch', async () => {
+      // Move the mocked launch so only the age guard excludes this account.
+      const config = jest.requireMock<{ STARTER_TROPHIES_START_TIME: number }>(
+        'common/trophies'
+      )
+      config.STARTER_TROPHIES_START_TIME = Date.now() - DAY
+      try {
+        await addUser('old', { createdTime: Date.now() - 9 * DAY })
+        await rows(`insert into user_stats values ('old', 500)`)
+        expect(await getLongHistoryStarterCandidates(pg())).toEqual([])
+        expect(await run(true)).toEqual([])
+        expect(await claimRows('old')).toEqual([])
+        expect(await rewardRows('old')).toEqual([])
+      } finally {
+        config.STARTER_TROPHIES_START_TIME = START
+      }
+    })
+
+    it('selects active accounts first, includes bots and rechecks eligibility per account', async () => {
+      await addUser('old', {
+        createdTime: oldSignup,
+        data: { lastBetTime: 20 },
+      })
+      await addUser('bot', {
+        createdTime: oldSignup,
+        data: { lastBetTime: 100 },
+      })
+      await addUser('under', { createdTime: oldSignup })
+      await addUser('new', { createdTime: START + 1 })
+      await addUser('deleted', {
+        createdTime: oldSignup,
+        data: { userDeleted: true },
+      })
+      await db.exec(`
+        update users set is_bot = true where id = 'bot';
+        insert into user_stats select id, 499 from users;
+        insert into user_stats_baseline select id, 1 from users where id <> 'under';
+      `)
+      expect(await getLongHistoryStarterCandidates(pg())).toEqual([
+        { id: 'bot' },
+        { id: 'old' },
+      ])
+      expect(await getLongHistoryStarterCandidates(pg(), 1)).toEqual([
+        { id: 'bot' },
+      ])
+      for (const id of ['under', 'new', 'deleted']) {
+        expect(
+          await autoclaimLongHistoryStarterTrophies(pg(), id, true)
+        ).toEqual([])
+        expect(await claimRows(id)).toEqual([])
+        expect(await rewardRows(id)).toEqual([])
+      }
+      expect(
+        (await autoclaimLongHistoryStarterTrophies(pg(), 'bot', true)).length
+      ).toBeGreaterThan(0)
+      await expectZeroReceipts('bot')
+    })
+
+    it('pays the usual prize when the account crosses 500 after the run', async () => {
+      await addUser('old', { createdTime: oldSignup })
+      await backfillStarterTrophies(pg(), 'old', pg(), true)
+      await rows(`insert into user_stats_baseline values ('old', 499)`)
+      expect(await run(true)).toEqual([])
+      await bet('old', 'm1', 1, 0)
+      await rows(`insert into user_stats values ('old', 1)`)
+      expect((await claim('old', 'starter-sells', 'first-sale')).prize).toEqual(
+        {
+          ...nothing,
+          mana: 50,
+        }
+      )
+    })
+  })
+
   it('records reached steps without paying and never consumes later progress on a retry', async () => {
     await addUser('old', { createdTime: START - 10 * DAY })
     for (const day of [-3, -2, -1]) await bet('old', 'm1', 10, day)
@@ -903,7 +1141,9 @@ describe('starter stats', () => {
     await bet('u', 'm3', 30, 2, { isRedemption: true })
     await bet('u', 'cash1', 30, 2) // not a mana market
 
-    expect((await trophiesOf('u', 'u')).starter).toEqual({
+    const own = await trophiesOf('u', 'u')
+    expect(own).not.toHaveProperty('starterTradeStatsUntracked')
+    expect(own.starter).toEqual({
       ...trophies.EMPTY_STARTER_STATS,
       starterTrades: 3,
       starterMarkets: 2,

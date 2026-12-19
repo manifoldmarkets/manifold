@@ -23,7 +23,7 @@ import * as api from 'web/lib/api/api'
 // The app shell imports the site logo through Next's asset loader.
 const svgLoader = require.extensions['.svg']
 require.extensions['.svg'] = () => undefined
-const { getTrophyBadges } =
+const { getProfileShowcase, getTrophyBadges } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./profile-showcase') as typeof import('./profile-showcase')
 const { PushNotificationsModal, shouldHidePushReward } =
@@ -63,6 +63,22 @@ const netWorthPin = (
     b.id.includes('net-worth')
   )!
 }
+
+test('an untracked trade pin hides the owner count and keeps the visitor threshold', () => {
+  const data = trophies({
+    claims: [
+      { trophyId: 'starter-trades', milestoneId: 'hat-trick', claimedTime: 1 },
+    ],
+    starter: { ...EMPTY_STARTER_STATS, starterTrades: 25 },
+  })
+  const badge = (patch: Partial<UserTrophies>) =>
+    getProfileShowcase({ ...data, ...patch }).badges[0]
+  assert.equal(badge({}).stat, '25')
+  const own = badge({ starterTradeStatsUntracked: true })
+  assert.equal(own.stat, '')
+  assert.equal(own.detail, 'First Trades')
+  assert.equal(badge({ starter: null }).stat, '3')
+})
 
 test('a ranked Net Worth pin shows its title while the stats load', () => {
   const loaded = netWorthPin({ netWorth: 2_000_000 })

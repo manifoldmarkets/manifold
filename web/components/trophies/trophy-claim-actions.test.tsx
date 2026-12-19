@@ -22,7 +22,7 @@ import type { TrophyDialog } from './trophy-claim-modal'
 // The app shell imports the site logo through Next's asset loader.
 const svgLoader = require.extensions['.svg']
 require.extensions['.svg'] = () => undefined
-const { TrophyCard } =
+const { TrophyCard, TrophyGrid } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./trophy-card') as typeof import('./trophy-card')
 const { ShowcaseBadge, getTrophyShowcaseBadge } =
@@ -80,6 +80,34 @@ function assertPaused(html: string) {
   assert.match(html, /Trophy rewards are paused on your account\.</)
   assert.doesNotMatch(html, /Reward:|Loading membership reward|Try again/)
 }
+
+test('untracked trade cards show Done and keep the claim button', () => {
+  const definitions = ['starter-trades', 'starter-views'].map(
+    (id) => getTrophyDefinition(id)!
+  )
+  const stats = { starterTrades: 25, starterViews: 3 }
+  const grid = (untracked: boolean) =>
+    renderToStaticMarkup(
+      <TrophyGrid
+        isOwnProfile
+        starterTradeStatsUntracked={untracked}
+        definitions={definitions}
+        progressList={definitions.map((def) =>
+          computeTrophyProgress(def, stats)
+        )}
+        ranks={[]}
+        claimedIdsByTrophy={new Map()}
+        rewarded={[]}
+        onClaim={() => undefined}
+      />
+    )
+  assert.match(grid(false), /25\/25 trades/)
+  const html = grid(true)
+  assert.match(html, /Done/)
+  assert.match(html, /Claim In the Groove/)
+  assert.doesNotMatch(html, /\d+\/\d+ trades|to go/)
+  assert.match(html, /3\/3 markets/)
+})
 
 test('lessons offer an action, then a claim with no prize or progress counter', () => {
   for (const [id, action] of [

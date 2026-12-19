@@ -99,8 +99,7 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
   'prestige',
 ]
 
-// Stats of the "Getting started" trophies, counted live by get-user-trophies
-// (see getStarterStats in backend/shared).
+// Getting Started stats for the owner (see getStarterStats in backend/shared).
 //
 // From the account's first bets, not via the API and in mana markets.
 // Redemptions are not bets, automatic ones included. The unit is a
@@ -113,7 +112,16 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
 // - starterLimitOrders: limit orders that have filled, any amount. Unfilled
 //   orders don't count (Tod, 29 Nov), nor quick orders that expire at once
 //   (slippage protection)
-//
+// At 500 counted trades and 10 days old, we stop reading bets. All five
+// stats report their top milestone for claims and show no count (Tod, 19 Dec).
+export const STARTER_TRADE_STAT_KEYS = [
+  'starterTrades',
+  'starterMarkets',
+  'starterDays',
+  'starterSells',
+  'starterLimitOrders',
+] as const
+
 // From the account, counted up to the top milestone except for paid months:
 // - starterViews: markets whose page it has opened (user_contract_views),
 //   including those opened before signup. Easy to farm, and meant to be: it
@@ -130,14 +138,10 @@ export const CATEGORY_ORDER: TrophyCategory[] = [
 // - paidMembership: paid time in 30-day months, rounded once, at least 1
 //   for any paid period. Free grants never count.
 export const STARTER_STAT_KEYS = [
-  'starterTrades',
-  'starterMarkets',
-  'starterDays',
+  ...STARTER_TRADE_STAT_KEYS,
   'starterViews',
   'starterWins',
   'topicsFollowed',
-  'starterSells',
-  'starterLimitOrders',
   'pushEnabled',
   'starterPopularMarkets',
   'starterReferrals',
@@ -157,11 +161,11 @@ export const EMPTY_STARTER_STATS: StarterStats = {
   starterTrades: 0,
   starterMarkets: 0,
   starterDays: 0,
+  starterSells: 0,
+  starterLimitOrders: 0,
   starterViews: 0,
   starterWins: 0,
   topicsFollowed: 0,
-  starterSells: 0,
-  starterLimitOrders: 0,
   pushEnabled: 0,
   starterPopularMarkets: 0,
   starterReferrals: 0,
@@ -230,6 +234,12 @@ export const TROPHY_STAT_KEYS = [
 ] as const
 export type TrophyStatKey = (typeof TROPHY_STAT_KEYS)[number]
 export type TrophyStats = Partial<Record<TrophyStatKey, number>>
+
+export function isStarterTradeStat(
+  key: TrophyStatKey
+): key is (typeof STARTER_TRADE_STAT_KEYS)[number] {
+  return STARTER_TRADE_STAT_KEYS.some((k) => k === key)
+}
 
 export type TrophyDefinition = {
   // Stored in user_trophy_milestones.trophy_id. Never change once shipped.

@@ -3537,6 +3537,8 @@ export const API = (_apiTypeCheck = {
       season: number
       // Owner only, once Getting Started has launched and any backfill is done.
       starter: StarterStats | null
+      // Owner only. True when the five starter trade stats are no longer tracked.
+      starterTradeStatsUntracked?: boolean
       // Visitors only, and only while the profile has a Member claim.
       memberMonths?: number
       // Milestones whose prize has been paid. A milestone pays once.

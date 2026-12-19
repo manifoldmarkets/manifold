@@ -387,6 +387,7 @@ export function TrophiesTab(props: {
               rewarded={trophies.rewarded}
               paidPrizes={trophies.paidPrizes}
               isOwnProfile={isOwnProfile}
+              starterTradeStatsUntracked={trophies.starterTradeStatsUntracked}
               prizeAccount={prizeAccount}
               onClaim={handleClaim}
               claimingId={claimingId}
