@@ -24,7 +24,10 @@ export const BOOST_INITIATED_EVENT_NAMES: Record<BoostContentType, string> = {
 
 export const BOOST_CONTRACT_SUBSIDY_MANA = 5000
 
+// Mana markets only: on a prize cash market the subsidy would be paid out in
+// prize cash.
 export const contractBoostAddsSubsidy = (
-  contract: Pick<Contract, 'mechanism'>
+  contract: Pick<Contract, 'mechanism' | 'token'>
 ) =>
-  contract.mechanism === 'cpmm-1' || isMultiCpmmMechanism(contract.mechanism)
+  contract.token !== 'CASH' &&
+  (contract.mechanism === 'cpmm-1' || isMultiCpmmMechanism(contract.mechanism))

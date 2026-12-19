@@ -117,6 +117,20 @@ export const GUIDELINES_SEARCH_INDEX: SearchEntry[] = [
     href: '/community-guidelines/leagues#prize-forfeiture',
   },
 
+  // Trophies
+  {
+    page: 'Trophies',
+    section: "What's not allowed",
+    text: 'trophies trophy farming comment likes paying mana for likes trading likes lending mana net worth alts bots friends referrals titles rankings gaming exploit',
+    href: '/community-guidelines/trophies#not-allowed',
+  },
+  {
+    page: 'Trophies',
+    section: 'What happens if you do',
+    text: 'trophy abuse fine fines trophy rewards bonuses blocked low tolerance rankings removed',
+    href: '/community-guidelines/trophies#consequences',
+  },
+
   // Platform Conduct
   {
     page: 'Platform Conduct',

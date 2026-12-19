@@ -1,4 +1,5 @@
 import { APIError, APIHandler } from 'api/helpers/endpoint'
+import { requireSignedInSessionUnlessOwnManaMarket } from 'api/helpers/cash-market-session'
 import { onlyUsersWhoCanPerformAction } from 'api/helpers/rate-limit'
 import { HOUSE_LIQUIDITY_PROVIDER_ID } from 'common/antes'
 import { Answer } from 'common/answer'
@@ -77,7 +78,8 @@ const getResolutionEdit = async (
   contractId: string,
   resolutionTime: number,
   answerId: string | undefined,
-  userId: string
+  // An admin in a signed-in session.
+  adminOverride: boolean
 ) => {
   const edits = await pg.manyOrNone<ResolutionEdit>(
     `select id,
@@ -91,7 +93,7 @@ const getResolutionEdit = async (
     [contractId, getResolutionEditKey(answerId, resolutionTime)]
   )
   if (edits.length === 1) return edits[0]
-  if (edits.length === 0 && isAdminId(userId)) return null
+  if (edits.length === 0 && adminOverride) return null
   throw new APIError(
     403,
     `This ${
@@ -329,6 +331,7 @@ export const unresolve: APIHandler<'unresolve'> = onlyUsersWhoCanPerformAction(
 
 export const unresolveMain: APIHandler<'unresolve'> = async (props, auth) => {
   const { contractId, answerId } = props
+  await requireSignedInSessionUnlessOwnManaMarket(auth, contractId, 'unresolve')
 
   // Retried on a deadlock: this locks the market's row before the users it
   // takes payouts back from, where a resolution of another answer of the
@@ -340,8 +343,13 @@ export const unresolveMain: APIHandler<'unresolve'> = async (props, auth) => {
   // (Whichever of the two is stopped, that resolution cannot go through: it
   // read the market before this reopened an answer, and fails to serialize on
   // the market's row if it isn't the one stopped. It has to be made again.)
+  // Staff overrides (the time limit, another mod's resolution, the negative
+  // balance check, pre-record resolutions) need a signed-in session. With an
+  // API key, staff unresolve their own markets as any creator would.
+  const staffPowers = auth.creds?.kind !== 'key'
   const { unrestoredSubsidyHint, ...result } = await runTransactionWithRetries(
-    async (tx) => unresolveInTransaction(tx, contractId, answerId, auth.uid),
+    async (tx) =>
+      unresolveInTransaction(tx, contractId, answerId, auth.uid, staffPowers),
     3,
     { mode: 'default' }
   )
@@ -375,8 +383,11 @@ export const unresolveInTransaction = async (
   tx: SupabaseTransaction,
   contractId: string,
   answerId: string | undefined,
-  userId: string
+  userId: string,
+  // False for an API-key caller: admin and mod roles grant no overrides.
+  staffPowers = true
 ) => {
+  const isStaff = staffPowers && (isModId(userId) || isAdminId(userId))
   // One unresolve of a market at a time, and no resolution of it meanwhile.
   // This reads the market, then takes back the payouts of the resolution it
   // found and puts back what that resolution took. The queue in unresolve()
@@ -408,6 +419,7 @@ export const unresolveInTransaction = async (
     tx,
     contract,
     userId,
+    isStaff,
     answerId
   )
 
@@ -415,6 +427,7 @@ export const unresolveInTransaction = async (
     tx,
     contract,
     userId,
+    staffPowers,
     resolutionTime,
     answerId
   )
@@ -432,10 +445,9 @@ const verifyUserCanUnresolve = async (
   pg: SupabaseTransaction,
   contract: Contract,
   userId: string,
+  isMod: boolean,
   answerId?: string
 ) => {
-  const isMod = isModId(userId) || isAdminId(userId)
-
   const user = await getUser(userId, pg)
   if (!user) throw new APIError(404, 'User not found')
   if (user.userDeleted) throw new APIError(403, 'Your account has been deleted')
@@ -454,6 +466,8 @@ const verifyUserCanUnresolve = async (
   }
 
   let resolutionTime: number
+  // Who resolved the answer being undone (independent multi only).
+  let answerResolverId: string | null = null
   // Whole-market-only unresolve for binary and LINKED multi — the mirror of the routing gate
   // in resolve-market.ts. If cpmm-multi-2 per-answer NO resolution of linked answers ships
   // (reserved — see the CPMMMulti doc comment in common/src/contract.ts), this relaxes too.
@@ -489,22 +503,25 @@ const verifyUserCanUnresolve = async (
     // contract, so the answer must belong to it too. Lock the row so it can't
     // be resolved or unresolved between this check and the update in
     // undoResolution.
-    const answerResolutionTime = await pg.oneOrNone(
-      `select ts_to_millis(resolution_time) as resolution_time
+    const answerRow = await pg.oneOrNone<{
+      resolution_time: number | null
+      resolver_id: string | null
+    }>(
+      `select ts_to_millis(resolution_time) as resolution_time, resolver_id
          from answers
          where id = $1
            and contract_id = $2
          limit 1
          for update`,
-      [answerId, contract.id],
-      (r) => (r?.resolution_time ?? null) as number | null
+      [answerId, contract.id]
     )
     // Deliberately does not distinguish "no such answer on this contract" from
     // "not resolved", so this can't be used to probe other contracts' answers.
-    if (!answerResolutionTime)
+    if (!answerRow?.resolution_time)
       throw new APIError(400, `Answer ${answerId} is not resolved`)
 
-    resolutionTime = answerResolutionTime
+    resolutionTime = answerRow.resolution_time
+    answerResolverId = answerRow.resolver_id
   }
 
   if (resolutionTime < TXNS_PR_MERGED_ON)
@@ -527,6 +544,10 @@ const verifyUserCanUnresolve = async (
   }
 
   if (creatorId === userId && !isMod) {
+    // An answer records who resolved it: the creator can't undo a mod's
+    // resolution of one answer just because they resolved another since.
+    if (answerResolverId && answerResolverId !== userId)
+      throw new APIError(400, `Answer most recently resolved by a mod.`)
     // Check if last resolution was by admin or mod, and if so, don't allow unresolution
     const lastResolution = await pg.oneOrNone(
       `select *
@@ -552,6 +573,8 @@ const undoResolution = async (
   pg: SupabaseTransaction,
   contract: Contract,
   userId: string,
+  // False for an API-key caller: admin and mod roles grant no overrides.
+  staffPowers: boolean,
   // Of the resolution being undone: the answer's, or the market's.
   resolutionTime: number,
   answerId?: string
@@ -564,7 +587,7 @@ const undoResolution = async (
     contractId,
     resolutionTime,
     answerId,
-    userId
+    staffPowers && isAdminId(userId)
   )
 
   // mana and cash payouts
@@ -623,7 +646,7 @@ const undoResolution = async (
   if (balanceUpdates.length > 0) {
     const balanceUpdatesQuery = bulkIncrementBalancesQuery(balanceUpdates)
     const userUpdates = await pg.many<UserUpdate>(balanceUpdatesQuery)
-    if (!isAdminId(userId) && !isModId(userId)) {
+    if (!(staffPowers && (isAdminId(userId) || isModId(userId)))) {
       checkForNegativeBalancesAndPayouts(userUpdates, balanceUpdates)
     }
   }

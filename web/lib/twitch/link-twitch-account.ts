@@ -1,72 +1,25 @@
 import { PrivateUser, User } from 'common/user'
-import { generateNewApiKey } from '../api/api-key'
 import { ENV_CONFIG } from 'common/envs/constants'
 
-async function postToBot(url: string, body: unknown) {
-  const result = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  const json = await result.json()
-  if (!result.ok) {
-    throw new Error(json.message)
-  } else {
-    return json
-  }
-}
-
-export async function initLinkTwitchAccount(
-  manifoldUserID: string,
-  manifoldUserAPIKey: string
-): Promise<[string, Promise<{ twitchName: string; controlToken: string }>]> {
-  const response = await postToBot(
-    `${ENV_CONFIG.twitchBotEndpoint}/api/linkInit`,
-    {
-      manifoldID: manifoldUserID,
-      apiKey: manifoldUserAPIKey,
-      redirectURL: window.location.href,
-    }
-  )
-  const responseFetch = fetch(
-    `${ENV_CONFIG.twitchBotEndpoint}/api/linkResult?userID=${manifoldUserID}`
-  )
-  return [response.twitchAuthURL, responseFetch.then((r) => r.json())]
-}
+// Twitch linking is paused. The bot kept each linked user's API key in its
+// own database and identified users by it. API keys are now stored only as
+// hashes and shown once, so turning linking back on needs the bot to hold a
+// key of its own (as the Discord bot does, see register-discord-id.ts) and a
+// server identity for its store. The removed linking code is in git history.
+export const TWITCH_LINKING_PAUSED_MESSAGE = 'Twitch linking is paused for now.'
 
 export async function linkTwitchAccountRedirect(
-  user: User,
-  privateUser: PrivateUser
-) {
-  const apiKey = privateUser.apiKey ?? (await generateNewApiKey())
-  if (!apiKey) throw new Error("Couldn't retrieve or create Manifold api key")
-
-  const [twitchAuthURL] = await initLinkTwitchAccount(user.id, apiKey)
-
-  window.location.href = twitchAuthURL
-  await new Promise((r) => setTimeout(r, 1e10)) // Wait "forever" for the page to change location
+  _user: User,
+  _privateUser: PrivateUser
+): Promise<void> {
+  throw new Error(TWITCH_LINKING_PAUSED_MESSAGE)
 }
 
 export async function updateBotEnabledForUser(
-  privateUser: PrivateUser,
-  botEnabled: boolean
-) {
-  if (botEnabled) {
-    return postToBot(`${ENV_CONFIG.twitchBotEndpoint}/registerchanneltwitch`, {
-      apiKey: privateUser.apiKey,
-    }).then((r) => {
-      if (!r.success) throw new Error(r.message)
-    })
-  } else {
-    return postToBot(
-      `${ENV_CONFIG.twitchBotEndpoint}/unregisterchanneltwitch`,
-      {
-        apiKey: privateUser.apiKey,
-      }
-    ).then((r) => {
-      if (!r.success) throw new Error(r.message)
-    })
-  }
+  _privateUser: PrivateUser,
+  _botEnabled: boolean
+): Promise<void> {
+  throw new Error(TWITCH_LINKING_PAUSED_MESSAGE)
 }
 
 export function getOverlayURLForUser(privateUser: PrivateUser) {

@@ -1,4 +1,11 @@
+import { omit } from 'lodash'
+
 import {
+  STAT_SURFACES,
+  STAT_SURFACE_DEFINITIONS,
+  SURFACE_FUNNELS_VERSION,
+  SURFACE_FUNNELS_VERSION_KEY,
+  SURFACE_SIDEBAR_EVENTS,
   SURFACE_TRADE_EVENT,
   SurfaceEventRow,
   classifySurfaceEvent,
@@ -26,6 +33,12 @@ const pill = (userId: string, tsMs: number, topic: string) =>
   row(userId, tsMs, 'select search topic', { topic })
 const trade = (userId: string, tsMs: number, funnel: string) =>
   row(userId, tsMs, SURFACE_TRADE_EVENT, { funnel })
+const sidebar = (
+  userId: string,
+  tsMs: number,
+  link: string,
+  funnel: string | null = null
+) => row(userId, tsMs, `sidebar: ${link}`, { funnel })
 
 describe('getStatSurface', () => {
   it('matches a surface path and its subpaths', () => {
@@ -59,6 +72,35 @@ describe('classifySurfaceEvent', () => {
       )
     ).toMatchObject({ kind: 'pill', surface: 'perps' })
     expect(classifySurfaceEvent(pill('u', 1, 'politics'))).toBeUndefined()
+  })
+
+  it('maps sidebar clicks by their link, not where they were clicked', () => {
+    expect(classifySurfaceEvent(sidebar('u', 1, 'Sports'))).toMatchObject({
+      kind: 'sidebar',
+      surface: 'sports',
+    })
+    expect(
+      classifySurfaceEvent(sidebar('u', 1, 'Perps', 'sports'))
+    ).toMatchObject({ kind: 'sidebar', surface: 'perps' })
+    // The Election link the sidebar had in October and November 2026.
+    expect(classifySurfaceEvent(sidebar('u', 1, 'Election'))?.surface).toBe(
+      'midterms'
+    )
+    expect(classifySurfaceEvent(sidebar('u', 1, 'Browse'))).toBeUndefined()
+    expect(
+      classifySurfaceEvent(sidebar('u', 1, 'Leagues', 'sports'))
+    ).toBeUndefined()
+  })
+
+  it('gives every surface a sidebar event of its own', () => {
+    for (const surface of STAT_SURFACES) {
+      expect(
+        STAT_SURFACE_DEFINITIONS[surface].sidebarEvents.length
+      ).toBeGreaterThan(0)
+    }
+    expect(new Set(SURFACE_SIDEBAR_EVENTS).size).toBe(
+      SURFACE_SIDEBAR_EVENTS.length
+    )
   })
 
   it('counts tagged views and the legacy page-view names', () => {
@@ -110,27 +152,33 @@ describe('computeSurfaceFunnels', () => {
     const funnels = computeSurfaceFunnels(rows, tradedAnywhere)
     expect(funnels.sports).toEqual({
       pillUsers: 2,
+      sidebarUsers: 0,
       visitors: 3,
       tradedAnywhere: 3,
       tradedHere: 2,
       trades: 3,
       pillTraded: 1,
+      sidebarTraded: 0,
     })
     expect(funnels.midterms).toEqual({
       pillUsers: 1,
+      sidebarUsers: 0,
       visitors: 1,
       tradedAnywhere: 0,
       tradedHere: 0,
       trades: 0,
       pillTraded: 0,
+      sidebarTraded: 0,
     })
     expect(funnels.perps).toEqual({
       pillUsers: 0,
+      sidebarUsers: 0,
       visitors: 0,
       tradedAnywhere: 0,
       tradedHere: 0,
       trades: 0,
       pillTraded: 0,
+      sidebarTraded: 0,
     })
   })
 
@@ -139,11 +187,99 @@ describe('computeSurfaceFunnels', () => {
     const funnels = computeSurfaceFunnels(untagged, new Set(['a']))
     expect(funnels.sports).toEqual({
       pillUsers: 2,
+      sidebarUsers: 0,
       visitors: 2,
       tradedAnywhere: 1,
       tradedHere: null,
       trades: null,
       pillTraded: null,
+      sidebarTraded: null,
+    })
+  })
+
+  describe('sidebar clicks', () => {
+    const sidebarRows = [
+      // a: sidebar link, visit, then trade on sports
+      sidebar('a', 100, 'Sports'),
+      row('a', 101, 'view /sports', { funnel: 'sports' }),
+      trade('a', 110, 'sports'),
+      // b: traded on sports, then clicked the link twice (the second time
+      // from a sports page) and traded on perps instead
+      row('b', 90, 'view /sports', { funnel: 'sports' }),
+      trade('b', 95, 'sports'),
+      sidebar('b', 200, 'Sports'),
+      sidebar('b', 201, 'Sports', 'sports'),
+      sidebar('b', 210, 'Perps', 'sports'),
+      trade('b', 220, 'perps'),
+      // c: clicked the link but the page never loaded
+      sidebar('c', 300, 'Sports'),
+      // d: clicked both the pill and the sidebar link, then traded
+      pill('d', 400, 'sports'),
+      sidebar('d', 410, 'Sports'),
+      trade('d', 420, 'sports'),
+      // e: another sidebar link, clicked from a sports page
+      row('e', 500, 'view /sports', { funnel: 'sports' }),
+      sidebar('e', 501, 'Leagues', 'sports'),
+    ]
+
+    it('counts the clickers and those who traded after clicking', () => {
+      const funnels = computeSurfaceFunnels(
+        sidebarRows,
+        new Set(['a', 'b', 'd'])
+      )
+      expect(funnels.sports).toEqual({
+        pillUsers: 1,
+        sidebarUsers: 4,
+        visitors: 4,
+        tradedAnywhere: 3,
+        tradedHere: 3,
+        trades: 3,
+        pillTraded: 1,
+        sidebarTraded: 2,
+      })
+      expect(funnels.perps).toMatchObject({
+        sidebarUsers: 1,
+        visitors: 1,
+        trades: 1,
+        sidebarTraded: 1,
+      })
+      expect(funnels.midterms).toMatchObject({
+        sidebarUsers: 0,
+        sidebarTraded: 0,
+      })
+    })
+
+    it('does not count a click as a visit', () => {
+      expect(getSurfaceVisitorIds(sidebarRows).sort()).toEqual([
+        'a',
+        'b',
+        'd',
+        'e',
+      ])
+      const clickOnly = computeSurfaceFunnels(
+        [sidebar('c', 300, 'Sports')],
+        new Set(['c'])
+      )
+      expect(clickOnly.sports).toMatchObject({
+        sidebarUsers: 1,
+        visitors: 0,
+        tradedAnywhere: 0,
+      })
+    })
+
+    it('leaves trades after a click unknown before events were tagged', () => {
+      const funnels = computeSurfaceFunnels(
+        [
+          sidebar('a', 1, 'Election'),
+          row('a', 2, 'view us midterms page 2026'),
+        ],
+        new Set()
+      )
+      expect(funnels.midterms).toMatchObject({
+        sidebarUsers: 1,
+        visitors: 1,
+        sidebarTraded: null,
+      })
     })
   })
 
@@ -157,11 +293,13 @@ describe('computeSurfaceFunnels', () => {
     )
     expect(funnels.perps).toEqual({
       pillUsers: 1,
+      sidebarUsers: 0,
       visitors: 1,
       tradedAnywhere: 0,
       tradedHere: 0,
       trades: 0,
       pillTraded: 0,
+      sidebarTraded: 0,
     })
     expect(funnels.sports.tradedHere).toBe(0)
   })
@@ -174,11 +312,13 @@ describe('computeSurfaceFunnels', () => {
 describe('parseSurfaceFunnels', () => {
   const day = {
     pillUsers: 4,
+    sidebarUsers: 7,
     visitors: 9,
     tradedAnywhere: 6,
     tradedHere: 3,
     trades: 5,
     pillTraded: 2,
+    sidebarTraded: 1,
   }
 
   it('reads a stored value', () => {
@@ -188,6 +328,22 @@ describe('parseSurfaceFunnels', () => {
       midterms: day,
       perps: { ...day, trades: null },
     })
+  })
+
+  it('reads sidebar clicks as unknown on a day stored before them', () => {
+    const before = omit(day, 'sidebarUsers', 'sidebarTraded')
+    expect(parseSurfaceFunnels({ sports: before })).toEqual({
+      sports: { ...before, sidebarUsers: null, sidebarTraded: null },
+    })
+  })
+
+  it('ignores the version the stats job stores beside the surfaces', () => {
+    expect(
+      parseSurfaceFunnels({
+        sports: day,
+        [SURFACE_FUNNELS_VERSION_KEY]: SURFACE_FUNNELS_VERSION,
+      })
+    ).toEqual({ sports: day })
   })
 
   it('rejects a value that is not an object', () => {

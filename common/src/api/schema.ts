@@ -1,3 +1,7 @@
+import type {
+  MembershipGrantResult,
+  MembershipGrantView,
+} from 'common/membership-grants'
 import {
   socialPostDraftSchema,
   socialPostEditSchema,
@@ -66,6 +70,15 @@ import {
   JobAlertResult,
 } from 'common/job-alerts'
 import { League } from 'common/leagues'
+import {
+  MAX_SHOWCASE_PINS,
+  type StarterStats,
+  type TrophyClaim,
+  type TrophyClaimPrize,
+  type TrophyMilestoneRef,
+  type TrophyPaidPrize,
+  type TrophyRank,
+} from 'common/trophies'
 import { type LinkPreview } from 'common/link-preview'
 import { LiquidityProvision } from 'common/liquidity-provision'
 import type { LiquidityWithdrawalPreview } from 'common/liquidity-withdrawal'
@@ -114,9 +127,10 @@ import { ScorePollingPanel } from 'common/sports-score-polling'
 import type { SportsProviderUsage } from 'common/sports-provider-usage'
 import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
+import { LEARN_STEPS } from '../learn-steps'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
-import { PrivateUser, User, UserBan } from '../user'
+import { AdminPrivateUserView, PrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
   type FullMarketSearchResult,
@@ -463,6 +477,9 @@ export const API = (_apiTypeCheck = {
         replyToBetId: z.string().optional(),
         // Mods and admins only
         isModComment: z.boolean().optional(),
+        // Anyone. AI agents are asked to set it on every comment they write
+        // (docs/docs/api.md); the comment then shows an "AI comment" label.
+        isAiComment: z.boolean().optional(),
       })
       .strict(),
   },
@@ -1616,6 +1633,19 @@ export const API = (_apiTypeCheck = {
       .strict(),
   },
   // Scheduler -> API writer; must stay off the read-replica allowlist.
+  'internal-membership-broadcast': {
+    method: 'POST',
+    visibility: 'private',
+    authed: false,
+    returns: {} as { success: boolean },
+    props: z
+      .object({
+        apiSecret: z.string().min(1),
+        userId: z.string().min(1),
+      })
+      .strict(),
+  },
+  // Scheduler -> API writer; must stay off the read-replica allowlist.
   'internal-sports-broadcast': {
     method: 'POST',
     visibility: 'private',
@@ -1775,9 +1805,11 @@ export const API = (_apiTypeCheck = {
         userId: z.string().min(1).optional(),
         beforeId: z.coerce.number().int().optional(),
         limit: z.coerce.number().int().positive().max(200).optional(),
-        // Drops trades placed with an API key. Liquidations and ADL stay:
-        // they aren't anyone's order. Events written before the flag shipped
-        // carry no marker and read as manual.
+        // Drops trades placed with an API key, and partial ADL trims (adl
+        // rows with no payout: one per winning holder per tick while price
+        // sits on the ADL boundary). Liquidations and ADL closes stay: they
+        // aren't anyone's order. Events written before the isApi flag
+        // shipped carry no marker and read as manual.
         excludeApi: coerceBoolean.optional(),
       })
       .strict()
@@ -1929,7 +1961,10 @@ export const API = (_apiTypeCheck = {
     visibility: 'undocumented',
     authed: true,
     props: z.object({
-      amount: z.number().positive(),
+      amount: z.number().positive().finite(),
+      // Lend up to `amount`, cut to the live limit instead of failing when
+      // the limit has dropped below it. `amount` in the reply is what was lent.
+      clampToLimit: z.boolean().optional(),
       contractId: z.string().optional(),
       answerId: z.string().optional(),
     }),
@@ -2050,6 +2085,12 @@ export const API = (_apiTypeCheck = {
     props: z.object({}),
     returns: {} as FullUser,
   },
+  'record-learn-step': {
+    method: 'POST',
+    visibility: 'private',
+    authed: true,
+    props: z.object({ step: z.enum(LEARN_STEPS) }).strict(),
+  },
   'me/update': {
     method: 'POST',
     visibility: 'public',
@@ -2100,7 +2141,7 @@ export const API = (_apiTypeCheck = {
     props: z
       .object({
         email: z.string().email().optional(),
-        apiKey: z.string().optional(),
+        // API keys are made on the server: see 'me/api-key/create'.
         pushToken: z.string().optional(),
         rejectedPushNotificationsOn: z.number().optional(),
         lastPromptedToEnablePushNotifications: z.number().optional(),
@@ -2113,6 +2154,25 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
   },
+  // When the caller's personal API key was made, if they have one. The key
+  // itself is stored only as a hash, so it can't be shown again.
+  'me/api-key': {
+    method: 'GET',
+    visibility: 'private',
+    authed: true,
+    props: z.object({}).strict(),
+    returns: {} as { createdTime?: number },
+  },
+  // Makes a new personal API key and returns it this once. Signed-in website
+  // sessions only. Fails with 409 if the caller already has a key, unless
+  // replace is true, in which case the old key stops working.
+  'me/api-key/create': {
+    method: 'POST',
+    visibility: 'private',
+    authed: true,
+    props: z.object({ replace: z.boolean().optional() }).strict(),
+    returns: {} as { apiKey: string },
+  },
   'get-user-private-data': {
     method: 'GET',
     visibility: 'public',
@@ -2120,7 +2180,7 @@ export const API = (_apiTypeCheck = {
     props: z.object({
       userId: z.string(),
     }),
-    returns: {} as PrivateUser,
+    returns: {} as AdminPrivateUserView,
   },
   'user/:username': {
     method: 'GET',
@@ -3407,6 +3467,15 @@ export const API = (_apiTypeCheck = {
     cache: LIGHT_CACHE_STRATEGY,
     returns: {} as {
       userId: string
+      netWorth: number
+      peakNetWorth: number
+      likedComments: number
+      marketsCreatedWithTraders: number
+      referredTraders: number
+      resolvedProfitableMarkets: number
+      seasonsSilverOrHigher: number
+      seasonsGoldOrHigher: number
+      leagueLevel: number
       creatorTraders: number
       totalReferrals: number
       totalReferredProfitMana: number
@@ -3424,14 +3493,107 @@ export const API = (_apiTypeCheck = {
       largestProfitableTradeValue: number
       largestUnprofitableTradeValue: number
       longestBettingStreak: number
+      // Times a streak freeze saved the streak, counted since the Close Call
+      // trophy shipped.
+      streakFreezesUsed: number
       largestLeagueSeasonEarnings: number
       modTicketsResolved: number
       charityDonatedMana: number
+      // All-time mana spent on charity giveaway entries.
+      charityGiveawayMana: number
+      // Most mana earned in one finished league season, in whole mana.
+      bestSeasonEarnings: number
       ranks: RanksType
     },
     props: z
       .object({
         userId: z.string(),
+      })
+      .strict(),
+  },
+  // Claimed milestones, showcase pins, and current-season league membership.
+  // Keep this uncached so a profile can see a new claim or pin immediately.
+  'get-user-trophies': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: false,
+    // The client waits for sign-in so the owner gets their starter stats.
+    preferAuth: true,
+    returns: {} as {
+      ranks: TrophyRank[]
+      ranksComputedTime: number | null
+      storedPeakNetWorth: number | null
+      claims: TrophyClaim[]
+      // null: never set, so the profile shows the best trophies by default.
+      // []: the user removed every pin.
+      pins: string[] | null
+      league: Pick<League, 'season' | 'division'> | null
+      // Effective season used for the league lookup, even when league is null.
+      season: number
+      // Owner only, once Getting Started has launched and any backfill is done.
+      starter: StarterStats | null
+      // Visitors only, and only while the profile has a Member claim.
+      memberMonths?: number
+      // Milestones whose prize has been paid. A milestone pays once.
+      rewarded: TrophyMilestoneRef[]
+      // What each paid milestone gave. The owner's only: [] for anyone else.
+      paidPrizes: TrophyPaidPrize[]
+    },
+    props: z
+      .object({
+        userId: z.string().max(100),
+      })
+      .strict(),
+  },
+  'set-showcase-pins': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    returns: {} as { pins: string[] },
+    props: z
+      .object({
+        // The profile the pins are for. Must be the signed-in user, so a save
+        // made while the session switches accounts is refused.
+        userId: z.string().max(100),
+        pins: z.array(z.string().max(100)).max(MAX_SHOWCASE_PINS),
+      })
+      .strict(),
+  },
+  // Claims a reached milestone and every lower one, paying each prize once.
+  'claim-trophy': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    returns: {} as {
+      newlyClaimed: TrophyClaim[]
+      claims: TrophyClaim[]
+      // Mana this claim paid, after the account's multiplier. Same as
+      // prize.mana; kept for clients from before prizes.
+      rewardAmount: number
+      // Everything this claim paid: mana, streak freezes and free membership
+      // days, with what became of each membership grant.
+      prize: TrophyClaimPrize
+      rewarded: TrophyMilestoneRef[]
+    },
+    props: z
+      .object({
+        // The profile the claim is for. Must be the signed-in user.
+        userId: z.string().max(100),
+        trophyId: z.string().max(100),
+        milestoneId: z.string().max(100),
+      })
+      .strict(),
+  },
+  // Admin only: removes a user's claims of one trophy (for testing).
+  'unclaim-trophy': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    returns: {} as { claims: TrophyClaim[] },
+    props: z
+      .object({
+        trophyId: z.string().max(100),
+        userId: z.string().max(100),
       })
       .strict(),
   },
@@ -4800,6 +4962,8 @@ export const API = (_apiTypeCheck = {
     props: z
       .object({
         itemId: z.string(),
+        expectedPrice: z.number().finite().nonnegative().optional(),
+        expectedLostCredit: z.number().int().nonnegative().safe().optional(),
       })
       .strict(),
     returns: {} as {
@@ -4820,6 +4984,28 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
     returns: {} as { success: boolean; entitlements: UserEntitlement[] },
+  },
+  'get-membership-grants': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.object({ userId: z.string().optional() }).strict(),
+    returns: {} as MembershipGrantView & { userId: string },
+  },
+  'admin-grant-membership-days': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        userId: z.string().min(1),
+        tier: z.enum(['basic', 'plus', 'premium']),
+        days: z.number().int().min(1).max(90),
+        key: z.string().min(1).max(100),
+        note: z.string().trim().min(1),
+      })
+      .strict(),
+    returns: {} as MembershipGrantResult,
   },
   'shop-cancel-subscription': {
     method: 'POST',
@@ -4888,6 +5074,7 @@ export const API = (_apiTypeCheck = {
         itemId: z.string(),
         variantId: z.string(),
         shippingCost: z.number().int().min(0),
+        expectedTotal: z.number().finite().nonnegative().optional(),
         shipping: z.object({
           name: z.string().max(200),
           address1: z.string().max(200),
@@ -5044,6 +5231,8 @@ export const API = (_apiTypeCheck = {
         quantity: number
         revenue: number
       }[]
+      freeDayMembers: number
+      freeDaysAdded: number
       subscribersByTier: {
         tier: 'basic' | 'plus' | 'premium'
         count: number

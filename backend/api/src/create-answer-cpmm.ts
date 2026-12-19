@@ -87,22 +87,30 @@ import { redeemShares } from './redeem-shares'
 export const createAnswerCPMM: APIHandler<'market/:contractId/answer'> =
   onlyUsersWhoCanPerformAction('createAnswer', async (props, auth) => {
     const { contractId, text } = props
+    // Adding answers to someone else's creator-only market is a staff power:
+    // a signed-in session only. With an API key, staff are ordinary users.
+    const staffPowers = auth.creds?.kind !== 'key'
     return await betsQueue.enqueueFn(
-      () => createAnswerCpmmFull(contractId, text, auth.uid),
+      () => createAnswerCpmmFull(contractId, text, auth.uid, staffPowers),
       [contractId, auth.uid]
     )
   })
 const createAnswerCpmmFull = async (
   contractId: string,
   text: string,
-  userId: string
+  userId: string,
+  staffPowers: boolean
 ) => {
   log('Received ' + contractId + ' ' + text)
-  const contract = await verifyContract(contractId, userId)
+  const contract = await verifyContract(contractId, userId, staffPowers)
   return await createAnswerCpmmMain(contract, text, userId)
 }
 
-const verifyContract = async (contractId: string, creatorId: string) => {
+const verifyContract = async (
+  contractId: string,
+  creatorId: string,
+  staffPowers: boolean
+) => {
   const contract = await getContractSupabase(contractId)
   if (!contract) throw new APIError(404, 'Contract not found')
   if (contract.token !== 'MANA') {
@@ -126,8 +134,10 @@ const verifyContract = async (contractId: string, creatorId: string) => {
   if (
     contract.addAnswersMode === 'ONLY_CREATOR' &&
     contract.creatorId !== creatorId &&
-    !isAdminId(creatorId) &&
-    !canStaffAddSportsAnswers(contract, creatorId)
+    !(
+      staffPowers &&
+      (isAdminId(creatorId) || canStaffAddSportsAnswers(contract, creatorId))
+    )
   ) {
     throw new APIError(403, 'Only the creator or an admin can create an answer')
   }

@@ -154,6 +154,12 @@ export const CUSTOM_METRICS = {
     metricKind: 'GAUGE',
     valueKind: 'int64Value',
   },
+  // Promise rejections that nothing handled, logged by
+  // unhandled-rejections.ts. Each one is a bug to find: this should stay at 0.
+  'process/unhandled_rejections': {
+    metricKind: 'CUMULATIVE',
+    valueKind: 'int64Value',
+  },
   'vercel/revalidations_succeeded': {
     metricKind: 'CUMULATIVE',
     valueKind: 'int64Value',

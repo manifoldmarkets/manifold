@@ -1,5 +1,6 @@
 import { getNewLiquidityProvision } from 'common/add-liquidity'
 import { APIError, type APIHandler } from './helpers/endpoint'
+import { requireSignedInSessionForCashMarket } from './helpers/cash-market-session'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 import { SUBSIDY_FEE } from 'common/economy'
 import { runTxnInBetQueue } from 'shared/txn/run-txn'
@@ -33,6 +34,11 @@ export const addLiquidity: APIHandler<'market/:contractId/add-liquidity'> =
   onlyUsersWhoCanPerformAction(
     'addLiquidity',
     async ({ contractId, amount, answerId }, auth) => {
+      await requireSignedInSessionForCashMarket(
+        auth,
+        contractId,
+        'add liquidity'
+      )
       return addContractLiquidity(contractId, amount, auth.uid, answerId)
     }
   )

@@ -3,21 +3,33 @@ import { runTxnOutsideBetQueue, type TxnData } from 'shared/txn/run-txn'
 import {
   createSupabaseDirectClient,
   SupabaseDirectClient,
+  SupabaseTransaction,
 } from 'shared/supabase/init'
-import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { getUser } from 'shared/utils'
-import { betsQueue } from 'shared/helpers/fn-queue'
+import {
+  checkMembershipQuote,
+  checkPriceCeiling,
+  runShopCheckout,
+} from './helpers/shop-checkout'
 import {
   getShopItem,
   getEntitlementId,
+  isMerchItem,
   EXCLUSIVE_SLOTS,
   getEntitlementIdsForSlot,
-  SHOP_ITEMS,
   isSeasonalItemAvailable,
   getSeasonalAvailabilityText,
   AchievementRequirement,
 } from 'common/shop/items'
-import { convertEntitlement, UserEntitlement } from 'common/shop/types'
+import { advanceGrants } from 'shared/membership-grants'
+import { publishExpiryNotice } from 'shared/membership-expiry-notice'
+import { recordMembershipPayment } from 'shared/membership-payments'
+import {
+  getActivePaidSupporterEntitlement,
+  membershipChangeCredit,
+  membershipQuote,
+} from 'common/membership-grants'
+import { UserEntitlement } from 'common/shop/types'
 import {
   applyShopDiscount,
   getActiveHolidaySale,
@@ -29,9 +41,12 @@ import {
   getBenefit,
   getMaxStreakFreezes,
 } from 'common/supporter-config'
-import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
-import { broadcastUpdatedUser } from 'shared/websockets/helpers'
-import { DAY_MS } from 'common/util/time'
+import {
+  getActiveSupporterEntitlements,
+  getUserEntitlements,
+} from 'shared/supabase/entitlements'
+import { UserUpdate } from 'shared/supabase/users'
+import { broadcastShopUserState } from 'shared/shop-broadcast'
 
 // Runs large read-only aggregate queries OUTSIDE the write transaction to avoid
 // holding locks open during expensive scans.
@@ -179,13 +194,15 @@ async function checkItemRequirement(
   if (userValue < threshold) {
     throw new APIError(
       403,
-      `Requirement not met: ${description}. Your ${valueName}: ${Math.floor(userValue)}/${threshold}`
+      `Requirement not met: ${description}. Your ${valueName}: ${Math.floor(
+        userValue
+      )}/${threshold}`
     )
   }
 }
 
 export const shopPurchase: APIHandler<'shop-purchase'> = async (
-  { itemId },
+  { itemId, expectedPrice, expectedLostCredit },
   auth
 ) => {
   const item = getShopItem(itemId)
@@ -198,6 +215,12 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
   if (item.type === 'earned') {
     throw new APIError(403, 'This item cannot be purchased')
   }
+  // Merch goes through shop-purchase-merch, which takes the address and
+  // places the print order. Here it would charge for an order that never
+  // ships, and block the real one-per-customer purchase.
+  if (isMerchItem(item)) {
+    throw new APIError(400, 'Buy merch from the merch checkout.')
+  }
   if (item.hidden && item.price === 0) {
     throw new APIError(403, 'This item is not available for purchase')
   }
@@ -208,6 +231,9 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
 
   // Get the entitlement ID (may differ from item ID for shared entitlements)
   const entitlementId = getEntitlementId(item)
+  const isSupporterTierPurchase = SUPPORTER_ENTITLEMENT_IDS.includes(
+    entitlementId as (typeof SUPPORTER_ENTITLEMENT_IDS)[number]
+  )
 
   const pg = createSupabaseDirectClient()
 
@@ -218,8 +244,7 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
     await checkItemRequirement(pg, auth.uid, item.requirement)
   }
 
-  const result = await betsQueue.enqueueFn(
-    () => runTransactionWithRetries(async (tx) => {
+  const purchase = async (tx: SupabaseTransaction, now: number) => {
     const user = await getUser(auth.uid, tx)
     if (!user) throw new APIError(401, 'Your account was not found')
 
@@ -240,17 +265,24 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
 
     // Check seasonal availability
     if (item.seasonalAvailability && !isSeasonalItemAvailable(item)) {
-      const availabilityText = getSeasonalAvailabilityText(item) ?? 'during its season'
-      throw new APIError(
-        403,
-        `This item is only available ${availabilityText}`
-      )
+      const availabilityText =
+        getSeasonalAvailabilityText(item) ?? 'during its season'
+      throw new APIError(403, `This item is only available ${availabilityText}`)
     }
+
+    const supporterEntitlements = await getActiveSupporterEntitlements(
+      tx,
+      auth.uid,
+      now
+    )
 
     // Check streak freeze purchase cap based on supporter tier
     if (itemId === 'streak-forgiveness') {
-      const entitlements = await getActiveSupporterEntitlements(tx, auth.uid)
-      const maxFreezes = getMaxStreakFreezes(entitlements, user.bonusEligibility)
+      const maxFreezes = getMaxStreakFreezes(
+        supporterEntitlements,
+        user.bonusEligibility,
+        now
+      )
 
       // Get current streak freeze count
       const currentFreezes = user.streakForgiveness ?? 0
@@ -263,19 +295,15 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
       }
     }
 
-    // Check if user is a supporter for discount
-    // Note: Don't apply discount to supporter tier purchases themselves
-    const isSupporterTierPurchase = SUPPORTER_ENTITLEMENT_IDS.includes(
-      entitlementId as (typeof SUPPORTER_ENTITLEMENT_IDS)[number]
-    )
-
     // For supporter tier purchases, check for existing supporter entitlement to calculate upgrade credit
     let existingSupporter: UserEntitlement | null = null
     let upgradeCredit = 0
 
     if (isSupporterTierPurchase) {
-      const supporterEntitlements = await getActiveSupporterEntitlements(tx, auth.uid)
-      existingSupporter = supporterEntitlements[0] ?? null
+      existingSupporter = getActivePaidSupporterEntitlement(
+        supporterEntitlements,
+        now
+      )
 
       // Buying the tier you already have on auto-renew would charge for a
       // month the renewal covers anyway. Only a stale page offers it (e.g. a
@@ -290,28 +318,11 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
         )
       }
 
-      // Calculate prorated credit from remaining time on existing tier
-      if (existingSupporter?.expiresTime) {
-        const msRemaining = existingSupporter.expiresTime - Date.now()
-        const daysRemaining = Math.max(0, msRemaining / DAY_MS)
-
-        // Get old tier price
-        const oldTierPrice =
-          SHOP_ITEMS.find((i) => i.id === existingSupporter!.entitlementId)
-            ?.price ?? 0
-
-        // Credit = remaining days * (oldPrice / 30 days)
-        // Only apply credit when switching to a different tier
-        if (existingSupporter.entitlementId !== entitlementId) {
-          upgradeCredit = Math.floor(daysRemaining * (oldTierPrice / 30))
-        }
-      }
-    }
-
-    // Get current supporter entitlements to check discount eligibility
-    let currentEntitlements: UserEntitlement[] = []
-    if (!isSupporterTierPurchase) {
-      currentEntitlements = await getActiveSupporterEntitlements(tx, auth.uid)
+      upgradeCredit = membershipChangeCredit(
+        existingSupporter,
+        entitlementId,
+        now
+      )
     }
 
     // Discount: the supporter benefit (0 for non-supporters), or a Black
@@ -319,21 +330,24 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
     // get neither: tier changes credit unused time at the full tier price.
     // The grace keeps a buy button opened just before a sale ended (or a fast
     // device clock just before it started) at the price it showed.
-    const supporterDiscount = getBenefit(
-      currentEntitlements,
-      'shopDiscount',
-      0
-    )
+    const supporterDiscount = isSupporterTierPurchase
+      ? 0
+      : getBenefit(supporterEntitlements, 'shopDiscount', 0, now)
     const { fraction: shopDiscount, sale } = getShopDiscount(
       supporterDiscount,
       isSupporterTierPurchase
         ? undefined
-        : getActiveHolidaySale(Date.now(), HOLIDAY_SALE_CHARGE_GRACE_MS)
+        : getActiveHolidaySale(now, HOLIDAY_SALE_CHARGE_GRACE_MS)
     )
     const basePrice = applyShopDiscount(item.price, shopDiscount)
 
-    // Apply upgrade credit (for supporter tier upgrades)
-    const price = Math.max(0, basePrice - upgradeCredit)
+    // A lower membership price can still forfeit more unused credit.
+    const quote = isSupporterTierPurchase
+      ? membershipQuote(basePrice, upgradeCredit)
+      : null
+    const price = quote?.price ?? basePrice
+    if (quote) checkMembershipQuote(quote, expectedPrice, expectedLostCredit)
+    else checkPriceCeiling(price, expectedPrice)
 
     // Check balance (runTxnOutsideBetQueue will also check, but let's give a better error)
     if (user.balance < price) {
@@ -341,6 +355,7 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
     }
 
     // Create transaction using the standard pattern (skip if price is 0, e.g., downgrade fully covered by credit)
+    const balanceUpdates: UserUpdate[] = []
     let txnId: string | null = null
     if (price > 0) {
       const discountPercent = Math.round(shopDiscount * 100)
@@ -381,24 +396,28 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
               // The discount actually applied, under the key it was named for.
               supporterDiscount: sale ? 0 : shopDiscount,
               ...(sale
-                ? { holidaySaleId: sale.id, holidaySaleDiscount: shopDiscount }
+                ? {
+                    holidaySaleId: sale.id,
+                    holidaySaleDiscount: shopDiscount,
+                  }
                 : {}),
             },
           }
 
-      const txn = await runTxnOutsideBetQueue(tx, txnData)
+      const txn = await runTxnOutsideBetQueue(tx, txnData, false, (updates) =>
+        balanceUpdates.push(...updates)
+      )
       txnId = txn.id
     }
 
     // Create shop_order record
-    await tx.none(
+    const order = await tx.one<{ id: string }>(
       `INSERT INTO shop_orders (user_id, item_id, price_mana, txn_id, status)
-       VALUES ($1, $2, $3, $4, 'COMPLETED')`,
+       VALUES ($1, $2, $3, $4, 'COMPLETED') RETURNING id`,
       [auth.uid, itemId, price, txnId]
     )
 
     // Create/update entitlement (for non-instant items)
-    let entitlement: UserEntitlement | undefined
     if (item.type !== 'instant') {
       // For exclusive slots, disable other items in the same slot first
       if (EXCLUSIVE_SLOTS.includes(item.slot)) {
@@ -425,85 +444,95 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
         )
       }
 
-      // For supporter tiers: DELETE all existing supporter entitlements (upgrade replaces, doesn't stack)
       if (isSupporterTierPurchase) {
-        await tx.none(
-          `DELETE FROM user_entitlements
-           WHERE user_id = $1
-           AND entitlement_id = ANY($2)`,
-          [auth.uid, [...SUPPORTER_ENTITLEMENT_IDS]]
-        )
-      }
-
-      // For time-limited items, calculate expiration
-      let expiresTime: Date | null = null
-      if (item.duration) {
-        // For supporter tiers: stack time for same-tier renewals, fresh for upgrades
-        // For other items, stack time on existing entitlement
-        if (isSupporterTierPurchase) {
-          const isSameTierRenewal =
-            existingSupporter?.entitlementId === entitlementId
-
-          if (isSameTierRenewal && existingSupporter?.expiresTime) {
-            // Same tier renewal - stack time on existing expiration
-            const baseTime =
-              existingSupporter.expiresTime > Date.now()
-                ? existingSupporter.expiresTime
-                : Date.now()
-            expiresTime = new Date(baseTime + item.duration)
-          } else {
-            // Different tier (upgrade) or no existing - fresh 30 days
-            expiresTime = new Date(Date.now() + item.duration)
-          }
+        if (!item.duration) throw new Error('Missing membership duration')
+        let periodStart: Date | string = new Date(now)
+        let periodEnd: Date | string
+        if (
+          existingSupporter?.entitlementId === entitlementId &&
+          existingSupporter.expiresTime !== undefined &&
+          existingSupporter.expiresTime > now
+        ) {
+          // Keep the membership's original granted_time and exact expiry.
+          const period = await tx.one<{ start: string; end: string }>(
+            `UPDATE user_entitlements SET auto_renew = true, enabled = true,
+               expires_time = expires_time + $3 * interval '1 millisecond'
+             WHERE user_id = $1 AND entitlement_id = $2
+             RETURNING expires_time - $3 * interval '1 millisecond' AS start, expires_time AS "end"`,
+            [auth.uid, entitlementId, item.duration]
+          )
+          periodStart = period.start
+          periodEnd = period.end
         } else {
+          await tx.none(
+            `DELETE FROM user_entitlements
+             WHERE user_id = $1 AND entitlement_id = ANY($2)
+               AND metadata->>'membershipGrantId' IS NULL`,
+            [auth.uid, [...SUPPORTER_ENTITLEMENT_IDS]]
+          )
+          periodEnd = new Date(now + item.duration)
+          await tx.none(
+            `INSERT INTO user_entitlements (user_id, entitlement_id, expires_time, enabled, auto_renew)
+             VALUES ($1, $2, $3, true, true)`,
+            [auth.uid, entitlementId, periodEnd]
+          )
+        }
+
+        // Record the purchased period before adding any banked time.
+        await recordMembershipPayment(tx, {
+          userId: auth.uid,
+          entitlementId,
+          amount: price,
+          externalId: txnId ?? `shop-order:${order.id}`,
+          kind: !existingSupporter
+            ? 'start'
+            : existingSupporter.entitlementId === entitlementId
+            ? 'renewal'
+            : 'change',
+          periodStart,
+          periodEnd,
+        })
+      } else {
+        let expiresTime: Date | null = null
+        if (item.duration) {
           // Check for existing entitlement to stack time
-          const existing = await tx.oneOrNone<{ expires_time: Date | null }>(
+          const existing = await tx.oneOrNone<{
+            expires_time: string | null
+          }>(
             `SELECT expires_time FROM user_entitlements
              WHERE user_id = $1 AND entitlement_id = $2`,
             [auth.uid, entitlementId]
           )
 
-          if (existing?.expires_time && existing.expires_time > new Date()) {
-            // Add duration to existing expiration (stacking)
-            expiresTime = new Date(existing.expires_time.getTime() + item.duration)
-          } else {
-            // No existing or expired - start fresh from now
-            expiresTime = new Date(Date.now() + item.duration)
-          }
+          const previousExpiry = existing?.expires_time
+            ? Date.parse(existing.expires_time)
+            : now
+          const baseTime = previousExpiry > now ? previousExpiry : now
+          expiresTime = new Date(baseTime + item.duration)
         }
-      }
 
-      // For memberships: set auto_renew = true; for other items: default to false
-      await tx.one(
-        isSupporterTierPurchase
-          ? `INSERT INTO user_entitlements (user_id, entitlement_id, expires_time, enabled, auto_renew)
-             VALUES ($1, $2, $3, true, true)
-             ON CONFLICT (user_id, entitlement_id) DO UPDATE SET
-               expires_time = EXCLUDED.expires_time,
-               enabled = true,
-               auto_renew = true
-             RETURNING *`
-          : `INSERT INTO user_entitlements (user_id, entitlement_id, expires_time, enabled)
+        await tx.one(
+          `INSERT INTO user_entitlements (user_id, entitlement_id, expires_time, enabled)
              VALUES ($1, $2, $3, true)
              ON CONFLICT (user_id, entitlement_id) DO UPDATE SET
                expires_time = EXCLUDED.expires_time,
                enabled = true
              RETURNING *`,
-        [auth.uid, entitlementId, expiresTime]
-      )
+          [auth.uid, entitlementId, expiresTime]
+        )
+      }
     }
 
-    // Fetch all entitlements after the transaction to return updated state
-    const allEntitlements = await tx.manyOrNone(
-      `SELECT * FROM user_entitlements WHERE user_id = $1`,
-      [auth.uid]
-    )
-    const entitlements = allEntitlements.map(convertEntitlement)
-
-    // Find the one we just created/updated for backwards compatibility
-    if (item.type !== 'instant') {
-      entitlement = entitlements.find((e) => e.entitlementId === entitlementId)
-    }
+    // Price only paid time, then restart upgrades and apply extensions against the new plan.
+    const grants = isSupporterTierPurchase
+      ? await advanceGrants(tx, auth.uid, now)
+      : null
+    const entitlements =
+      grants?.entitlements ?? (await getUserEntitlements(tx, auth.uid))
+    const entitlement =
+      item.type === 'instant'
+        ? undefined
+        : entitlements.find((e) => e.entitlementId === entitlementId)
 
     // Item-specific effects
     if (itemId === 'streak-forgiveness') {
@@ -519,14 +548,24 @@ export const shopPurchase: APIHandler<'shop-purchase'> = async (
       )
     }
 
-    return { success: true as const, entitlement, entitlements, upgradeCredit }
-  }),
-    [auth.uid]
-  )
-
-  // Entitlements live outside the users row, so nothing else tells the
-  // user's open pages (e.g. Yap's member check) that they changed.
-  broadcastUpdatedUser({ id: auth.uid, entitlements: result.entitlements })
-
-  return result
+    return {
+      balanceUpdates,
+      notices: grants?.notices ?? [],
+      success: true as const,
+      entitlement,
+      entitlements,
+      upgradeCredit,
+    }
+  }
+  const {
+    balanceUpdates: _balanceUpdates,
+    notices: _notices,
+    ...response
+  } = await runShopCheckout(auth.uid, isSupporterTierPurchase, purchase, {
+    broadcast: (result) => broadcastShopUserState(auth.uid, result),
+    notify: async (result) => {
+      for (const notice of result.notices) await publishExpiryNotice(notice)
+    },
+  })
+  return response
 }

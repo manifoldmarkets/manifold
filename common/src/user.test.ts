@@ -7,6 +7,10 @@ import {
   getEffectiveTier,
   NEW_USER_COMMENT_GATE_MS,
   paysLegacyReferralHalves,
+  ADMIN_PRIVATE_USER_FIELDS,
+  toAdminPrivateUserView,
+  API_KEY_FORMAT,
+  type PrivateUser,
   type User,
 } from './user'
 import {
@@ -257,5 +261,76 @@ describe('paysLegacyReferralHalves — legacy first-bet/verify referral payouts'
   })
   it('false when the user was never referred', () => {
     expect(paysLegacyReferralHalves({})).toBe(false)
+  })
+})
+
+describe('toAdminPrivateUserView', () => {
+  const full = {
+    id: 'u1',
+    email: 'someone@example.com',
+    initialIpAddress: '203.0.113.7',
+    initialDeviceToken: 'device-1',
+    apiKey: '7c9e6679-7425-40de-944b-e07fc1f90ae7',
+    twitchInfo: { twitchName: 'tw', controlToken: 'secret-control-token' },
+    pushToken: 'ExponentPushToken[abc]',
+    paymentInfo: 'paypal: someone@example.com',
+    notificationPreferences: {} as PrivateUser['notificationPreferences'],
+    blockedUserIds: ['b1'],
+    blockedByUserIds: [],
+    blockedContractIds: [],
+    blockedGroupSlugs: [],
+    // untyped legacy field, as can exist in private_users.data
+    legacySecret: 'legacy-secret-value',
+  } as PrivateUser
+
+  it('returns exactly the allow-listed fields', () => {
+    const view = toAdminPrivateUserView(full)
+    expect(Object.keys(view).sort()).toEqual(
+      [...ADMIN_PRIVATE_USER_FIELDS].sort()
+    )
+    expect(view).toEqual({
+      id: 'u1',
+      email: 'someone@example.com',
+      initialIpAddress: '203.0.113.7',
+      initialDeviceToken: 'device-1',
+    })
+  })
+
+  it('leaks no credential or other value', () => {
+    const json = JSON.stringify(toAdminPrivateUserView(full))
+    for (const secret of [
+      '7c9e6679-7425-40de-944b-e07fc1f90ae7',
+      'secret-control-token',
+      'ExponentPushToken',
+      'paypal',
+      'legacy-secret-value',
+      'b1',
+    ]) {
+      expect(json).not.toContain(secret)
+    }
+  })
+})
+
+describe('API_KEY_FORMAT', () => {
+  it('accepts keys made by crypto.randomUUID()', () => {
+    for (let i = 0; i < 50; i++) {
+      expect(API_KEY_FORMAT.test(crypto.randomUUID())).toBe(true)
+    }
+  })
+
+  it('rejects guessable or custom keys', () => {
+    for (const key of [
+      '',
+      '00000000-0000-0000-0000-000000000000',
+      'ffffffff-ffff-ffff-ffff-ffffffffffff',
+      // version 1 UUID (time-based, not random)
+      'c232ab00-9414-11ec-b3c8-9f6bdeced846',
+      'password123',
+      'ianskey',
+      ' 1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed',
+      '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed\n',
+    ]) {
+      expect(API_KEY_FORMAT.test(key)).toBe(false)
+    }
   })
 })

@@ -109,8 +109,14 @@ export type User = {
   shouldShowWelcome?: boolean
   lastBetTime?: number
   currentBettingStreak?: number
+  // The longest streak that has ended, kept when the streak resets (since
+  // Nov 2026; earlier ones only show through streak bonus txns).
+  longestBettingStreak?: number
   streakForgiveness: number
   lastStreakFreezeTime?: number // timestamp when a streak freeze was last used
+  // Times a freeze saved the streak, counted by reset-betting-streaks since
+  // the Close Call trophy shipped (Nov 2026).
+  streakFreezesUsed?: number
   hasSeenLoanModal?: boolean
   hasSeenContractFollowModal?: boolean
   // Set when a reader closes the /perps explainer. Until then the page opens
@@ -200,12 +206,14 @@ export type User = {
 
 export type PrivateUser = {
   id: string // same as User.id
+  learnSteps?: import('./learn-steps').LearnStep[]
   email?: string
   old_e_mail?: string // saved from deleted users
   manaBonusSent?: boolean
   initialDeviceToken?: string
   initialIpAddress?: string
-  apiKey?: string
+  // API keys live in the user_api_keys table, as hashes only. Older rows may
+  // still hold a plaintext `apiKey` here until migration 2026120703 removes it.
   notificationPreferences: notification_preferences
   twitchInfo?: {
     twitchName: string
@@ -238,6 +246,37 @@ export type PrivateUser = {
   /** @deprecated */
   sessionFraudScore?: number
 }
+
+// The only PrivateUser fields an admin may read about another user. This is an
+// allow-list on purpose: private_users.data also holds the API key and other
+// credentials (and untyped legacy fields), and one stolen admin key must not
+// unlock any of them.
+export const ADMIN_PRIVATE_USER_FIELDS = [
+  'id',
+  'email',
+  'initialIpAddress',
+  'initialDeviceToken',
+] as const satisfies readonly (keyof PrivateUser)[]
+
+export type AdminPrivateUserView = Pick<
+  PrivateUser,
+  (typeof ADMIN_PRIVATE_USER_FIELDS)[number]
+>
+
+export const toAdminPrivateUserView = (
+  privateUser: PrivateUser
+): AdminPrivateUserView => ({
+  id: privateUser.id,
+  email: privateUser.email,
+  initialIpAddress: privateUser.initialIpAddress,
+  initialDeviceToken: privateUser.initialDeviceToken,
+})
+
+// API keys are random version 4 UUIDs, made on the server with
+// crypto.randomUUID(). This matches that format and rejects custom keys, short
+// keys and the all-zero UUID.
+export const API_KEY_FORMAT =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 // TODO: remove. Hardcoding the strings would be better.
 // Different views require different language.
