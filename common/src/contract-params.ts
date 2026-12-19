@@ -87,10 +87,16 @@ export async function getContractParams(
         contractId: contract.id,
       }).then((res) => res.count)
     )
+  // The page is worth more than this one number: if the count still fails
+  // after the retries, the page is built without it.
+  const betCount = async () =>
+    retryUnAuthedApi(contractSlug, 'bets count', () =>
+      getTotalBetCount(contract.id)
+    ).catch(() => undefined)
   const includeRedemptions =
     isMultiCpmm(contract) && contract.shouldAnswersSumToOne
   const [
-    totalBets,
+    countedBets,
     lastBetArray,
     betPoints,
     comments,
@@ -110,7 +116,7 @@ export async function getContractParams(
         ? // Perp trades live in contract_perp_events, not contract_bets, so
           // the regular count is always 0 for them.
           getPerpTradeCount(contract.id, db)
-        : getTotalBetCount(contract.id)
+        : betCount()
       : 0,
     hasMechanism
       ? retryUnAuthedApi(contractSlug, 'bets', () =>
@@ -180,6 +186,10 @@ export async function getContractParams(
 
   const lastBet: Bet | undefined = lastBetArray[0]
   const lastBetTime = lastBet?.createdTime
+  // Without a count, the latest trade still says whether there is any, which
+  // is what decides if the page shows its Trades and Holders tabs.
+  const totalBetsUnknown = countedBets === undefined ? true : undefined
+  const totalBets = countedBets ?? (lastBet ? 1 : 0)
   return removeUndefinedProps({
     outcomeType: contract.outcomeType,
     contract,
@@ -194,6 +204,7 @@ export async function getContractParams(
     totalComments,
     totalPositions,
     totalBets,
+    totalBetsUnknown,
     totalAnswers,
     topContractMetrics,
     relatedContracts: relatedContracts.marketsFromEmbeddings as Contract[],

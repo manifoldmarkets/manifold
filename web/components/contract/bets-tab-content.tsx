@@ -10,6 +10,7 @@ import {
 } from 'common/antes'
 import { DisplayUser } from 'common/api/user-types'
 import { Bet } from 'common/bet'
+import { isBetCountCapped } from 'common/bet-count'
 import { Contract, CPMMNumericContract, MarketContract } from 'common/contract'
 import { groupBy, minBy, sortBy, uniqBy } from 'lodash'
 import { Fragment, memo, useEffect, useRef, useState } from 'react'
@@ -33,12 +34,19 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   contract: Contract
   bets: Bet[]
   totalBets: number
+  totalBetsUnknown?: boolean
   setReplyToBet?: (bet: Bet) => void
   setGraphUser?: (user: DisplayUser | undefined) => void
   setHideGraph?: (hide: boolean) => void
 }) {
-  const { contract, setReplyToBet, totalBets, setGraphUser, setHideGraph } =
-    props
+  const {
+    contract,
+    setReplyToBet,
+    totalBets,
+    totalBetsUnknown,
+    setGraphUser,
+    setHideGraph,
+  } = props
   const { outcomeType } = contract
   const [olderBets, setOlderBets] = useState<Bet[]>([])
   const [finishedLoadingMatchingBets, setFinishedLoadingMatchingBets] =
@@ -170,8 +178,14 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   const totalItems = totalBets + visibleLps.length
   const totalLoadedItems = bets.length + visibleLps.length
 
+  // A count that stopped at its cap, or could not be read, is only a floor:
+  // the market can hold more trades than it says. Then the list ends when a
+  // page comes back empty, not when it reaches the count.
+  const countIsFloor =
+    !!totalBetsUnknown || isBetCountCapped(outcomeType, totalBets)
   const shouldLoadMore =
-    totalLoadedItems < totalItems && !finishedLoadingMatchingBets
+    (countIsFloor || totalLoadedItems < totalItems) &&
+    !finishedLoadingMatchingBets
   const [now] = useState(Date.now())
   const oldestBetTime = oldestBet?.createdTime ?? now
 
@@ -229,9 +243,11 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   const isCashContract = contract.token === 'CASH'
 
   // Determine how many loading rows to show
-  const numLoadingRows = shouldLoadMore
-    ? Math.min(10, Math.max(0, totalBets - allItems.length))
-    : 0
+  const numLoadingRows = !shouldLoadMore
+    ? 0
+    : countIsFloor
+    ? 10
+    : Math.min(10, Math.max(0, totalBets - allItems.length))
 
   return (
     <>

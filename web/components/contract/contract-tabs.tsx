@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react'
 import { Answer } from 'common/answer'
 import { DisplayUser } from 'common/api/user-types'
 import { Bet } from 'common/bet'
+import { getTradesTitle, isBetCountCapped } from 'common/bet-count'
 import { ContractComment } from 'common/comment'
 import {
   BinaryContract,
@@ -34,6 +35,7 @@ export function ContractTabs(props: {
   activeIndex: number
   setActiveIndex: (i: number) => void
   totalBets: number
+  totalBetsUnknown?: boolean
   totalPositions: number
   pinnedComments: ContractComment[]
   totalComments: number
@@ -51,6 +53,7 @@ export function ContractTabs(props: {
     activeIndex,
     setActiveIndex,
     totalBets,
+    totalBetsUnknown,
     pinnedComments,
     setGraphUser,
     setHideGraph,
@@ -82,9 +85,10 @@ export function ContractTabs(props: {
     (totalComments > 0 ? `${shortFormatNumber(totalComments)} ` : '') +
     maybePluralize('Comment', totalComments)
 
-  const tradesTitle =
-    (totalBets > 0 ? `${shortFormatNumber(totalBets)} ` : '') +
-    maybePluralize('Trade', totalBets)
+  const tradesTitle = getTradesTitle(totalBets, {
+    isCapped: isBetCountCapped(liveContract.outcomeType, totalBets),
+    isUnknown: !!totalBetsUnknown,
+  })
 
   const positionsTitle =
     (totalPositions > 0 ? `${shortFormatNumber(totalPositions)} ` : '') +
@@ -160,6 +164,7 @@ export function ContractTabs(props: {
                   contract={liveContract}
                   bets={bets}
                   totalBets={totalBets}
+                  totalBetsUnknown={totalBetsUnknown}
                   setReplyToBet={setReplyTo}
                   setGraphUser={setGraphUser}
                   setHideGraph={setHideGraph}
