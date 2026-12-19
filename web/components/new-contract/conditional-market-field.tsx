@@ -12,6 +12,7 @@ import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { Modal } from 'web/components/layout/modal'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
+import { Select } from 'web/components/widgets/select'
 
 export function ConditionalMarketField(props: {
   condition?: MarketCondition
@@ -113,7 +114,7 @@ export function ConditionalMarketField(props: {
           </Row>
           <label className="text-ink-700 text-sm">
             Required outcome
-            <select
+            <Select
               value={selected}
               onChange={(e) => {
                 const option = options[Number(e.target.value)]
@@ -124,7 +125,7 @@ export function ConditionalMarketField(props: {
                     answerId: option.answerId,
                   })
               }}
-              className="border-ink-300 bg-canvas-0 focus:ring-primary-500 mt-1 block w-full rounded-md text-sm"
+              className="mt-1 block w-full"
             >
               {selected === -1 && (
                 <option value={-1} disabled>
@@ -136,7 +137,7 @@ export function ConditionalMarketField(props: {
                   {option.label}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <span className="text-ink-500 text-xs">
             This market resolves N/A automatically if the condition fails.

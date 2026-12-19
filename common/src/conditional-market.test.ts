@@ -48,7 +48,7 @@ describe('conditional markets', () => {
         { id: 'a', text: 'A' },
         { id: 'b', text: 'B' },
       ],
-    } as Contract
+    } as unknown as Contract
     const condition = { contractId: market.id, outcome: 'a' }
     expect(
       getConditionStatus(
@@ -74,7 +74,7 @@ describe('conditional markets', () => {
         { id: 'a', text: 'A', resolution: 'NO', resolutionTime: 1 },
         { id: 'b', text: 'B' },
       ],
-    } as Contract
+    } as unknown as Contract
     expect(
       getConditionStatus(market, {
         contractId: market.id,
