@@ -1,6 +1,11 @@
+import { union } from 'lodash'
+
 import { Contract, isMultiCpmm, isSportsContract } from 'common/contract'
 import { DiscoveryExperimentVariant } from 'common/discovery-experiment'
-import { PROD_MANIFOLD_LOVE_GROUP_SLUG } from 'common/envs/constants'
+import {
+  HIDE_FROM_NEW_USER_SLUGS,
+  PROD_MANIFOLD_LOVE_GROUP_SLUG,
+} from 'common/envs/constants'
 import { GROUP_SCORE_PRIOR, nicheBlendTopicScoreSql } from 'common/feed'
 import { getPerpBackingPool } from 'common/perps/amm'
 import { isPerpTickerSearchTerm } from 'common/perps/ticker'
@@ -173,6 +178,7 @@ type SharedSearchArgs = {
   seenMarketCutoffTime?: number
   discoveryVariant?: DiscoveryExperimentVariant
   excludeOfficialSports?: boolean
+  excludeNewUserHiddenTopics?: boolean
 }
 
 export const getForYouTopicRankSql = (
@@ -628,6 +634,7 @@ function getSearchContractWhereSQL(args: {
   hideStonks?: boolean
   hideLove?: boolean
   excludeOfficialSports?: boolean
+  excludeNewUserHiddenTopics?: boolean
   isPrizeMarket?: boolean
   token: TokenInputType
   liquidity?: number
@@ -674,9 +681,10 @@ function getSearchContractWhereSQL(args: {
 
   const stonkFilter =
     hideStonks && contractType !== 'STONK' ? `outcome_type != 'STONK'` : ''
-  const loveFilter = hideLove
-    ? `group_slugs is null or not group_slugs && $1`
-    : ''
+  const excludedGroupSlugs = union(
+    hideLove ? [PROD_MANIFOLD_LOVE_GROUP_SLUG] : [],
+    args.excludeNewUserHiddenTopics ? HIDE_FROM_NEW_USER_SLUGS : []
+  )
   // Drop Manifold Sports markets (identified by sportsEventId) from the default
   // browse/home feed once they've been resolved for more than 15 minutes — they
   // otherwise linger in the feed long after the match is decided. Gated on
@@ -734,7 +742,11 @@ function getSearchContractWhereSQL(args: {
     where(stonkFilter),
     where(resolvedSportsFilter),
     args.excludeOfficialSports && where(`not (${officialSportsGameSql()})`),
-    where(loveFilter, [[PROD_MANIFOLD_LOVE_GROUP_SLUG]]),
+    excludedGroupSlugs.length > 0 &&
+      where(
+        'contracts.group_slugs is null or not contracts.group_slugs && $1',
+        [excludedGroupSlugs]
+      ),
     where(sortFilter),
     where(contractTypeFilter),
     where(liquidityFilter),
