@@ -125,20 +125,22 @@ export function PushNotificationsModal(props: {
     'if-stale',
     Infinity
   )
-  const [readSinceOpen, setReadSinceOpen] = useState(false)
+  // The account whose read, started since the prompt opened, has finished.
+  // Keyed by account so another account never uses this one's read.
+  const [readFor, setReadFor] = useState<string>()
   useEffect(() => {
     if (!readTrophies) return
     let ignore = false
     refreshUserTrophies(user.id).then(
       () => {
-        if (!ignore) setReadSinceOpen(true)
+        if (!ignore) setReadFor(user.id)
       },
       () => undefined
     )
     // Closing, a new push token or another account starts over.
     return () => {
       ignore = true
-      setReadSinceOpen(false)
+      setReadFor(undefined)
     }
   }, [readTrophies, user.id])
 
@@ -149,7 +151,7 @@ export function PushNotificationsModal(props: {
     : getsTrophy
     ? shouldHidePushReward({
         trophies,
-        loading: loading || !readSinceOpen,
+        loading: loading || readFor !== user.id,
         error,
       })
       ? 0

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { setImmediate } from 'node:timers/promises'
+import { setImmediate, setTimeout } from 'node:timers/promises'
 import type { ComponentProps, ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -189,9 +189,12 @@ for (const paid of [true, false]) {
     assert.ok(!markup().includes(formatMoney(500)), 'offered the stale prize')
     assert.equal(reads.length, 2)
     reads[1](trophies({ rewarded: paid ? [PUSH_BONUS_MILESTONE] : [] }))
-    // Let the store notify subscribers, then let React commit the refresh flag.
+    // React commits on its own schedule: wait for the expected state rather
+    // than a fixed number of ticks (up to about a second).
+    const offered = () => markup().includes(formatMoney(500))
     await setImmediate()
     await setImmediate()
-    assert.equal(markup().includes(formatMoney(500)), !paid)
+    for (let i = 0; i < 200 && offered() === paid; i++) await setTimeout(5)
+    assert.equal(offered(), !paid)
   })
 }
