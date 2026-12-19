@@ -8,7 +8,7 @@ import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-i
 import clsx from 'clsx'
 import { Contract } from 'common/contract'
 import { useRouter } from 'next/router'
-import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { LoadMoreUntilNotVisible } from 'web/components/widgets/visibility-observer'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
@@ -17,15 +17,16 @@ import { useUser } from 'web/hooks/use-user'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { track } from 'web/lib/service/analytics'
 import { listGroupsBySlug } from 'web/lib/supabase/groups'
+import { safeLocalStorage } from 'web/lib/util/local'
 import { BrowseTopicsProvider, useBrowseTopics } from './browse-topics'
-import { HubCards } from './hub-cards'
-import { isHubMarket } from './hub-fold'
+import { capSportsMarkets, filterHouseMarkets } from './house-markets'
 import {
   ALL_TOPICS,
   BrowseFilters,
   BrowseLayout,
   CONTRACT_TYPES,
   DEFAULT_FILTERS,
+  FilterChoice,
   LIQUIDITY_TIERS,
   Lens,
   LensBar,
@@ -34,6 +35,7 @@ import {
   sortForLens,
   STATUSES,
   TopicChoice,
+  TopicPills,
 } from './lens-bar'
 import {
   MarketCard,
@@ -41,7 +43,6 @@ import {
   MarketListRow,
   MarketRowSkeleton,
 } from './market-card'
-import { ClosingSoonList, MoversStrip, NewMarketsList } from './market-shelves'
 import { BrowseMarketsQuery, useBrowseMarkets } from './use-browse-markets'
 import { YourTopicsModal } from './your-topics-modal'
 import { useScrollReveal } from './use-scroll-reveal'
@@ -81,34 +82,53 @@ function BrowseV2Inner() {
     'best',
     'browse-v2-lens'
   )
-  // Most browse clicks land several markets down the list, so phones default
-  // to the denser list view. A choice either way is remembered.
   const isMobile = useIsMobile()
-  const [showRail, setShowRail] = useState(false)
-  useEffect(() => {
-    const media = window.matchMedia('(min-width: 1024px)')
-    const update = () => setShowRail(media.matches)
-    update()
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [])
   const searchRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const filtersRef = useRef<HTMLDivElement>(null)
   useScrollReveal(searchRef, filtersRef, isMobile)
-  const [savedLayout, setLayout] = usePersistentLocalState<
-    BrowseLayout | undefined
-  >(undefined, 'browse-v2-layout')
-  const layout: BrowseLayout = savedLayout ?? (isMobile ? 'list' : 'cards')
+  const [layout, setLayout] = usePersistentLocalState<BrowseLayout>(
+    'list',
+    'browse-v2-layout-v3'
+  )
   const [topicChoice, setTopicChoice] = usePersistentInMemoryState<TopicChoice>(
     ALL_TOPICS,
     'browse-v2-topic'
   )
-  const [filters, setFilters] = usePersistentInMemoryState<BrowseFilters>(
-    DEFAULT_FILTERS,
-    'browse-v2-filters'
+  const [sessionFilters, setSessionFilters] =
+    usePersistentInMemoryState<BrowseFilters>(
+      DEFAULT_FILTERS,
+      'browse-v2-filters'
+    )
+  const [hideManifoldSports, setHideManifoldSports] = usePersistentLocalState(
+    false,
+    'browse-v2-hide-manifold-sports'
   )
+  const [hideManifoldPolitics, setHideManifoldPolitics] =
+    usePersistentLocalState(false, 'browse-v2-hide-manifold-politics')
+  const filters: BrowseFilters = {
+    ...sessionFilters,
+    hideManifoldSports: safeLocalStorage
+      ? hideManifoldSports
+      : !!sessionFilters.hideManifoldSports,
+    hideManifoldPolitics: safeLocalStorage
+      ? hideManifoldPolitics
+      : !!sessionFilters.hideManifoldPolitics,
+  }
+  const setFilters = (next: BrowseFilters, choice?: FilterChoice) => {
+    // Write each explicit choice even if another tab has since changed it.
+    if (choice === 'hideManifoldSports' || choice === 'reset')
+      setHideManifoldSports(next.hideManifoldSports)
+    if (choice === 'hideManifoldPolitics' || choice === 'reset')
+      setHideManifoldPolitics(next.hideManifoldPolitics)
+    setSessionFilters(next)
+  }
   const [input, setInput] = usePersistentInMemoryState('', 'browse-v2-term')
+  // Whether the person has typed since the box last sent its search event.
+  // The query is kept for the visit and the box is focused on arrival, so
+  // without this a restored or linked query would be sent again on the next
+  // tap, once for every market opened from the results.
+  const typedSinceSearchEvent = useRef(false)
   const [term, setTerm] = useState(input.trim())
   const [searchCategory, setSearchCategory] = useState<SearchCategory>('all')
   useEffect(() => {
@@ -150,15 +170,11 @@ function BrowseV2Inner() {
       })
     }
     const sort = param('s')
-    const lensFromSort: Record<string, Lens> = {
-      score: 'best',
-      'freshness-score': 'hot',
-      newest: 'new',
-    }
+    const linkedLens =
+      MAIN_LENSES.find((l) => !l.signedInOnly && l.sort === sort) ??
+      MORE_SORTS.find((s) => s.key === sort)
     if (param('fy') === '1') setSavedLens('for-you')
-    else if (sort && lensFromSort[sort]) setSavedLens(lensFromSort[sort])
-    else if (sort && MORE_SORTS.some((m) => m.key === sort))
-      setSavedLens(sort as Lens)
+    else if (linkedLens) setSavedLens(linkedLens.key)
     const status = STATUSES.find((x) => x.key === param('f'))?.key
     const type = CONTRACT_TYPES.find((x) => x.key === param('ct'))?.key
     const li = param('li')
@@ -166,12 +182,12 @@ function BrowseV2Inner() {
       (x) => li && x.key === Number(li)
     )?.key
     if (status || type || liquidity)
-      setFilters({
-        ...DEFAULT_FILTERS,
-        ...(status ? { status } : {}),
-        ...(type ? { contractType: type } : {}),
-        ...(liquidity ? { liquidity } : {}),
-      })
+      setSessionFilters((current) => ({
+        ...current,
+        status: status ?? DEFAULT_FILTERS.status,
+        contractType: type ?? DEFAULT_FILTERS.contractType,
+        liquidity,
+      }))
     setUrlReady(true)
   }, [router.isReady])
 
@@ -210,14 +226,6 @@ function BrowseV2Inner() {
   const showMarkets =
     !searching || searchCategory === 'all' || searchCategory === 'markets'
 
-  const scope = useMemo(
-    () => ({
-      gids: topic.gids,
-      topicSlug: topic.topicSlug as BrowseMarketsQuery['topicSlug'],
-    }),
-    [topic.key]
-  )
-
   const query: BrowseMarketsQuery | undefined =
     showMarkets && lensReady && urlReady
       ? {
@@ -232,32 +240,37 @@ function BrowseV2Inner() {
           liquidity: filters.liquidity,
           forYou: lens === 'for-you' && !searching ? '1' : '0',
           token: 'MANA',
-          ...scope,
+          gids: topic.gids,
+          topicSlug: topic.topicSlug,
         }
       : undefined
   const {
     contracts,
     hasMore,
     loadMore,
+    loading,
     error,
     retry: retryMarkets,
   } = useBrowseMarkets(query, PAGE_SIZE, topics.version)
-  // Fold hub markets out of the general feed only; a search, a topic or a
-  // type filter means the person is looking for something specific.
-  const fold =
-    !filters.showHubMarkets &&
-    !searching &&
-    topic.key === 'all' &&
-    filters.contractType === 'ALL'
-  const allowed = contracts?.filter((c: Contract) => !topics.isExcluded(c))
-  // Hidden topics, blocked markets and blocked creators drop out right away.
-  const visible = fold ? allowed?.filter((c) => !isHubMarket(c)) : allowed
-  const folded = (allowed?.length ?? 0) - (visible?.length ?? 0)
-
-  const showMovers =
-    !searching &&
-    filters.status === 'open' &&
+  const generalList =
+    !searching && topic.key === 'all' && filters.contractType === 'ALL'
+  const allowed = contracts?.filter((c) => !topics.isExcluded(c))
+  const filtered =
+    generalList && allowed ? filterHouseMarkets(allowed, filters) : allowed
+  const capSports =
+    generalList &&
+    !filters.hideManifoldSports &&
     (lens === 'for-you' || lens === 'best' || lens === 'hot')
+  // A retry clears the error while the next page is still in flight.
+  const exhausted = !loading && !hasMore && error === undefined
+  const visible =
+    capSports && filtered ? capSportsMarkets(filtered, exhausted) : filtered
+  // Say nothing matches only once the feed has ended or failed: with Hide on,
+  // a first page can hold only hidden markets while more are still coming,
+  // and a retry is still loading.
+  const noneShown =
+    !!visible && visible.length === 0 && (exhausted || error !== undefined)
+
   const lensLabel =
     MAIN_LENSES.find((l) => l.key === lens)?.label ??
     MORE_SORTS.find((s) => s.key === lens)?.label ??
@@ -277,9 +290,9 @@ function BrowseV2Inner() {
     track('browse v2 topic', { topic: next.key })
     setTopicChoice(next)
   }
-  const onFilters = (next: BrowseFilters) => {
+  const onFilters = (next: BrowseFilters, choice?: FilterChoice) => {
     track('browse v2 filters', { ...next })
-    setFilters(next)
+    setFilters(next, choice)
   }
   const onLayout = (next: BrowseLayout) => {
     track('browse v2 layout', { layout: next })
@@ -295,250 +308,217 @@ function BrowseV2Inner() {
   }
   const resetFilters = () => {
     setTopicChoice(ALL_TOPICS)
-    setFilters(DEFAULT_FILTERS)
+    setFilters(DEFAULT_FILTERS, 'reset')
     setInput('')
   }
   const section = `browse-v2 ${searching ? 'search' : lens} ${layout}`
 
   return (
-    <div className="flex w-full gap-4 px-3 pb-10 lg:px-0 xl:gap-8">
-      <div className="flex w-full min-w-0 shrink-0 flex-col gap-2">
-        <div
-          ref={searchRef}
-          className="bg-canvas-0 sticky top-0 z-30 -mx-3 flex h-[44px] shrink-0 items-center gap-2 px-3 py-0.5 will-change-transform sm:mx-0 sm:h-9 sm:px-0 sm:py-0 sm:will-change-auto"
-        >
-          <h1 className="sr-only">Browse</h1>
-          <label className="border-ink-300 focus-within:border-primary-500 bg-canvas-0 flex min-w-0 flex-1 items-center gap-2 rounded-md border px-3 py-1.5 transition-colors">
-            <SearchIcon className="text-ink-400 h-5 w-5 shrink-0" />
-            <span className="sr-only">
-              Search markets, users, topics, and posts
-            </span>
-            <input
-              ref={searchInputRef}
-              type="search"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Search markets, users, topics, and posts"
-              className="text-ink-1000 placeholder:text-ink-400 min-w-0 flex-1 text-ellipsis border-0 bg-transparent p-0 text-base focus:outline-none focus:ring-0 sm:text-sm [&::-webkit-search-cancel-button]:hidden"
-            />
-            {input && (
-              <button
-                type="button"
-                onClick={() => setInput('')}
-                aria-label="Clear search"
-                className="text-ink-400 hover:text-ink-700"
-              >
-                <XIcon className="h-4 w-4" />
-              </button>
-            )}
-          </label>
-          {/* Phones: one button that flips between cards and list, so the
-              layout switch isn't hidden at the end of the scrolling row. */}
-          {showMarkets && (
+    <div className="flex w-full min-w-0 flex-col gap-2 pb-10">
+      <div
+        ref={searchRef}
+        className="bg-canvas-0 sticky top-0 z-30 flex h-[44px] shrink-0 items-center gap-2 px-2 py-0.5 will-change-transform sm:h-9 sm:py-0 sm:will-change-auto lg:px-0"
+      >
+        <h1 className="sr-only">Browse</h1>
+        <label className="border-ink-300 focus-within:border-primary-500 bg-canvas-0 flex min-w-0 flex-1 items-center gap-2 rounded-md border px-3 py-1.5 transition-colors">
+          <SearchIcon className="text-ink-400 h-5 w-5 shrink-0" />
+          <span className="sr-only">
+            Search markets, users, topics, and posts
+          </span>
+          <input
+            ref={searchInputRef}
+            type="search"
+            value={input}
+            onChange={(e) => {
+              typedSinceSearchEvent.current = true
+              setInput(e.target.value)
+            }}
+            // The event Classic's search box sends, once for each query
+            // the person types (see BROWSE_ROLLOUT.md on comparing them).
+            onBlur={() => {
+              if (!typedSinceSearchEvent.current || !input.trim()) return
+              typedSinceSearchEvent.current = false
+              track('search', { query: input, location: 'browse-v2' })
+            }}
+            placeholder="Search markets, users, topics, and posts"
+            className="text-ink-1000 placeholder:text-ink-400 min-w-0 flex-1 text-ellipsis border-0 bg-transparent p-0 text-base focus:outline-none focus:ring-0 sm:text-sm [&::-webkit-search-cancel-button]:hidden"
+          />
+          {input && (
             <button
               type="button"
-              onClick={() => onLayout(layout === 'list' ? 'cards' : 'list')}
-              aria-label={layout === 'list' ? 'Show cards' : 'Show list'}
-              title={layout === 'list' ? 'Show cards' : 'Show list'}
-              className="border-ink-300 text-ink-600 hover:text-ink-900 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border sm:hidden"
+              onClick={() => setInput('')}
+              aria-label="Clear search"
+              className="text-ink-400 hover:text-ink-700"
             >
-              {layout === 'list' ? (
-                <ViewGridIcon className="h-4 w-4" />
-              ) : (
-                <ViewListIcon className="h-4 w-4" />
-              )}
+              <XIcon className="h-4 w-4" />
             </button>
           )}
-        </div>
-
-        {!searching && <HubCards />}
-
-        <div
-          ref={filtersRef}
-          // Cover seams between the sticky bars without spanning the full 8px
-          // row gap: the hub cards' outline rings extend into that gap.
-          className="bg-canvas-0 before:bg-canvas-0 sticky top-[44px] z-20 -mx-3 px-3 py-0.5 will-change-transform before:pointer-events-none before:absolute before:inset-x-0 before:-top-1 before:h-1 sm:top-9 sm:will-change-auto lg:mx-0 lg:px-0"
-        >
-          <LensBar
-            lens={lens}
-            onLens={onLens}
-            signedIn={signedIn}
-            topic={topic}
-            followedTopics={followedChoices}
-            onTopic={onTopic}
-            filters={filters}
-            onFilters={onFilters}
-            layout={layout}
-            onLayout={onLayout}
-            onYourTopics={openYourTopics}
-            searching={searching}
-            searchTabs={
-              searching ? (
-                <SearchTabs
-                  category={searchCategory}
-                  onCategory={setSearchCategory}
-                />
-              ) : undefined
-            }
-            showMarketFilters={showMarkets}
-          />
-        </div>
-
-        <div className="flex w-full min-w-0 shrink-0 flex-col gap-4">
-          {urlReady && showMovers && !isMobile && lens !== 'best' && (
-            <MoversStrip scope={scope} fold={fold} layout={layout} />
-          )}
-
-          <section
-            aria-labelledby="browse-results"
-            className="flex flex-col gap-2"
+        </label>
+        {/* Phones: one button that flips between cards and list, so the
+              layout switch isn't hidden at the end of the scrolling row. */}
+        {showMarkets && (
+          <button
+            type="button"
+            onClick={() => onLayout(layout === 'list' ? 'cards' : 'list')}
+            aria-label={layout === 'list' ? 'Show cards' : 'Show list'}
+            title={layout === 'list' ? 'Show cards' : 'Show list'}
+            className="border-ink-300 text-ink-600 hover:text-ink-900 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border sm:hidden"
           >
-            <h2
-              id="browse-results"
-              className={clsx(
-                'text-ink-900 text-xs font-semibold',
-                !searching && topic.key === 'all' && 'sr-only'
-              )}
-            >
-              {heading}
-            </h2>
-            {searching && (
-              <SearchResults
-                key={term}
-                term={term}
-                category={searchCategory}
-                onCategory={setSearchCategory}
-              />
+            {layout === 'list' ? (
+              <ViewGridIcon className="h-4 w-4" />
+            ) : (
+              <ViewListIcon className="h-4 w-4" />
             )}
-            {showMarkets && (
-              <>
-                {searching && (
-                  <h3 className="text-ink-700 text-xs font-semibold">
-                    Markets ·{' '}
-                    {STATUSES.find((s) => s.key === filters.status)?.label}
-                    {topic.key !== 'all' ? ` · ${topic.label}` : ''}
-                  </h3>
-                )}
-                {fold && folded > 0 && (
-                  <p className="text-ink-500 text-xs leading-4">
-                    {folded} {folded === 1 ? 'market' : 'markets'} in hubs.{' '}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onFilters({ ...filters, showHubMarkets: true })
-                      }
-                      className="text-primary-700 font-medium"
-                    >
-                      Show them here
-                    </button>
-                  </p>
-                )}
-                <Results
-                  layout={layout}
-                  contracts={visible}
-                  section={section}
-                  hasMore={hasMore}
-                  loadMore={loadMore}
-                  interlude={
-                    urlReady && showMovers && (isMobile || lens === 'best') ? (
-                      <MoversStrip scope={scope} fold={fold} layout={layout} />
-                    ) : undefined
-                  }
-                />
-                {error && !!visible?.length && (
-                  <p role="alert" className="text-ink-600 py-2 text-sm">
-                    More markets failed to load.{' '}
-                    <button
-                      type="button"
-                      className="text-primary-700"
-                      onClick={() => retryMarkets()}
-                    >
-                      Try again
-                    </button>
-                  </p>
-                )}
-                {searching && visible && visible.length === 0 ? (
-                  <p className="text-ink-500 py-2 text-sm">
-                    {error
-                      ? 'Markets failed to load.'
-                      : 'No markets match this search and its filters.'}{' '}
-                    <button
-                      type="button"
-                      className="text-primary-700"
-                      onClick={
-                        error
-                          ? () => retryMarkets()
-                          : () => {
-                              setTopicChoice(ALL_TOPICS)
-                              setFilters({ ...DEFAULT_FILTERS, status: 'all' })
-                            }
-                      }
-                    >
-                      {error ? 'Try again' : 'Search all markets'}
-                    </button>
-                  </p>
-                ) : (
-                  visible &&
-                  visible.length === 0 && (
-                    <EmptyState
-                      message={
-                        error
-                          ? 'Markets failed to load. Try again in a moment.'
-                          : noFollows
-                          ? "You don't follow any topics yet."
-                          : 'No markets match these filters.'
-                      }
-                      action={
-                        error
-                          ? {
-                              label: 'Try again',
-                              onClick: () => retryMarkets(),
-                            }
-                          : noFollows
-                          ? {
-                              label: 'Pick topics to follow',
-                              onClick: openYourTopics,
-                            }
-                          : {
-                              label: 'Clear search and filters',
-                              onClick: resetFilters,
-                            }
-                      }
-                    />
-                  )
-                )}
-              </>
-            )}
-          </section>
-        </div>
-
-        {yourTopicsOpen && (
-          <YourTopicsModal open={yourTopicsOpen} setOpen={setYourTopicsOpen} />
+          </button>
         )}
       </div>
 
-      {/* Keep the feed at the standard Page width. The rail uses the
-          three unused columns to its right, within Page's 1440px cap.
-          It sits beside the whole column, so its first heading starts
-          level with the search bar; pt-2 centres that 20px heading on
-          the 36px bar. */}
-      <aside
-        aria-label="More markets"
-        className="hidden w-[calc(25vw-2rem)] shrink-0 flex-col gap-6 pt-2 lg:flex xl:w-72"
+      <div
+        ref={filtersRef}
+        className="bg-canvas-0 before:bg-canvas-0 sticky top-[44px] z-20 px-2 py-0.5 will-change-transform before:pointer-events-none before:absolute before:inset-x-0 before:-top-1 before:h-1 sm:top-9 sm:will-change-auto lg:px-0"
       >
-        {showRail && urlReady && !searching && (
+        <LensBar
+          lens={lens}
+          onLens={onLens}
+          signedIn={signedIn}
+          topic={topic}
+          followedTopics={followedChoices}
+          onTopic={onTopic}
+          filters={filters}
+          onFilters={onFilters}
+          layout={layout}
+          onLayout={onLayout}
+          onYourTopics={openYourTopics}
+          searching={searching}
+          searchTabs={
+            searching ? (
+              <SearchTabs
+                category={searchCategory}
+                onCategory={setSearchCategory}
+              />
+            ) : undefined
+          }
+          showMarketFilters={showMarkets}
+        />
+      </div>
+
+      {!searching && !input.trim() && (
+        <TopicPills topic={topic} onTopic={onTopic} />
+      )}
+
+      <section
+        aria-labelledby="browse-results"
+        className="flex flex-col gap-2 px-2 lg:px-0"
+      >
+        <h2
+          id="browse-results"
+          className={clsx(
+            'text-ink-900 text-xs font-semibold',
+            !searching && topic.key === 'all' && 'sr-only'
+          )}
+        >
+          {heading}
+        </h2>
+        {searching && (
+          <SearchResults
+            key={term}
+            term={term}
+            category={searchCategory}
+            onCategory={setSearchCategory}
+          />
+        )}
+        {showMarkets && (
           <>
-            <ClosingSoonList scope={scope} fold={fold} />
-            <NewMarketsList scope={scope} fold={fold} />
+            {searching && (
+              <h3 className="text-ink-700 text-xs font-semibold">
+                Markets ·{' '}
+                {STATUSES.find((s) => s.key === filters.status)?.label}
+                {topic.key !== 'all' ? ` · ${topic.label}` : ''}
+              </h3>
+            )}
+            <Results
+              layout={layout}
+              contracts={visible}
+              section={section}
+              hasMore={hasMore}
+              loadMore={loadMore}
+            />
+            {error && !!visible?.length && (
+              <p role="alert" className="text-ink-600 py-2 text-sm">
+                More markets failed to load.{' '}
+                <button
+                  type="button"
+                  className="text-primary-700"
+                  onClick={() => retryMarkets()}
+                >
+                  Try again
+                </button>
+              </p>
+            )}
+            {searching && noneShown ? (
+              <p className="text-ink-500 py-2 text-sm">
+                {error
+                  ? 'Markets failed to load.'
+                  : 'No markets match this search and its filters.'}{' '}
+                <button
+                  type="button"
+                  className="text-primary-700"
+                  onClick={
+                    error
+                      ? () => retryMarkets()
+                      : () => {
+                          setTopicChoice(ALL_TOPICS)
+                          setSessionFilters((current) => ({
+                            ...current,
+                            status: 'all',
+                            liquidity: DEFAULT_FILTERS.liquidity,
+                            contractType: DEFAULT_FILTERS.contractType,
+                          }))
+                        }
+                  }
+                >
+                  {error ? 'Try again' : 'Search all markets'}
+                </button>
+              </p>
+            ) : (
+              noneShown && (
+                <EmptyState
+                  message={
+                    error
+                      ? 'Markets failed to load. Try again in a moment.'
+                      : noFollows
+                      ? "You don't follow any topics yet."
+                      : 'No markets match these filters.'
+                  }
+                  action={
+                    error
+                      ? {
+                          label: 'Try again',
+                          onClick: () => retryMarkets(),
+                        }
+                      : noFollows
+                      ? {
+                          label: 'Pick topics to follow',
+                          onClick: openYourTopics,
+                        }
+                      : {
+                          label: 'Clear search and filters',
+                          onClick: resetFilters,
+                        }
+                  }
+                />
+              )
+            )}
           </>
         )}
-      </aside>
+      </section>
+
+      {yourTopicsOpen && (
+        <YourTopicsModal open={yourTopicsOpen} setOpen={setYourTopicsOpen} />
+      )}
     </div>
   )
 }
-
-// Give Best and mobile feeds a full set of markets before the first break.
-const INTERLUDE_AT = 8
 
 function Results(props: {
   layout: BrowseLayout
@@ -546,73 +526,34 @@ function Results(props: {
   section: string
   hasMore: boolean
   loadMore: () => Promise<boolean>
-  interlude?: ReactNode
 }) {
-  const { layout, contracts, section, hasMore, loadMore, interlude } = props
-  const split = !!interlude && !!contracts && contracts.length > INTERLUDE_AT
-  const head = split ? contracts.slice(0, INTERLUDE_AT) : contracts
-  const tail = split ? contracts.slice(INTERLUDE_AT) : []
-
-  if (layout === 'list') {
-    const list = (items: Contract[] | undefined, more: boolean) => (
-      <div className="bg-canvas-0 flex flex-col">
-        {items
-          ? items.map((c) => (
-              <MarketListRow key={c.id} contract={c} section={section} />
-            ))
-          : Array.from({ length: 8 }).map((_, i) => (
-              <MarketRowSkeleton key={i} />
-            ))}
-        {more && (
-          <>
-            <LoadMoreUntilNotVisible loadMore={loadMore} />
-            <MarketRowSkeleton />
-          </>
-        )}
-      </div>
-    )
-    return (
-      <>
-        {list(head, !split && !!contracts && hasMore)}
-        {split && (
-          <>
-            {interlude}
-            {list(tail, hasMore)}
-          </>
-        )}
-      </>
-    )
-  }
-  const grid = (items: Contract[] | undefined) => (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      {items
-        ? items.map((c) => (
-            <MarketCard key={c.id} contract={c} section={section} />
-          ))
-        : Array.from({ length: 6 }).map((_, i) => (
-            <MarketCardSkeleton key={i} />
-          ))}
-    </div>
-  )
+  const { layout, contracts, section, hasMore, loadMore } = props
+  const list = layout === 'list'
+  const Market = list ? MarketListRow : MarketCard
+  const Skeleton = list ? MarketRowSkeleton : MarketCardSkeleton
   return (
-    <>
-      {grid(head)}
-      {split && (
-        <>
-          {interlude}
-          {grid(tail)}
-        </>
-      )}
+    <div
+      className={
+        list
+          ? 'bg-canvas-0 -mx-2 flex flex-col lg:mx-0'
+          : 'grid grid-cols-1 gap-3 sm:grid-cols-2'
+      }
+    >
+      {contracts
+        ? contracts.map((c) => (
+            <Market key={c.id} contract={c} section={section} />
+          ))
+        : Array.from({ length: list ? 8 : 6 }, (_, i) => <Skeleton key={i} />)}
       {contracts && hasMore && (
         <>
-          <LoadMoreUntilNotVisible loadMore={loadMore} />
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <MarketCardSkeleton />
-            <MarketCardSkeleton />
+          <div className="col-span-full">
+            <LoadMoreUntilNotVisible loadMore={loadMore} />
           </div>
+          <Skeleton />
+          {!list && <Skeleton />}
         </>
       )}
-    </>
+    </div>
   )
 }
 

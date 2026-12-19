@@ -12,6 +12,8 @@ global.window = dom.window
 global.document = dom.window.document
 global.IS_REACT_ACT_ENVIRONMENT = true
 window.scrollTo = () => {}
+// Autofocus would dispatch a native event before React DOM has a usable input event plugin.
+window.HTMLInputElement.prototype.focus = () => {}
 const globals = { window, document, process, AbortController }
 const useEvent = load('client-common/src/hooks/use-event.ts', {
   react: React,
@@ -20,15 +22,32 @@ const useEvent = load('client-common/src/hooks/use-event.ts', {
   },
 })
 const json = load('common/src/util/json.ts', {})
-const persistent = load('web/hooks/use-persistent-local-state.ts', {
-  react: React,
-  'common/util/json': json,
-  'web/lib/util/local': { safeLocalStorage: undefined },
-  'client-common/hooks/use-persistent-in-memory-state': {
-    isFunction: (v) => typeof v === 'function',
-  },
-  'client-common/hooks/use-event': useEvent,
-  'web/hooks/use-is-client': { useIsClient: () => true },
+const persistentWith = (safeLocalStorage) =>
+  load('web/hooks/use-persistent-local-state.ts', {
+    react: React,
+    'common/util/json': json,
+    'web/lib/util/local': { safeLocalStorage },
+    'client-common/hooks/use-persistent-in-memory-state': {
+      isFunction: (v) => typeof v === 'function',
+    },
+    'client-common/hooks/use-event': useEvent,
+    'web/hooks/use-is-client': { useIsClient: () => true },
+  })
+// Storage blocked, unless a test brings a device's own.
+const persistent = persistentWith(undefined)
+const sports = load('common/src/sports.ts', {
+  'common/economy': {},
+  'common/envs/constants': {},
+  'common/group': {},
+  lodash: require('lodash'),
+})
+const house = load('web/components/browse-v2/house-markets.ts', {
+  'common/sports': sports,
+})
+const strings = load('common/src/util/string.ts', {})
+const topics = load('common/src/topics.ts', {
+  'common/envs/constants': { HIDE_FROM_NEW_USER_SLUGS: [] },
+  './util/string': strings,
 })
 const random = load('common/src/util/random.ts', {})
 const ab = load('common/src/ab-test.ts', { './util/random': random })
@@ -46,6 +65,7 @@ async function mount(render, renderValue = false) {
   }
   await act(async () => root.render(React.createElement(Probe)))
   return {
+    element,
     get value() {
       return value
     },
@@ -303,6 +323,7 @@ function markets(api) {
       'next/router': { useRouter: () => ({ pathname: '/browse' }) },
       'client-common/hooks/use-event': useEvent,
       'web/lib/api/discovery-markets': discovery,
+      'common/api/market-search-types': marketSearchTypes,
       'common/bdl/rollout': rollout,
     },
     { AbortController }
@@ -310,9 +331,22 @@ function markets(api) {
 }
 
 // Exercise the actual Browse caller and pagination hook, replacing only the
-// surrounding widgets and network boundary.
-function browsePageFixture(query = {}, results = []) {
+// surrounding widgets and network boundary. `local` is the device's
+// localStorage; without it storage is blocked. `memory` is the in-memory
+// state that outlives a remount within one visit; without it every mount
+// starts fresh, as a page load does.
+function browsePageFixture(
+  query = {},
+  results = [],
+  local,
+  memory,
+  options = {}
+) {
   const empty = () => null
+  const tracked = []
+  const analytics = {
+    track: (name, properties) => tracked.push({ name, ...properties }),
+  }
   const shared = {
     react: React,
     'react/jsx-runtime': require('react/jsx-runtime'),
@@ -324,13 +358,37 @@ function browsePageFixture(query = {}, results = []) {
       XIcon: empty,
     },
   }
-  const lenses = load('web/components/browse-v2/lens-bar.tsx', {
-    ...shared,
-    '@headlessui/react': {},
-    '@heroicons/react/solid': {},
-    'common/topics': { SEARCH_TOPICS_TO_SUBTOPICS: {} },
-    'common/util/string': { removeEmojis: (value) => value },
-  })
+  // The real lens bar. Its menus are stood in for by ones that are always
+  // open, so the filter chips and "Reset filters" are there to be pressed.
+  const icons = new Proxy({}, { get: () => empty })
+  const lenses = load(
+    'web/components/browse-v2/lens-bar.tsx',
+    {
+      ...shared,
+      '@heroicons/react/outline': icons,
+      '@heroicons/react/solid': icons,
+      '@headlessui/react': {
+        Popover: ({ children }) =>
+          React.createElement('div', null, children({ close() {} })),
+        PopoverButton: ({ children }) =>
+          React.createElement('button', { type: 'button' }, children),
+        PopoverPanel: ({ children }) =>
+          React.createElement('div', null, children),
+      },
+      'common/topics': topics,
+      'common/util/string': strings,
+      'next/link': { default: 'a' },
+      'web/lib/service/analytics': analytics,
+    },
+    {
+      ...globals,
+      ResizeObserver: class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    }
+  )
   const calls = []
   let controls
   window.matchMedia = () => ({
@@ -338,58 +396,60 @@ function browsePageFixture(query = {}, results = []) {
     addEventListener() {},
     removeEventListener() {},
   })
-  const Market = ({ contract }) =>
-    React.createElement('div', { 'data-market-id': contract.id })
+  const marketIn =
+    (layout) =>
+    ({ contract }) =>
+      React.createElement('div', {
+        'data-market-id': contract.id,
+        'data-layout': layout,
+      })
   const { BrowseV2 } = load(
     'web/components/browse-v2/browse-v2.tsx',
     {
       ...shared,
-      'client-common/hooks/use-persistent-in-memory-state': {
+      'client-common/hooks/use-persistent-in-memory-state': memory ?? {
         usePersistentInMemoryState: React.useState,
       },
       'next/router': { useRouter: () => ({ isReady: true, query }) },
       'web/components/widgets/visibility-observer': {
-        LoadMoreUntilNotVisible: empty,
+        LoadMoreUntilNotVisible: ({ loadMore }) =>
+          React.createElement('button', { onClick: loadMore }, 'Load more'),
       },
-      'web/hooks/use-persistent-local-state': persistent,
-      'web/hooks/use-is-mobile': { useIsMobile: () => false },
-      'web/hooks/use-user': { useUser: () => null },
+      'web/hooks/use-persistent-local-state':
+        options.persistent ?? (local ? persistentWith(local) : persistent),
+      'web/hooks/use-is-mobile': { useIsMobile: () => !!options.mobile },
+      'web/hooks/use-user': { useUser: () => options.user ?? null },
       'web/lib/firebase/users': { firebaseLogin: empty },
-      'web/lib/service/analytics': { track: empty },
+      'web/lib/service/analytics': analytics,
       'web/lib/supabase/groups': { listGroupsBySlug: async () => [] },
+      'web/lib/util/local': { safeLocalStorage: local },
       './browse-topics': {
         BrowseTopicsProvider: ({ children }) => children,
         useBrowseTopics: () => ({
           version: 0,
           followed: [],
-          isExcluded: () => false,
+          isExcluded: options.isExcluded ?? (() => false),
         }),
       },
-      './hub-cards': { HubCards: empty },
-      './hub-fold': { isHubMarket: () => false },
+      './house-markets': house,
       './lens-bar': {
         ...lenses,
         LensBar: (props) => {
           controls = props
-          return null
+          return React.createElement(lenses.LensBar, props)
         },
       },
       './market-card': {
-        MarketCard: Market,
-        MarketListRow: Market,
+        MarketCard: marketIn('cards'),
+        MarketListRow: marketIn('list'),
         MarketCardSkeleton: empty,
         MarketRowSkeleton: empty,
-      },
-      './market-shelves': {
-        ClosingSoonList: empty,
-        MoversStrip: empty,
-        NewMarketsList: empty,
       },
       './use-browse-markets': {
         useBrowseMarkets: markets(async (endpoint, params) => {
           assert.equal(endpoint, 'search-markets-full')
           calls.push(params)
-          return results
+          return typeof results === 'function' ? results(params) : results
         }),
       },
       './your-topics-modal': { YourTopicsModal: empty },
@@ -400,6 +460,7 @@ function browsePageFixture(query = {}, results = []) {
   )
   return {
     calls,
+    tracked,
     get controls() {
       return controls
     },
@@ -407,7 +468,707 @@ function browsePageFixture(query = {}, results = []) {
   }
 }
 
-test('Closing soonest preserves closing-week and substitutes open for all', async () => {
+function deviceStorage() {
+  const values = new Map()
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key),
+  }
+}
+const sportsMarket = {
+  id: 'sports',
+  outcomeType: 'BINARY',
+  creatorUsername: 'ManifoldSports',
+  uniqueBettorCount: 3,
+}
+const plainMarket = {
+  id: 'plain',
+  outcomeType: 'BINARY',
+  creatorUsername: 'someone',
+  uniqueBettorCount: 3,
+}
+const perpMarket = {
+  id: 'perp',
+  outcomeType: 'PERP',
+  creatorUsername: 'MNX',
+  uniqueBettorCount: 2,
+}
+const layoutsShown = () =>
+  [...document.querySelectorAll('[data-layout]')].map((element) =>
+    element.getAttribute('data-layout')
+  )
+const marketsShown = (scope = document) =>
+  [...scope.querySelectorAll('[data-market-id]')].map((element) =>
+    element.getAttribute('data-market-id')
+  )
+// React DOM loads before jsdom's window, so call the rendered element's handlers.
+const reactProps = (element) =>
+  element[Object.keys(element).find((key) => key.startsWith('__reactProps$'))]
+const click = (element) => {
+  assert.ok(element, 'expected a rendered control')
+  return act(async () => {
+    reactProps(element).onClick()
+  })
+}
+const press = (label, scope = document) =>
+  click(
+    [...scope.querySelectorAll('button')].find(
+      (b) => b.textContent.trim() === label
+    )
+  )
+const settings = ['sports', 'politics']
+const storageKey = (account) => `browse-v2-hide-manifold-${account}`
+const fieldset = (account, scope = document) =>
+  [...scope.querySelectorAll('fieldset')].find(
+    (field) =>
+      field.querySelector('legend').textContent ===
+      `Manifold ${account} markets`
+  )
+const choose = (account, label, scope) => press(label, fieldset(account, scope))
+
+// A page load ends: what was in memory is gone, what is on the device stays.
+const leavePage = async () => {
+  await act(async () => mounted.splice(0).forEach((root) => root.unmount()))
+  document.body.innerHTML = ''
+}
+// The in-memory state itself, which outlives leaving Browse and coming back.
+const visitMemory = () =>
+  load('client-common/src/hooks/use-persistent-in-memory-state.ts', {
+    react: React,
+    'common/util/json': json,
+    'client-common/hooks/use-event': useEvent,
+  })
+
+const politicsMarket = {
+  ...plainMarket,
+  id: 'politics',
+  creatorUsername: 'ManifoldPolitics',
+}
+const houseExamples = [
+  sportsMarket,
+  {
+    ...sportsMarket,
+    id: 'mid',
+    creatorId: sports.MANIFOLD_SPORTS_USER_IDS[0],
+    creatorUsername: 'renamed',
+    uniqueBettorCount: 20,
+  },
+  {
+    ...sportsMarket,
+    id: 'popular',
+    creatorId: sports.MANIFOLD_SPORTS_USER_IDS[1],
+    uniqueBettorCount: 200,
+  },
+  politicsMarket,
+  { ...politicsMarket, id: 'large-race', uniqueBettorCount: 500 },
+  { ...sportsMarket, id: 'different-creator', creatorId: 'someone-else' },
+  perpMarket,
+  plainMarket,
+]
+const ordinaryIds = ['different-creator', 'perp', 'plain']
+const ids = (rows) => Array.from(rows, (c) => c.id)
+
+test('house settings start on Show, hide all sizes independently and survive reload', async () => {
+  const local = deviceStorage()
+  const open = async () => {
+    const page = browsePageFixture({}, houseExamples, local)
+    await page.mount()
+    return page
+  }
+  await open()
+  assert.deepEqual(marketsShown(), ids(houseExamples))
+  for (const account of settings) {
+    assert.equal(
+      fieldset(account).querySelector('[aria-pressed=true]').textContent,
+      'Show'
+    )
+    assert.equal(local.getItem(storageKey(account)), null)
+  }
+  await choose('sports', 'Hide')
+  assert.deepEqual(marketsShown(), ['politics', 'large-race', ...ordinaryIds])
+  assert.match(document.body.textContent, /Filters · 1/)
+  await choose('politics', 'Hide')
+  assert.deepEqual(marketsShown(), ordinaryIds)
+  assert.match(document.body.textContent, /Filters · 2/)
+  await press('Closed')
+  await leavePage()
+  const again = await open()
+  assert.deepEqual(marketsShown(), ordinaryIds)
+  assert.equal(again.calls.at(-1).filter, 'open')
+  for (const account of settings)
+    assert.equal(local.getItem(storageKey(account)), 'true')
+  await choose('sports', 'Show')
+  assert.deepEqual(marketsShown(), ['sports', 'mid', 'popular', ...ordinaryIds])
+  await choose('politics', 'Show')
+  await leavePage()
+  await open()
+  assert.deepEqual(marketsShown(), ids(houseExamples))
+})
+
+for (const reset of ['Reset filters', 'Clear search and filters']) {
+  test(`${reset} writes Show for both choices even from a stale tab`, async () => {
+    const local = deviceStorage()
+    const first = browsePageFixture({ f: 'closed' }, [], local)
+    const a = (await first.mount()).element
+    const b = (await browsePageFixture({}, houseExamples, local).mount())
+      .element
+    for (const account of settings) await choose(account, 'Hide', b)
+    await press(reset, a)
+    assert.equal(first.calls.at(-1).filter, 'open')
+    for (const account of settings)
+      assert.equal(local.getItem(storageKey(account)), 'false')
+    await leavePage()
+    await browsePageFixture({}, houseExamples, local).mount()
+    assert.deepEqual(marketsShown(), ids(houseExamples))
+  })
+}
+
+test('a stale tab writes only the setting pressed, even if it is already selected', async () => {
+  const local = deviceStorage()
+  const a = (await browsePageFixture({}, [], local).mount()).element
+  const b = (await browsePageFixture({}, [], local).mount()).element
+  for (const account of settings) await choose(account, 'Hide', b)
+  for (const label of ['Closed', 'Open', 'Polls']) {
+    await press(label, a)
+    for (const account of settings)
+      assert.equal(local.getItem(storageKey(account)), 'true')
+  }
+  for (const account of settings) {
+    await choose(account, 'Show', a)
+    assert.equal(local.getItem(storageKey(account)), 'false')
+    const other = settings.find((key) => key !== account)
+    assert.equal(local.getItem(storageKey(other)), 'true')
+    await choose(account, 'Hide', b)
+    assert.equal(local.getItem(storageKey(account)), 'true')
+  }
+  for (const account of settings) await choose(account, 'Show', a)
+  await press('Closed', b)
+  for (const account of settings)
+    assert.equal(local.getItem(storageKey(account)), 'false')
+})
+
+for (const blocked of [false, true]) {
+  test(`links and wider searches preserve house choices with storage ${
+    blocked ? 'blocked' : 'available'
+  }`, async () => {
+    const memory = visitMemory()
+    const local = blocked ? undefined : deviceStorage()
+    const search = browsePageFixture(
+      { q: 'missing', f: 'closed' },
+      [],
+      local,
+      memory
+    )
+    await search.mount()
+    for (const account of settings) await choose(account, 'Hide')
+    await press('Search all markets')
+    assert.equal(search.calls.at(-1).filter, 'all')
+    await leavePage()
+    for (const query of [
+      { q: 'match' },
+      { q: '', tf: 'sport' },
+      { ct: 'BINARY' },
+    ]) {
+      await browsePageFixture(query, houseExamples, local, memory).mount()
+      assert.deepEqual(marketsShown(), ids(houseExamples))
+      for (const account of settings)
+        assert.equal(
+          fieldset(account).querySelector('[aria-pressed=true]').textContent,
+          'Hide'
+        )
+      if (query.tf) {
+        await press('All topics')
+        assert.deepEqual(marketsShown(), ordinaryIds)
+      }
+      await leavePage()
+    }
+    await browsePageFixture({ ct: 'ALL' }, houseExamples, local, memory).mount()
+    assert.deepEqual(marketsShown(), ordinaryIds)
+    await leavePage()
+    await browsePageFixture({}, houseExamples, local).mount()
+    assert.deepEqual(marketsShown(), blocked ? ids(houseExamples) : ordinaryIds)
+    for (const account of settings) await choose(account, 'Hide')
+    await press('Reset filters')
+    assert.deepEqual(marketsShown(), ids(houseExamples))
+  })
+}
+
+const numberedMarkets = (base, count) =>
+  Array.from({ length: count }, (_, i) => ({ ...base, id: `${base.id}-${i}` }))
+const user = { id: 'reader' }
+
+test('the pill row links to the four hubs, then toggles categories, and hides on search', async () => {
+  const page = browsePageFixture()
+  await page.mount()
+  const pillRow = () =>
+    document.querySelector('[aria-label="Browse hubs and topics"]')
+  const elements = [...pillRow().children]
+  const categories = Object.keys(topics.SEARCH_TOPICS_TO_SUBTOPICS)
+  assert.deepEqual(
+    elements.map((el) => el.textContent),
+    [
+      'Sports',
+      'Elections',
+      'Perps',
+      'Explore',
+      // The Sports category reads "Sports topics", so it isn't confused
+      // with the Sports hub link in the same row.
+      ...categories.map((name) => {
+        const label = strings.removeEmojis(name).trim()
+        return label === 'Sports' ? 'Sports topics' : label
+      }),
+    ]
+  )
+  for (const [i, destination] of [
+    'sports',
+    'election',
+    'perps',
+    'explore',
+  ].entries()) {
+    assert.equal(elements[i].tagName, 'A')
+    assert.equal(elements[i].getAttribute('href'), `/${destination}`)
+    await click(elements[i])
+    assert.deepEqual(page.tracked.at(-1), {
+      name: 'click browse hub card',
+      destination,
+      placement: 'pill',
+    })
+  }
+  const category = elements[4]
+  await click(category)
+  assert.equal(category.getAttribute('aria-pressed'), 'true')
+  assert.equal(
+    page.calls.at(-1).gids,
+    topics.SEARCH_TOPICS_TO_SUBTOPICS[categories[0]]
+      .flatMap((t) => t.groupIds)
+      .join(',')
+  )
+  assert.deepEqual(page.tracked.at(-1), {
+    name: 'browse v2 topic',
+    topic: `cat:${category.textContent}`,
+  })
+  await click(category)
+  assert.equal(category.getAttribute('aria-pressed'), 'false')
+  assert.equal(page.calls.at(-1).gids, undefined)
+  assert.deepEqual(page.tracked.at(-1), {
+    name: 'browse v2 topic',
+    topic: 'all',
+  })
+  await act(async () =>
+    reactProps(document.querySelector('input[type=search]')).onChange({
+      target: { value: 'weather' },
+    })
+  )
+  assert.equal(pillRow(), null)
+})
+
+test('sort chips and More follow the specified order, with For you only when signed in', async () => {
+  for (const signedIn of [true, false]) {
+    const page = browsePageFixture({}, [], undefined, undefined, {
+      user: signedIn ? user : null,
+    })
+    await page.mount()
+    const bar = document.querySelector('[aria-label="Sort markets"]')
+    assert.deepEqual(
+      [...bar.querySelectorAll(':scope > button')].map((b) => b.textContent),
+      [...(signedIn ? ['For you'] : []), 'Best', 'Hot', 'New', 'Closing soon']
+    )
+    const more = bar.lastElementChild
+    assert.deepEqual(
+      [...more.querySelectorAll('button')].map((b) => b.textContent),
+      [
+        'More',
+        'Random',
+        'Least active',
+        'Liquidity',
+        'Most traders',
+        '24h volume',
+        'Moving today',
+      ]
+    )
+    await press('Least active', more)
+    assert.equal(page.calls.at(-1).sort, 'least-active')
+    await leavePage()
+  }
+})
+
+test('sort links select their chip or More option and reach the search API', async () => {
+  for (const [sort, label] of [
+    ['score', 'Best'],
+    ['freshness-score', 'Hot'],
+    ['newest', 'New'],
+    ['close-date', 'Closing soon'],
+    ['random', 'Random'],
+    ['least-active', 'Least active'],
+    ['liquidity', 'Liquidity'],
+    ['most-popular', 'Most traders'],
+    ['24-hour-vol', '24h volume'],
+    ['daily-score', 'Moving today'],
+  ]) {
+    const page = browsePageFixture({ s: sort })
+    await page.mount()
+    assert.equal(marketSearchTypes.searchProps.parse({ sort }).sort, sort)
+    assert.equal(page.calls.at(-1).sort, sort)
+    assert.equal(
+      document.querySelector(
+        '[aria-label="Sort markets"] [aria-pressed="true"]'
+      ).textContent,
+      label
+    )
+    await leavePage()
+  }
+})
+
+test('For you, Best and Hot have one feed with no shelves on desktop or phone', async () => {
+  const rows = numberedMarkets(plainMarket, 12)
+  for (const mobile of [false, true]) {
+    const page = browsePageFixture({}, rows, undefined, undefined, {
+      user,
+      mobile,
+    })
+    await page.mount()
+    for (const lens of ['For you', 'Best', 'Hot']) {
+      const before = page.calls.length
+      await press(lens, document.querySelector('[aria-label="Sort markets"]'))
+      assert.equal(page.calls.length, before + 1)
+      assert.deepEqual(marketsShown(), ids(rows))
+      assert.equal(document.querySelector('aside'), null)
+      assert.deepEqual(
+        [...document.querySelectorAll('h2, h3')].map((h) => h.textContent),
+        [lens]
+      )
+    }
+    await leavePage()
+  }
+})
+
+test('the cap fills the earliest available rows in order and exempts markets with 200 traders', () => {
+  const sports = numberedMarkets(
+    { ...sportsMarket, uniqueBettorCount: 199 },
+    12
+  )
+  const exempt = { ...sportsMarket, id: 'exempt', uniqueBettorCount: 200 }
+  const ordinary = numberedMarkets(plainMarket, 65)
+  const input = [...sports.slice(0, 5), exempt, ...sports.slice(5), ...ordinary]
+  const rows = Array.from(house.capSportsMarkets(input, false))
+  const capped = new Set(sports)
+  assert.equal(rows.length, input.length)
+  assert.deepEqual(
+    rows.filter((c) => capped.has(c)),
+    sports
+  )
+  assert.deepEqual(
+    rows.filter((c) => !capped.has(c)),
+    [exempt, ...ordinary]
+  )
+  assert.deepEqual(rows.slice(0, 4), [...sports.slice(0, 3), exempt])
+  assert.deepEqual(
+    rows.flatMap((c, i) => (capped.has(c) ? [i] : [])),
+    [0, 1, 2, 20, 21, 22, 40, 41, 42, 60, 61, 62]
+  )
+  for (let i = 0; i < rows.length; i++)
+    assert.ok(rows.slice(i, i + 20).filter((c) => capped.has(c)).length <= 3)
+})
+
+test('only the exhausted tail may exceed the cap, and every held market returns in order', () => {
+  const sports = numberedMarkets(sportsMarket, 8)
+  const ordinary = numberedMarkets(plainMarket, 5)
+  const input = [...sports, ...ordinary]
+  const prefix = [...sports.slice(0, 3), ...ordinary]
+  assert.deepEqual(ids(house.capSportsMarkets(input, false)), ids(prefix))
+  assert.deepEqual(
+    ids(house.capSportsMarkets(input, true)),
+    ids([...prefix, ...sports.slice(3)])
+  )
+})
+
+test('only the general For you, Best and Hot feeds cap sports, after exclusions and house settings', async () => {
+  const sports = numberedMarkets(sportsMarket, 6)
+  const ordinary = numberedMarkets(plainMarket, 33)
+  const input = [...sports, politicsMarket, ...ordinary]
+  const page = browsePageFixture({}, input, undefined, undefined, {
+    user,
+    isExcluded: (c) => c.id === ordinary[0].id,
+  })
+  await page.mount()
+  await choose('politics', 'Hide')
+  const eligible = [...sports, ...ordinary.slice(1)]
+  for (const lens of ['For you', 'Best', 'Hot']) {
+    await press(lens, document.querySelector('[aria-label="Sort markets"]'))
+    assert.deepEqual(
+      marketsShown(),
+      ids([
+        ...sports.slice(0, 3),
+        ...ordinary.slice(1, 18),
+        ...sports.slice(3),
+        ...ordinary.slice(18),
+      ])
+    )
+  }
+  await choose('sports', 'Hide')
+  assert.deepEqual(marketsShown(), ids(ordinary.slice(1)))
+  await choose('sports', 'Show')
+  for (const label of [
+    'New',
+    'Closing soon',
+    'Random',
+    'Least active',
+    'Liquidity',
+    'Most traders',
+    '24h volume',
+    'Moving today',
+  ]) {
+    await press(label, document.querySelector('[aria-label="Sort markets"]'))
+    assert.deepEqual(marketsShown(), ids(eligible), label)
+  }
+  await leavePage()
+  for (const query of [{ q: 'weather' }, { tf: 'sports' }, { ct: 'BINARY' }]) {
+    await browsePageFixture(query, input).mount()
+    assert.deepEqual(marketsShown(), ids(input))
+    await leavePage()
+  }
+})
+
+test('a failed page and its pending retry hold the queue until a successful final page', async () => {
+  const sports = numberedMarkets(sportsMarket, 40)
+  const ordinary = numberedMarkets(plainMarket, 18)
+  const retry = deferred()
+  let attempts = 0
+  const page = browsePageFixture({}, ({ offset }) => {
+    if (offset === 0) return sports
+    if (++attempts === 1) throw Error('offline')
+    return retry.promise
+  })
+  await page.mount()
+  const first = ids(sports.slice(0, 3))
+  assert.deepEqual(marketsShown(), first)
+  await press('Load more')
+  assert.match(
+    document.querySelector('[role=alert]').textContent,
+    /More markets failed/
+  )
+  assert.deepEqual(marketsShown(), first)
+  await press('Try again')
+  assert.equal(attempts, 2)
+  assert.deepEqual(marketsShown(), first)
+  await act(async () => retry.resolve(ordinary))
+  assert.deepEqual(
+    page.calls.map((p) => p.offset),
+    [0, 40, 40]
+  )
+  assert.deepEqual(
+    marketsShown(),
+    ids([
+      ...sports.slice(0, 3),
+      ...ordinary.slice(0, 17),
+      ...sports.slice(3, 6),
+      ordinary[17],
+      ...sports.slice(6),
+    ])
+  )
+})
+
+test('the feed ends at the API offset limit instead of failing, so held sports markets are placed', async () => {
+  // The API refuses offsets past 1,000. Every row here is a capped sports
+  // market, so only three show until the feed is known to have ended.
+  const page = browsePageFixture({}, ({ offset }) => {
+    if (offset > 1000) throw Error('offset must be <= 1000')
+    return numberedMarkets({ ...sportsMarket, id: `sports-${offset}` }, 40)
+  })
+  await page.mount()
+  assert.equal(marketsShown().length, 3)
+  const loadMore = () =>
+    [...document.querySelectorAll('button')].find(
+      (b) => b.textContent.trim() === 'Load more'
+    )
+  for (let i = 0; i < 40 && loadMore(); i++) await press('Load more')
+  assert.equal(Math.max(...page.calls.map((p) => p.offset)), 1000)
+  assert.equal(loadMore(), undefined)
+  assert.equal(document.querySelector('[role=alert]'), null)
+  assert.equal(marketsShown().length, 1040)
+})
+
+test('with sports hidden, nothing-matches only shows once the feed has ended', async () => {
+  const local = deviceStorage()
+  local.setItem(storageKey('sports'), 'true')
+  const sports = numberedMarkets(sportsMarket, 40)
+  const ordinary = numberedMarkets(plainMarket, 5)
+  const page = browsePageFixture(
+    {},
+    ({ offset }) => (offset === 0 ? sports : ordinary),
+    local
+  )
+  await page.mount()
+  // The first page is all hidden markets, but more are coming.
+  assert.deepEqual(marketsShown(), [])
+  assert.ok(!document.body.textContent.includes('No markets match'))
+  assert.ok(!document.body.textContent.includes('Clear search and filters'))
+  await press('Load more')
+  assert.deepEqual(marketsShown(), ids(ordinary))
+  await leavePage()
+
+  // A feed that ends with nothing to show does say so.
+  const empty = browsePageFixture({}, () => sports.slice(0, 10), local)
+  await empty.mount()
+  assert.deepEqual(marketsShown(), [])
+  assert.ok(document.body.textContent.includes('No markets match'))
+})
+
+test('with sports hidden, a retry in flight does not offer to clear the filters', async () => {
+  const local = deviceStorage()
+  local.setItem(storageKey('sports'), 'true')
+  const sports = numberedMarkets(sportsMarket, 40)
+  const ordinary = numberedMarkets(plainMarket, 5)
+  const retry = deferred()
+  let attempts = 0
+  const page = browsePageFixture(
+    {},
+    ({ offset }) => {
+      if (offset === 0) return sports
+      if (++attempts === 1) throw Error('offline')
+      return retry.promise
+    },
+    local
+  )
+  await page.mount()
+  await press('Load more')
+  // Nothing is shown and the next page failed: say so, and offer a retry.
+  assert.ok(document.body.textContent.includes('Markets failed to load'))
+  await press('Try again')
+  // While the retry is loading, don't claim nothing matches, and don't offer
+  // a reset that would undo Hide.
+  assert.ok(!document.body.textContent.includes('No markets match'))
+  assert.ok(!document.body.textContent.includes('Clear search and filters'))
+  await act(async () => retry.resolve(ordinary))
+  assert.deepEqual(marketsShown(), ids(ordinary))
+  assert.equal(local.getItem(storageKey('sports')), 'true')
+})
+
+test('every screen opens on the list, and a chosen layout is kept', async () => {
+  const local = deviceStorage()
+  local.setItem('browse-v2-layout', JSON.stringify('cards'))
+  // A choice from the previous layout key is ignored on every screen.
+  for (const mobile of [false, true]) {
+    const page = browsePageFixture({}, [plainMarket], local, undefined, {
+      mobile,
+    })
+    await page.mount()
+    assert.deepEqual(layoutsShown(), ['list'], `mobile ${mobile}`)
+    await leavePage()
+  }
+  // Choosing cards is remembered, on both.
+  const page = browsePageFixture({}, [plainMarket], local)
+  await page.mount()
+  await click(document.querySelector('[aria-label="Card view"]'))
+  assert.equal(local.getItem('browse-v2-layout-v3'), JSON.stringify('cards'))
+  assert.deepEqual(layoutsShown(), ['cards'])
+  await leavePage()
+  for (const mobile of [false, true]) {
+    const again = browsePageFixture({}, [plainMarket], local, undefined, {
+      mobile,
+    })
+    await again.mount()
+    assert.deepEqual(layoutsShown(), ['cards'], `mobile ${mobile}`)
+    await leavePage()
+  }
+})
+
+test('hydration restores both house settings without writing either', async () => {
+  const local = deviceStorage()
+  for (const account of settings) local.setItem(storageKey(account), 'true')
+  const writes = []
+  const watched = {
+    getItem: local.getItem,
+    setItem: (key, value) => {
+      writes.push([key, value])
+      local.setItem(key, value)
+    },
+    removeItem: local.removeItem,
+  }
+  // The real hook with the real client check: the first render is the
+  // server's, which knows nothing of the device.
+  const firstRenders = []
+  const isClient = load('web/hooks/use-is-client.ts', {
+    react: React,
+    'client-common/hooks/use-persistent-in-memory-state': {
+      usePersistentInMemoryState: React.useState,
+    },
+  })
+  const hook = load('web/hooks/use-persistent-local-state.ts', {
+    react: React,
+    'common/util/json': json,
+    'web/lib/util/local': { safeLocalStorage: watched },
+    'client-common/hooks/use-persistent-in-memory-state': {
+      isFunction: (v) => typeof v === 'function',
+    },
+    'client-common/hooks/use-event': useEvent,
+    'web/hooks/use-is-client': {
+      useIsClient: () => {
+        const client = isClient.useIsClient()
+        firstRenders.push(client)
+        return client
+      },
+    },
+  })
+  const page = browsePageFixture({}, houseExamples, watched, undefined, {
+    persistent: hook,
+  })
+  await page.mount()
+  assert.equal(firstRenders[0], false)
+  assert.deepEqual(marketsShown(), ordinaryIds)
+  assert.deepEqual(writes, [])
+})
+
+test('the new search box sends the Classic search event once for each query typed, not for a restored or linked one', async () => {
+  // React DOM is loaded here before the test window exists, so it sees
+  // neither typing nor focus events: call the box's own handlers instead,
+  // as React would.
+  const box = () => {
+    const input = document.querySelector('input[type="search"]')
+    return { input, props: reactProps(input) }
+  }
+  const type = (value) =>
+    act(async () => box().props.onChange({ target: { value } }))
+  const blur = () => act(async () => box().props.onBlur())
+  const searches = (page) =>
+    page.tracked.filter((event) => event.name === 'search')
+  const sent = (query) => ({ name: 'search', query, location: 'browse-v2' })
+
+  // A linked query fills the box but was not typed: nothing is sent.
+  const linked = browsePageFixture({ q: 'climate' }, [plainMarket])
+  await linked.mount()
+  assert.equal(box().input.value, 'climate')
+  await blur()
+  assert.deepEqual(searches(linked), [])
+  await leavePage()
+
+  const memory = visitMemory()
+  const page = browsePageFixture({}, [plainMarket], undefined, memory)
+  await page.mount()
+  await blur()
+  await type('   ')
+  await blur()
+  assert.deepEqual(searches(page), [])
+  await type('climate')
+  await blur()
+  // Leaving the box again without typing sends nothing more.
+  await blur()
+  assert.deepEqual(searches(page), [sent('climate')])
+  await leavePage()
+
+  // Back on Browse in the same visit: the query is restored, not resent.
+  const back = browsePageFixture({}, [plainMarket], undefined, memory)
+  await back.mount()
+  assert.equal(box().input.value, 'climate')
+  await blur()
+  assert.deepEqual(searches(back), [])
+  await type('climate change')
+  await blur()
+  assert.deepEqual(searches(back), [sent('climate change')])
+})
+
+test('Closing soon preserves closing-week and substitutes open for all', async () => {
   const f = browsePageFixture({ s: 'close-date', f: 'closing-week' })
   await f.mount()
   assert.equal(f.calls.at(-1).sort, 'close-date')

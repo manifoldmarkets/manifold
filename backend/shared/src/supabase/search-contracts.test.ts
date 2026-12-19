@@ -1,4 +1,6 @@
 import { PGlite } from '@electric-sql/pglite'
+import { Contract } from 'common/contract'
+import { sortLikeSql } from 'shared/helpers/search-pagination'
 import { PrivateUser } from 'common/user'
 import { HOUR_MS, MINUTE_MS } from 'common/util/time'
 import { userIdsToAverageTopicConversionScores } from 'shared/topic-interests'
@@ -6,6 +8,8 @@ import {
   basicSearchSQL,
   getForYouSQL,
   getForYouTopicRankSql,
+  getSearchContractSQL,
+  getSearchSort,
   getSemanticSearchContractSQL,
   shouldSuppressStaleSeenMarkets,
   staleSeenMarketsSql,
@@ -230,6 +234,63 @@ describe('basicSearchSQL', () => {
 
     expect(sql).not.toContain('user_contract_views')
   })
+})
+
+it('sorts open markets by oldest activity and respects minimum liquidity', async () => {
+  const db = new PGlite()
+  try {
+    await db.exec(`
+      create table contracts (
+        id text primary key, data jsonb, last_updated_time timestamptz,
+        close_time timestamptz, resolution_time timestamptz,
+        visibility text default 'public', deleted boolean default false,
+        token text default 'MANA', mechanism text default 'cpmm-1',
+        importance_score numeric, freshness_score numeric, conversion_score numeric,
+        home_page_score_adjustment numeric, home_page_score_adjustment_expires_at timestamptz,
+        view_count int, boosted boolean, daily_score numeric
+      );
+      insert into contracts (id, data, last_updated_time, close_time)
+      select id, jsonb_build_object('id', id, 'lastUpdatedTime', activity, 'totalLiquidity', liquidity),
+             to_timestamp(activity / 1000.0), closed
+      from (values
+        ('a-newer', 4000, 1500, null::timestamptz),
+        ('z-older', 2000, 1000, null),
+        ('low-liquidity', 1000, 999, null),
+        ('closed', 3000, 2000, now() - interval '1 day')
+      ) as markets(id, activity, liquidity, closed);
+    `)
+    const sort = 'least-active'
+    const search = async (liquidity?: number) => {
+      const sql = getSearchContractSQL({
+        filter: 'open',
+        sort,
+        liquidity,
+        term: '',
+        searchType: 'prefix',
+        contractType: 'ALL',
+        limit: 40,
+        offset: 0,
+        token: 'MANA',
+      })
+      const { rows } = await db.query<{ data: Contract }>(sql)
+      return rows.map((row) => row.data)
+    }
+    expect((await search()).map((c) => c.id)).toEqual([
+      'low-liquidity',
+      'z-older',
+      'a-newer',
+    ])
+    const filtered = await search(1000)
+    const expected = ['z-older', 'a-newer']
+    expect(filtered.map((c) => c.id)).toEqual(expected)
+    expect(
+      sortLikeSql(filtered.reverse(), getSearchSort(sort), (c) => c).map(
+        (c) => c.id
+      )
+    ).toEqual(expected)
+  } finally {
+    await db.close()
+  }
 })
 
 describe('getForYouSQL topic joins', () => {
