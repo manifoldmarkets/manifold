@@ -28,8 +28,8 @@ const migration = readFileSync(
 
 const INDEXES: { name: string; table: string }[] = [
   { name: 'txns_rare_token_created_time', table: 'txns' },
-  { name: 'txns_created_time', table: 'txns' },
   { name: 'txns_category_created_time', table: 'txns' },
+  { name: 'txns_created_time', table: 'txns' },
   { name: 'contracts_open_liquidity_sort', table: 'contracts' },
   { name: 'contracts_pending_subsidy', table: 'contracts' },
   { name: 'answers_pending_subsidy', table: 'answers' },
@@ -154,12 +154,22 @@ afterAll(async () => {
 })
 
 describe('the migration', () => {
+  const created = [
+    ...migration.matchAll(
+      /^create index concurrently if not exists (\w+) on (\w+)/gm
+    ),
+  ].map(([, name, table]) => ({ name, table }))
+
+  it('keeps CASH and CHARITY requests from walking the time index between builds', () => {
+    const names = created.map(({ name }) => name)
+    const timeIndex = names.indexOf('txns_created_time')
+    expect(timeIndex).toBeGreaterThanOrEqual(0)
+    const earlier = names.slice(0, timeIndex)
+    expect(earlier).toContain('txns_rare_token_created_time')
+    expect(earlier).toContain('txns_category_created_time')
+  })
+
   it('builds exactly these seven indexes, each without blocking writers', async () => {
-    const created = [
-      ...migration.matchAll(
-        /^create index concurrently if not exists (\w+) on (\w+)/gm
-      ),
-    ].map(([, name, table]) => ({ name, table }))
     expect(created).toEqual(INDEXES)
     // No other statement, and none that would hold a lock on a table.
     const sql = migration.replace(/^--.*$/gm, '')
