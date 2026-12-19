@@ -17,6 +17,7 @@ import {
   LIQUIDITY_SHARE_MOVE_MAX_ERROR,
   liquiditySettlementRoundsExactly,
   maximumRemovableLiquidity,
+  MINIMUM_LIQUIDITY,
   removeCpmmLiquidity,
   removeCpmmMulti2SumToOneLiquidity,
 } from './calculate-cpmm'
@@ -100,6 +101,23 @@ export type LiquidityWithdrawalSwitches = {
   lpUnitsEnabled: boolean
   // Whether the answers' pools of a linked market give anything back.
   linkedPoolWithdrawalEnabled: boolean
+  // The fewest shares any pool side keeps: MINIMUM_LIQUIDITY unless given.
+  // The kickoff withdrawal gives KICKOFF_POOL_FLOOR, so that a long shot's
+  // thin side (a fight's 1% draw has about 12 NO shares) doesn't stop the
+  // house taking its liquidity out before the game.
+  poolFloor?: number
+}
+
+// The floor the switches give, if it is a positive number no larger than
+// MINIMUM_LIQUIDITY; MINIMUM_LIQUIDITY otherwise.
+export const getPoolFloor = (switches: LiquidityWithdrawalSwitches) => {
+  const floor = switches.poolFloor
+  return floor !== undefined &&
+    Number.isFinite(floor) &&
+    floor > 0 &&
+    floor <= MINIMUM_LIQUIDITY
+    ? floor
+    : MINIMUM_LIQUIDITY
 }
 
 export type LiquidityWithdrawalState = {
@@ -117,8 +135,8 @@ export type LiquidityWithdrawalState = {
 
 // What can stop a withdrawal, or hold part of one back.
 export type LiquidityWithdrawalCheck =
-  // A pool side would fall under MINIMUM_LIQUIDITY, or the worst outcome
-  // would be left unfunded.
+  // A pool side would fall under its floor (MINIMUM_LIQUIDITY, or the
+  // switches' poolFloor), or the worst outcome would be left unfunded.
   | 'floor'
   // An answer's p would be pushed outside 1%-99%.
   | 'band'
@@ -427,7 +445,8 @@ const atMost = (most: number) =>
 const removeFromPools = (
   pools: LiquidityPools,
   amount: number,
-  stored: boolean
+  stored: boolean,
+  floor: number
 ):
   | { after: LiquidityPools; check?: undefined }
   | { after?: undefined; check: LiquidityWithdrawalCheck; error: string } => {
@@ -436,7 +455,8 @@ const removeFromPools = (
     const { newPool, newP, error } = removeCpmmLiquidity(
       pools.pool,
       pools.p,
-      amount
+      amount,
+      floor
     )
     if (
       error ||
@@ -454,7 +474,11 @@ const removeFromPools = (
       p: newP,
     }
   } else {
-    const removal = removeCpmmMulti2SumToOneLiquidity(pools.answers, amount)
+    const removal = removeCpmmMulti2SumToOneLiquidity(
+      pools.answers,
+      amount,
+      floor
+    )
     if (!removal.newPoolsByAnswer) return removalRefusal(removal.error)
     after = { kind: 'linked', answers: removal.newPoolsByAnswer }
   }
@@ -495,12 +519,13 @@ const getWorstCasePayout = (pools: LiquidityPools) =>
 // The most the pools would give up, by their own limits.
 const getPoolLimit = (
   pools: LiquidityPools,
-  linkedPoolWithdrawalEnabled: boolean
+  linkedPoolWithdrawalEnabled: boolean,
+  floor: number
 ) =>
   pools.kind === 'binary'
-    ? maximumRemovableLiquidity(pools.pool)
+    ? maximumRemovableLiquidity(pools.pool, floor)
     : linkedPoolWithdrawalEnabled
-    ? getCpmmMulti2SumToOneRemovalLimit(pools.answers)
+    ? getCpmmMulti2SumToOneRemovalLimit(pools.answers, floor)
     : 0
 
 // Halving from the largest double's cents down to one takes about 1,024
@@ -705,6 +730,7 @@ const planByShares = (
 ): LiquidityWithdrawalPlan | LiquidityWithdrawalRefusal => {
   const { state, request, switches, pools, split } = args
   const { liquidities, userId } = state
+  const floor = getPoolFloor(switches)
 
   const totalPending = exactSum(split.map((b) => b.total))
   const jointPending = getJointPending(split)
@@ -843,7 +869,7 @@ const planByShares = (
         }
       // The pools have to be able to give what was asked of them, whatever
       // the caps below then leave in.
-      const removal = removeFromPools(pools, poolAsked, true)
+      const removal = removeFromPools(pools, poolAsked, true, floor)
       if (removal.check)
         return { ok: false, code: removal.check, reason: removal.error }
     }
@@ -998,7 +1024,7 @@ const planByShares = (
     // 5. The pools, with what they really give up.
     let poolsAfter = pools
     if (poolAmount > 0) {
-      const removal = removeFromPools(pools, poolAmount, true)
+      const removal = removeFromPools(pools, poolAmount, true, floor)
       if (removal.check)
         return { ok: false, code: removal.check, reason: removal.error }
       poolsAfter = removal.after
@@ -1126,7 +1152,11 @@ const planByShares = (
   // pools and pending give, exactly, where that passes (all pending of
   // Ṁ123.456 is 123.456), and otherwise the most to the cent; within the
   // limit, as an amount asked for is.
-  const poolLimit = getPoolLimit(pools, switches.linkedPoolWithdrawalEnabled)
+  const poolLimit = getPoolLimit(
+    pools,
+    switches.linkedPoolWithdrawalEnabled,
+    floor
+  )
   const upper = Math.min(
     exactSum([totalPending, poolLimit]),
     LIQUIDITY_MAGNITUDE_LIMIT
@@ -1324,8 +1354,9 @@ export function getLiquidityWithdrawalShareShift(
 const planBeforeShares = (
   args: PlanArgs & { pending: number }
 ): LiquidityWithdrawalPlan | LiquidityWithdrawalRefusal => {
-  const { state, request, pools, linked, pending } = args
+  const { state, request, switches, pools, linked, pending } = args
   const { liquidities, userId } = state
+  const floor = getPoolFloor(switches)
 
   const netTotal = getLiquidityProvidersNetTotal(liquidities)
   const weights = getCpmmLiquidityPoolWeights(liquidities)
@@ -1382,7 +1413,7 @@ const planBeforeShares = (
             pending
           )}`,
         }
-      const removal = removeFromPools(pools, takeFromPool, false)
+      const removal = removeFromPools(pools, takeFromPool, false, floor)
       if (removal.check)
         return { ok: false, code: removal.check, reason: removal.error }
       poolsAfter = removal.after
@@ -1463,7 +1494,7 @@ const planBeforeShares = (
   // rounding, which near the providers' whole net can refuse an amount and
   // pass a larger one; so a plan that goes through names at least what it
   // plans, and never a most below an amount it accepts.
-  const poolLimit = linked ? 0 : getPoolLimit(pools, false)
+  const poolLimit = linked ? 0 : getPoolLimit(pools, false, floor)
   const mostWithdrawable = () =>
     largestThatFits(
       Math.min(pending + poolLimit, netTotal, LIQUIDITY_MAGNITUDE_LIMIT),
