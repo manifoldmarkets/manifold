@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   EMPTY_STARTER_STATS,
+  getHeldTrophyTitles,
+  getNetWorthStatus,
+  getTrophyDisplayStats,
   PUSH_BONUS_MILESTONE,
   TrophyClaim,
 } from 'common/trophies'
@@ -10,7 +13,7 @@ import type { UserTrophies } from 'web/hooks/use-user-trophies'
 // The app shell imports the site logo through Next's asset loader.
 const svgLoader = require.extensions['.svg']
 require.extensions['.svg'] = () => undefined
-const { getProfileTrophyBadges } =
+const { getTrophyBadges } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./profile-showcase') as typeof import('./profile-showcase')
 const { alreadyPaidForPush } =
@@ -39,10 +42,17 @@ const trophies = (patch: Partial<UserTrophies> = {}): UserTrophies => ({
   ...patch,
 })
 
-const netWorthPin = (achievements: { netWorth: number } | undefined) =>
-  getProfileTrophyBadges(achievements, trophies()).find((b) =>
+const netWorthPin = (
+  achievements: { netWorth: number } | undefined,
+  data = trophies()
+) => {
+  const stats = getTrophyDisplayStats(achievements, data)
+  const netWorth = getNetWorthStatus(stats, data.claims)
+  const held = getHeldTrophyTitles(data.ranks)
+  return getTrophyBadges(stats, data.claims, held, netWorth).find((b) =>
     b.id.includes('net-worth')
   )!
+}
 
 test('a ranked Net Worth pin shows its title while the stats load', () => {
   const loaded = netWorthPin({ netWorth: 2_000_000 })
@@ -55,6 +65,11 @@ test('a ranked Net Worth pin shows its title while the stats load', () => {
 
 test('a Net Worth that fell still shows "Best:" once the stats load', () => {
   assert.match(netWorthPin({ netWorth: 0 }).label, /^Best:/)
+})
+
+test('an unranked Net Worth pin shows the claimed tier while the stats load', () => {
+  const unranked = trophies({ ranks: [], storedPeakNetWorth: null })
+  assert.equal(netWorthPin(undefined, unranked).label, 'Whale')
 })
 
 test('the push prompt offers mana only when Stay in the Loop would pay it', () => {
