@@ -196,6 +196,20 @@ drop index if exists contracts_last_updated_time;
 
 create index contracts_last_updated_time on public.contracts using btree (last_updated_time desc nulls last);
 
+drop index if exists contracts_open_liquidity_sort;
+
+create index contracts_open_liquidity_sort on public.contracts using btree (
+  (
+    case
+      when (mechanism = 'perp'::text) then null::numeric
+      else ((data ->> 'elasticity'::text))::numeric
+    end
+  ),
+  id
+)
+where
+  (resolution_time is null);
+
 drop index if exists contracts_outcome_type_binary;
 
 create index contracts_outcome_type_binary on public.contracts using btree (outcome_type)
@@ -207,6 +221,12 @@ drop index if exists contracts_outcome_type_not_binary;
 create index contracts_outcome_type_not_binary on public.contracts using btree (outcome_type)
 where
   (outcome_type <> 'BINARY'::text);
+
+drop index if exists contracts_pending_subsidy;
+
+create index contracts_pending_subsidy on public.contracts using btree (id)
+where
+  (((data ->> 'subsidyPool'::text))::numeric > 0.0000001);
 
 drop index if exists contracts_pkey;
 
