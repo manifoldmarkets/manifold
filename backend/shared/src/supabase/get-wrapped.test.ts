@@ -48,7 +48,16 @@ it('returns pending at eight seconds and awaits the same job after sending', asy
 
 it('returns fast results directly and cancels the deadline', async () => {
   jest.useFakeTimers()
-  const stats = { year: 2026, ally: null, rival: null } as WrappedStats
+  const stats = {
+    year: 2026,
+    ally: null,
+    rival: null,
+    favorite: null,
+    best: null,
+    worst: null,
+    longshot: null,
+    biggestCreation: null,
+  } as WrappedStats
   jest.mocked(getStoredWrapped).mockResolvedValueOnce(stats)
   expect(await request()).toEqual(stats)
   expect(jest.getTimerCount()).toBe(0)

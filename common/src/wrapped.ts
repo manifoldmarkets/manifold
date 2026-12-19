@@ -59,6 +59,7 @@ export function wrappedPeriodDays(year: number, end: string) {
 }
 
 export type WrappedMarket = {
+  contractId: string
   question: string
   slug: string
   creatorUsername: string

@@ -266,7 +266,7 @@ biggest as (
 -- Only hydrate questions for the selected highlights, never ship contract blobs.
 details as (
   select c.id as contract_id, jsonb_build_object(
-    'question', c.question, 'slug', c.slug, 'creatorUsername', u.username
+    'contractId', c.id, 'question', c.question, 'slug', c.slug, 'creatorUsername', u.username
   ) as market
   from (
     select contract_id from favorite union select contract_id from best

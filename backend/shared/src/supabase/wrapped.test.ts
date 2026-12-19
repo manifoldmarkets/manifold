@@ -701,22 +701,26 @@ it('reads market questions and creators fresh and drops markets that left public
     insert into contracts(id,slug,question,creator_id,visibility,deleted) values
       ('fresh1','fresh-one','Old question?','maker','public',false),
       ('fresh2','fresh-two','Two?','maker','public',false),
-      ('fresh3','fresh-three','Three?','maker','public',false);
+      ('fresh3','fresh-three','Three?','maker','public',false),
+      ('fresh4','','Empty slug?','maker','public',false),
+      ('fresh5','constructor','Odd slug?','maker','public',false),
+      ('fresh6','fresh-one','Same slug, other market?','maker','public',false);
   `)
-  const market = (slug: string) => ({
+  const market = (contractId: string) => ({
+    contractId,
     question: 'Stored?',
-    slug,
+    slug: 'stored',
     creatorUsername: 'maker',
   })
   const stats = {
     year: 2026,
     ally: null,
     rival: null,
-    favorite: { ...market('fresh-one'), trades: 3 },
-    best: { ...market('fresh-two'), profit: 5, rank: 1, total: 2 },
-    worst: { ...market('fresh-three'), profit: -5 },
-    longshot: null,
-    biggestCreation: null,
+    favorite: { ...market('fresh1'), trades: 3 },
+    best: { ...market('fresh2'), profit: 5, rank: 1, total: 2 },
+    worst: { ...market('fresh3'), profit: -5 },
+    longshot: { ...market('fresh4'), price: 0.02 },
+    biggestCreation: { ...market('fresh5'), traders: 4 },
   } as unknown as WrappedStats<WrappedMatch>
   const pool = {
     manyOrNone: async (sql: string, params: unknown) =>
@@ -724,24 +728,40 @@ it('reads market questions and creators fresh and drops markets that left public
   } as unknown as SupabaseDirectClientTimeout
   await db.exec(`
     update users set username='deleted_Zz9yX8wV' where id='maker';
-    update contracts set question='New question?' where id='fresh1';
+    update contracts set question='New question?', slug='renamed' where id='fresh1';
     update contracts set visibility='unlisted' where id='fresh2';
     update contracts set deleted=true where id='fresh3';
   `)
   const read = await withCurrentMarkets(pool, stats)
   expect(read.favorite).toEqual({
+    contractId: 'fresh1',
     question: 'New question?',
-    slug: 'fresh-one',
+    slug: 'renamed',
     creatorUsername: 'deleted_Zz9yX8wV',
     trades: 3,
   })
+  expect(read.biggestCreation).toMatchObject({
+    slug: 'constructor',
+    creatorUsername: 'deleted_Zz9yX8wV',
+  })
   expect(read).toMatchObject({ best: null, worst: null, longshot: null })
+  // A highlight with no market id (never stored by v2) is dropped, and so is
+  // one whose market is gone, even when no other highlight needs a lookup.
+  const legacy = { ...stats.favorite, contractId: undefined }
   expect(
     await withCurrentMarkets(pool, {
       ...stats,
-      favorite: null,
+      favorite: legacy,
       best: null,
       worst: null,
+      longshot: null,
+      biggestCreation: null,
+    } as unknown as WrappedStats<WrappedMatch>)
+  ).toMatchObject({ favorite: null })
+  expect(
+    await withCurrentMarkets(pool, {
+      ...stats,
+      favorite: { ...stats.favorite!, contractId: 'missing' },
     })
   ).toMatchObject({ favorite: null })
 })

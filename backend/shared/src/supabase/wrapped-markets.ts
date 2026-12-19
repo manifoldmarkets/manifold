@@ -1,39 +1,35 @@
-import { keyBy } from 'lodash'
-
 import type { WrappedMarket, WrappedMatch, WrappedStats } from 'common/wrapped'
 import type { SupabaseDirectClient } from './init'
 
-type Current = Pick<WrappedMarket, 'slug' | 'question' | 'creatorUsername'>
+type Current = Omit<WrappedMarket, 'contractId'> & { id: string }
 
-// Stored highlights keep the market's slug. Read the question and creator
+// Stored highlights keep the market's id. Read the question, slug and creator
 // username again on every read, so renames and anonymized creators never come
-// back from a stored snapshot, and drop highlights for markets that are no
-// longer public.
-export async function withCurrentMarkets<T extends WrappedStats<WrappedMatch>>(
+// back from a stored snapshot. Drop any highlight whose market is no longer
+// public, was deleted, has no slug to link to, or has no id.
+export async function withCurrentMarkets(
   pg: SupabaseDirectClient,
-  stats: T
-): Promise<T> {
+  stats: WrappedStats<WrappedMatch>
+): Promise<WrappedStats<WrappedMatch>> {
   const { favorite, best, worst, longshot, biggestCreation } = stats
-  const slugs = [favorite, best, worst, longshot, biggestCreation]
-    .map((market) => market?.slug)
-    .filter((slug): slug is string => !!slug)
-  if (!slugs.length) return stats
-  const rows = await pg.manyOrNone<Current>(
-    `select c.slug, c.question, u.username as "creatorUsername"
-     from contracts c join users u on u.id = c.creator_id
-     where c.slug = any($[slugs]::text[])
-       and c.visibility = 'public' and c.deleted is not true`,
-    { slugs }
-  )
-  const bySlug = keyBy(rows, 'slug')
+  const ids = [favorite, best, worst, longshot, biggestCreation]
+    .map((market) => market?.contractId)
+    .filter((id): id is string => !!id)
+  const rows = ids.length
+    ? await pg.manyOrNone<Current>(
+        `select c.id, c.question, c.slug, u.username as "creatorUsername"
+         from contracts c join users u on u.id = c.creator_id
+         where c.id = any($[ids]::text[]) and c.visibility = 'public'
+           and c.deleted is not true and c.question is not null and c.slug <> ''`,
+        { ids }
+      )
+    : []
+  const byId = new Map(rows.map((row) => [row.id, row]))
   const current = <M extends WrappedMarket>(market: M | null): M | null => {
-    const row = market ? bySlug[market.slug] : undefined
+    const row = market?.contractId ? byId.get(market.contractId) : undefined
     if (!market || !row) return null
-    return {
-      ...market,
-      question: row.question,
-      creatorUsername: row.creatorUsername,
-    }
+    const { question, slug, creatorUsername } = row
+    return { ...market, question, slug, creatorUsername }
   }
   return {
     ...stats,
