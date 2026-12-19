@@ -198,16 +198,20 @@ The ban system controls what actions users can perform. Bans and mod alerts are 
 
 ### Ban Types
 
-There are four ban types defined in `common/src/user.ts`:
+The ban types are defined in `common/src/user.ts`:
 
-| Ban Type        | What It Blocks                                                                                          |
-| --------------- | ------------------------------------------------------------------------------------------------------- |
-| `posting`       | Commenting, messaging, creating posts, adding answers, poll voting, sending managrams                   |
-| `marketControl` | Creating/editing/resolving markets, hiding comments, adding/editing answers, poll voting, adding topics |
-| `trading`       | Betting, managrams, liquidity changes, adding answers, poll voting                                      |
-| `modAlert`      | **Does NOT block any actions** - used for warning messages to users with full audit history             |
+| Ban Type        | What It Blocks                                                                                             |
+| --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `posting`       | Commenting, messaging, creating posts, adding answers, poll voting, sending managrams                      |
+| `marketControl` | Creating/editing/resolving markets, hiding comments, adding/editing answers, poll voting, adding topics    |
+| `trading`       | Betting, managrams, liquidity changes, adding answers, poll voting                                         |
+| `purchase`      | Buying mana                                                                                                |
+| `bonus`         | Claiming trophies and their rewards; quest, betting streak, referral and unique-trader bonuses (paid as 0) |
+| `modAlert`      | **Does NOT block any actions** - used for warning messages to users with full audit history                |
 
 Some actions are blocked by multiple ban types (e.g., `pollVote` is blocked by all three blocking types).
+
+Other ban types don't stop trophy claims or bonuses: only a `bonus` ban does. A super ban adds one. Bonus payouts check it with `isBannedFromBonuses` / `getBonusBannedUserIds` from `shared/supabase/user-bans`, inside the payout's transaction.
 
 ### How to Add Ban Checks to an Endpoint
 

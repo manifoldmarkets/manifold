@@ -15,6 +15,9 @@ export type BanType =
   | 'marketControl'
   | 'trading'
   | 'purchase'
+  // Blocks bonuses (quests, streaks, referrals, unique-trader) and trophy
+  // claims and their rewards, without blocking anything else.
+  | 'bonus'
   | 'modAlert'
 
 export type UserBan = {

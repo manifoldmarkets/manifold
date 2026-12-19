@@ -13,6 +13,7 @@ import { User } from 'common/user'
 import { createBettingStreakBonusNotification } from 'shared/create-notification'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
+import { isBannedFromBonuses } from 'shared/supabase/user-bans'
 import { runTxnFromBank } from 'shared/txn/run-txn'
 
 // Shared by the bet path (on-create-bet) and the perp trade path.
@@ -40,10 +41,10 @@ export const payBettingStreak = async (
       entitlements,
       bonusEligibility: oldUser.bonusEligibility,
     })
-    const streakMultiplier = getEffectiveBonusMultiplier(
-      effectiveTier,
-      'streak'
-    )
+    // A bonus ban pays nothing, as a flag does; the streak still counts.
+    const streakMultiplier = (await isBannedFromBonuses(tx, oldUser.id))
+      ? 0
+      : getEffectiveBonusMultiplier(effectiveTier, 'streak')
 
     // Send them the bonus times their streak, with effective-tier multiplier
     const baseBonus = Math.min(

@@ -49,6 +49,7 @@ export function BanModal({
     marketControl: false,
     trading: false,
     purchase: false,
+    bonus: false,
   })
 
   const [tempBanDays, setTempBanDays] = useState<{
@@ -56,6 +57,7 @@ export function BanModal({
     marketControl?: number
     trading?: number
     purchase?: number
+    bonus?: number
   }>({})
 
   const [reason, setReason] = useState('')
@@ -143,6 +145,9 @@ export function BanModal({
       if (tempBanDays.purchase) {
         unbanTimes.purchase = Date.now() + tempBanDays.purchase * DAY_MS
       }
+      if (tempBanDays.bonus) {
+        unbanTimes.bonus = Date.now() + tempBanDays.bonus * DAY_MS
+      }
 
       // Only send ban types that are being added (true)
       const bansToSend: Record<string, boolean> = {}
@@ -150,6 +155,7 @@ export function BanModal({
       if (banTypes.marketControl) bansToSend.marketControl = true
       if (banTypes.trading) bansToSend.trading = true
       if (banTypes.purchase) bansToSend.purchase = true
+      if (banTypes.bonus) bansToSend.bonus = true
 
       await api('ban-user', {
         userId: user.id,
@@ -531,6 +537,19 @@ export function BanModal({
                   setTempBanDays({ ...tempBanDays, purchase: days })
                 }
               />
+
+              <BanTypeToggle
+                label="Bonus Ban"
+                description="No trophy claims or rewards, and no quest, streak, referral or unique trader bonuses"
+                checked={banTypes.bonus}
+                onChange={(checked) =>
+                  setBanTypes({ ...banTypes, bonus: checked })
+                }
+                tempDays={tempBanDays.bonus}
+                onTempDaysChange={(days) =>
+                  setTempBanDays({ ...tempBanDays, bonus: days })
+                }
+              />
             </div>
 
             {/* Username Change Restriction Notice */}
@@ -654,13 +673,7 @@ export function BanModal({
           <p className="text-ink-700">
             Remove the{' '}
             <strong>
-              {unbanBanType === 'posting'
-                ? 'Posting'
-                : unbanBanType === 'marketControl'
-                ? 'Market Control'
-                : unbanBanType === 'trading'
-                ? 'Trading'
-                : 'Purchase'}
+              {unbanBanType ? getBanTypeDisplayName(unbanBanType) : ''}
             </strong>{' '}
             ban from {user.name}?
           </p>

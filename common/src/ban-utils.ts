@@ -8,6 +8,8 @@
  * - 'marketControl': blocks creating/editing/resolving markets, hiding comments, answers, topics
  * - 'trading': blocks betting, managrams, liquidity, answers, poll votes
  * - 'purchase': blocks purchasing mana
+ * - 'bonus': blocks trophy claims and their rewards, and quest, betting streak,
+ *   referral and unique-trader bonuses. Other ban types don't block these.
  * - 'modAlert': does NOT block any actions, used for audit logging of mod alerts
  *
  * To add a new bannable action:
@@ -110,8 +112,12 @@ export function getBanTypesForAction(action: string): BanType[] {
     pollVote: ['posting', 'marketControl', 'trading'],
     // Purchasing mana
     purchase: ['purchase'],
-    // Trophies show on the public profile, and later milestones pay rewards
-    claimTrophy: ['posting', 'trading'],
+    // Trophies pay rewards, so only a bonus ban stops a claim: a posting or
+    // trading ban alone doesn't.
+    claimTrophy: ['bonus'],
+    // Quest, betting streak, referral and unique-trader bonuses. Checked where
+    // each is paid (see isBannedFromBonuses in shared/supabase/user-bans).
+    bonus: ['bonus'],
     setShowcasePins: ['posting'],
   }
   return actionMap[action] || []
@@ -148,6 +154,7 @@ export function getBanTypeDisplayName(banType: BanType): string {
     marketControl: 'Market Control',
     trading: 'Trading',
     purchase: 'Purchase',
+    bonus: 'Bonus',
     modAlert: 'Mod Alert',
   }
   return names[banType]
@@ -162,6 +169,8 @@ export function getBanTypeDescription(banType: BanType): string {
     trading:
       'betting, managrams, liquidity changes, adding answers, poll voting',
     purchase: 'buying mana',
+    bonus:
+      'claiming trophies and their rewards, quest, streak, referral and unique trader bonuses',
     modAlert: 'warning message from moderators (no actions blocked)',
   }
   return descriptions[banType]

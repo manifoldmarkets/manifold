@@ -13,6 +13,7 @@ import {
   SupabaseTransaction,
 } from 'shared/supabase/init'
 import { broadcastUserUpdates, UserUpdate } from 'shared/supabase/users'
+import { isBannedFromBonuses } from 'shared/supabase/user-bans'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
 import { getUser, log } from 'shared/utils'
 import { APIHandler, APIError } from './helpers/endpoint'
@@ -150,6 +151,7 @@ const payUniqueBettorBonus = async (
   if (bettor.isBot) return
   if (!canReceiveBonuses(bettor) || !canReceiveBonuses(creator)) return
   if (contract.visibility === 'unlisted') return
+  if (await isBannedFromBonuses(tx, contract.creatorId)) return
 
   const isPartner = PARTNER_USER_IDS.includes(contract.creatorId)
   // Perps have no answers, and totalLiquidity isn't tracked directly — use the

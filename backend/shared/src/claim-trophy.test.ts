@@ -1162,7 +1162,7 @@ describe('claiming a starter milestone', () => {
     await addUser('banned')
     await bet('banned', 'm1', 10, 0)
     await rows(
-      `insert into user_bans (user_id, ban_type) values ('banned', 'trading')`
+      `insert into user_bans (user_id, ban_type) values ('banned', 'bonus')`
     )
     await expect(
       claim('banned', 'starter-trades', 'first-trade')
@@ -1177,14 +1177,28 @@ describe('claiming a starter milestone', () => {
     expect(await rewardTxns('deleted')).toHaveLength(0)
   })
 
-  it('ignores a ban that has ended or expired', async () => {
+  it('ignores a bonus ban that has ended or expired', async () => {
     await addUser('u')
     await bet('u', 'm1', 10, 0)
     await rows(
-      `insert into user_bans (user_id, ban_type, ended_at) values ('u', 'trading', now())`
+      `insert into user_bans (user_id, ban_type, ended_at) values ('u', 'bonus', now())`
     )
     await rows(
-      `insert into user_bans (user_id, ban_type, end_time) values ('u', 'posting', now() - interval '1 day')`
+      `insert into user_bans (user_id, ban_type, end_time) values ('u', 'bonus', now() - interval '1 day')`
+    )
+    expect(
+      (await claim('u', 'starter-trades', 'first-trade')).rewardAmount
+    ).toBe(50)
+  })
+
+  // Only a bonus ban stops a claim: the other ban types don't.
+  it('lets an account under other bans claim and be paid', async () => {
+    await addUser('u')
+    await bet('u', 'm1', 10, 0)
+    await rows(
+      `insert into user_bans (user_id, ban_type) values
+         ('u', 'posting'), ('u', 'trading'), ('u', 'marketControl'),
+         ('u', 'purchase')`
     )
     expect(
       (await claim('u', 'starter-trades', 'first-trade')).rewardAmount
@@ -3520,13 +3534,8 @@ describe('trophy prizes', () => {
             ]),
         ],
         [
-          'was banned from trading',
-          banFrom('trading'),
-          () => rows(`delete from user_bans`),
-        ],
-        [
-          'was banned from posting',
-          banFrom('posting'),
+          'was banned from bonuses',
+          banFrom('bonus'),
           () => rows(`delete from user_bans`),
         ],
       ])(
@@ -3631,7 +3640,7 @@ describe('trophy prizes', () => {
         grantSpy = jest
           .spyOn(membershipGrants, 'runQueuedGrantTransition')
           .mockImplementation(async (uid, commit) => {
-            await banFrom('trading')(uid)
+            await banFrom('bonus')(uid)
             return real(uid, commit)
           })
         const result = await regular('old')
@@ -3658,7 +3667,7 @@ describe('trophy prizes', () => {
         grantSpy = jest
           .spyOn(membershipGrants, 'runQueuedGrantTransition')
           .mockImplementation(async (uid, commit) => {
-            await banFrom('posting')(uid)
+            await banFrom('bonus')(uid)
             return real(uid, commit)
           })
         const result = await enthusiast('old')
@@ -3690,7 +3699,7 @@ describe('trophy prizes', () => {
         expect(await grantRows('old')).toHaveLength(1)
       })
 
-      it.each(['modAlert', 'marketControl'])(
+      it.each(['modAlert', 'marketControl', 'trading', 'posting', 'purchase'])(
         'are still granted under a %s ban, which does not stop a claim',
         async (type) => {
           await addOldUser('old')

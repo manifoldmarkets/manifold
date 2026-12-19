@@ -28,6 +28,7 @@ import {
   roundTierBonus,
 } from 'common/supporter-config'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
+import { isBannedFromBonuses } from 'shared/supabase/user-bans'
 
 // Pays the daily sharing quest once the user has shared a question today. Safe
 // to call any number of times, from any request: it pays whenever today's share
@@ -279,7 +280,10 @@ const awardQuestBonus = async (
       entitlements,
       bonusEligibility: user.bonusEligibility,
     })
-    const questMultiplier = getEffectiveBonusMultiplier(effectiveTier, 'quest')
+    // A bonus ban pays nothing, as a flag does.
+    const questMultiplier = (await isBannedFromBonuses(tx, user.id))
+      ? 0
+      : getEffectiveBonusMultiplier(effectiveTier, 'quest')
     const { rewardAmount: baseReward, requiredCount } = QUEST_DETAILS[questType]
     const rewardAmount = roundTierBonus(baseReward * questMultiplier)
     // runTxn rejects non-positive amounts (flagged accounts earn 0x).
