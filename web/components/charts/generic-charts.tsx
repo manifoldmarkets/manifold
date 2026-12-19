@@ -568,7 +568,15 @@ export const MultiValueHistoryChart = <P extends HistoryPoint>(props: {
         zoomParams={zoomParams}
         onMouseOver={onMouseOver}
         onMouseLeave={onMouseLeave}
-        Tooltip={Tooltip}
+        Tooltip={
+          Tooltip &&
+          ((params) => (
+            <>
+              {Tooltip(params)}
+              <ConditionalOverlayTooltip time={+xScale.invert(params.x)} />
+            </>
+          ))
+        }
         noGridlines
         className="group"
         pointerMode={pointerMode}
@@ -910,7 +918,15 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
         zoomParams={zoomParams}
         onMouseOver={onMouseOver}
         onMouseLeave={onMouseLeave}
-        Tooltip={Tooltip}
+        Tooltip={
+          Tooltip &&
+          ((params) => (
+            <>
+              {Tooltip(params)}
+              <ConditionalOverlayTooltip time={+xScale.invert(params.x)} />
+            </>
+          ))
+        }
         onClick={onClick}
         xScale={xScale}
         y0={py0}
@@ -1149,7 +1165,15 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
         zoomParams={zoomParams}
         onMouseOver={onMouseOver}
         onMouseLeave={onMouseLeave}
-        Tooltip={Tooltip}
+        Tooltip={
+          Tooltip &&
+          ((params) => (
+            <>
+              {Tooltip(params)}
+              <ConditionalOverlayTooltip time={+xScale.invert(params.x)} />
+            </>
+          ))
+        }
         xScale={xScale}
         y0={py0}
         yAtTime={(x: number) => getMarkerPosition(x, undefined, true)?.y ?? 0}
@@ -1211,6 +1235,26 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
         />
       )}
     </>
+  )
+}
+
+function ConditionalOverlayTooltip(props: { time: number }) {
+  const points = useConditionOverlay()
+  const { time } = props
+  if (
+    !points?.length ||
+    time < points[0].x ||
+    time > points[points.length - 1].x
+  )
+    return null
+
+  // The overlay is a step chart, so each probability holds until the next bet.
+  const index = bisector((point: HistoryPoint) => point.x).right(points, time)
+  const probability = points[index - 1].y
+  return (
+    <div className="text-ink-500 mt-1 text-xs">
+      Source market: {formatPct(probability)}
+    </div>
   )
 }
 
