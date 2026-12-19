@@ -28,7 +28,9 @@ const eligible = `
 
 // Require a positive net so an ally can never also be a rival. Rank first,
 // then skip ineligible profiles (bots, house, banned, deleted or blocked)
-// before spending any of the 25 API checks on recent qualifying bets.
+// before spending any of the 25 API checks. Each check reads at most the
+// candidate's newest 1,000 period rows and judges the newest 200 qualifying
+// bets among them. No qualifying bets in that window counts as human.
 function winner(kind: 'ally' | 'rival') {
   const [primary, other, wins] =
     kind === 'ally'
@@ -54,11 +56,17 @@ function winner(kind: 'ally' | 'rival') {
   where (
     select 2 * count(*) filter (where recent.is_api) <= count(*)
     from (
-      select b.is_api from contract_bets b where b.user_id = candidate.user_id
-        and b.created_time >= $[start] and b.created_time < $[end]
-        and b.is_redemption is not true and b.amount <> 0 and abs(b.amount) < 'Infinity'::numeric
-        and b.data->>'isAutoRedemption' is distinct from 'true'
-      order by b.created_time desc
+      select latest.is_api from (
+        select b.is_api, b.created_time, b.bet_id,
+          b.is_redemption is not true and b.amount <> 0 and abs(b.amount) < 'Infinity'::numeric
+            and b.data->>'isAutoRedemption' is distinct from 'true' as qualifies
+        from contract_bets b where b.user_id = candidate.user_id
+          and b.created_time >= $[start] and b.created_time < $[end]
+        order by b.created_time desc, b.bet_id desc
+        limit 1000
+      ) latest
+      where latest.qualifies
+      order by latest.created_time desc, latest.bet_id desc
       limit 200
     ) recent
   )

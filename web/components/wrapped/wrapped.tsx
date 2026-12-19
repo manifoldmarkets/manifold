@@ -394,8 +394,8 @@ export function Wrapped({
           Trades count filled or partly filled orders on public mana markets by
           placement date. We exclude API orders and redemptions. Volume adds
           buys and sells. We count one trading day for each Pacific date with at
-          least one qualifying trade. Your prediction streak is separate and
-          includes days covered by streak freezes.
+          least one qualifying trade. Your prediction streak is separate, and
+          streak freezes keep it going on days you miss.
         </p>
         <p>
           YES and NO count buys, including individual answers. Underdogs use the

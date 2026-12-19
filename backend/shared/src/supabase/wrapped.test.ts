@@ -565,6 +565,43 @@ it('allows exactly half API bets after filtering and limiting the sample', async
   expect((await recap('half')).rival?.userId).toBe('mixed')
 })
 
+it('reads at most the newest 1,000 period rows for the API check', async () => {
+  await makeMatchMarkets('window', 10)
+  await addPositions('window', 'resting', 10, 0)
+  // 300 older API trades, hidden behind 1,000 newer unfilled orders.
+  await db.exec(`
+    insert into contract_bets(user_id,contract_id,created_time,amount,is_api,bet_id)
+    select 'resting','window1','2026-01-02Z'::timestamptz + i * interval '1 minute',1,true,'old'||i
+    from generate_series(1,300) i;
+    insert into contract_bets(user_id,contract_id,created_time,amount,is_api,bet_id)
+    select 'resting','window1','2026-01-05Z'::timestamptz + i * interval '1 minute',0,true,'open'||i
+    from generate_series(1,1000) i;
+  `)
+  expect((await recap('window')).ally?.userId).toBe('resting')
+  await db.exec("delete from contract_bets where bet_id = 'open1'")
+  expect((await recap('window')).ally).toBeNull()
+})
+
+it('breaks created_time ties in the API sample by bet id', async () => {
+  await makeMatchMarkets('ties', 10)
+  await addPositions('ties', 'tied', 10, 0)
+  // Newest 100 API and next 99 human trades. The 200th sampled bet is one of
+  // two at the same time: the higher bet id is taken.
+  await db.exec(`
+    insert into contract_bets(user_id,contract_id,created_time,amount,is_api,bet_id)
+    select 'tied','ties1','2026-01-03Z'::timestamptz + i * interval '1 minute',1,i > 99,'t'||lpad(i::text,3,'0')
+    from generate_series(1,199) i;
+    insert into contract_bets(user_id,contract_id,created_time,amount,is_api,bet_id) values
+      ('tied','ties1','2026-01-02Z',1,false,'tie-a'),
+      ('tied','ties1','2026-01-02Z',1,true,'tie-b');
+  `)
+  expect((await recap('ties')).ally).toBeNull()
+  await db.exec(
+    "update contract_bets set is_api = not is_api where bet_id in ('tie-a','tie-b')"
+  )
+  expect((await recap('ties')).ally?.userId).toBe('tied')
+})
+
 it('checks at most 25 eligible profiles, skipping bots before the cutoff', async () => {
   await makeMatchMarkets('cutoff', 11)
   for (let i = 1; i <= 26; i++) {

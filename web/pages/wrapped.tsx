@@ -3,12 +3,16 @@ import { useEffect, useRef, useState } from 'react'
 import { wrappedYear, WrappedStats } from 'common/wrapped'
 import { SEO } from 'web/components/SEO'
 import { Wrapped } from 'web/components/wrapped/wrapped'
-import { useUser } from 'web/hooks/use-user'
+import { useIsAuthorized, useUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
 import { firebaseLogin } from 'web/lib/firebase/users'
 
 export default function WrappedPage() {
   const user = useUser()
+  // During an account switch, Firebase can send the new account's token while
+  // the previous profile is still in context. Wait until auth settles.
+  const authorized = useIsAuthorized()
+  const signedIn = authorized ? user : undefined
   const [year, setYear] = useState<number>()
   useEffect(() => setYear(wrappedYear()), [])
   return (
@@ -23,11 +27,11 @@ export default function WrappedPage() {
       />
       {year ? (
         <AccountRecap
-          key={user?.id}
+          key={signedIn?.id}
           year={year}
           setYear={setYear}
-          username={user === null ? null : user?.username}
-          currentBettingStreak={user?.currentBettingStreak}
+          username={user === null ? null : signedIn?.username}
+          currentBettingStreak={signedIn?.currentBettingStreak}
         />
       ) : (
         <div className="min-h-screen bg-[#0d0a21]" />
