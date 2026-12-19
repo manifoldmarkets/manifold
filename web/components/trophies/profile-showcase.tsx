@@ -47,6 +47,7 @@ import {
 } from 'web/hooks/use-leagues'
 import { useUserAchievements } from 'web/hooks/use-user-achievements'
 import {
+  type UserTrophies,
   refreshUserTrophies,
   setShowcasePins,
   useUserTrophies,
@@ -81,9 +82,6 @@ export function ProfileShowcase(props: {
   const [request, setRequest] = useState<ShowcasePickerRequest | null>(null)
 
   const claims = trophies?.claims ?? []
-  const stats = getTrophyDisplayStats(achievements, trophies)
-  const netWorth = getNetWorthStatus(stats, claims)
-  const held = getHeldTrophyTitles(trophies?.ranks ?? [])
   const maxPins = getMaxShowcasePins(countClaimedMilestones(claims))
 
   const savedPins = trophies?.pins
@@ -95,7 +93,7 @@ export function ProfileShowcase(props: {
     ? [LEAGUE_PLACEHOLDER_BADGE]
     : []
   const badges = sortBadges([
-    ...getTrophyBadges(stats, claims, held, netWorth),
+    ...getProfileTrophyBadges(achievements, trophies),
     ...leagueBadges,
   ])
   const badgeById = new Map(badges.map((b) => [b.id, b]))
@@ -287,12 +285,28 @@ const sortBadges = (badges: ShowcaseBadgeData[]) =>
     (b) => BADGE_TIER_ORDER.indexOf(b.tier),
   ])
 
-// A claim unlocks pinning. Net Worth then follows the latest snapshot.
+// The profile's trophy pins, from its stats and trophies as loaded so far.
+export function getProfileTrophyBadges(
+  achievements: TrophyStats | undefined,
+  trophies: UserTrophies | undefined
+) {
+  const claims = trophies?.claims ?? []
+  const stats = getTrophyDisplayStats(achievements, trophies)
+  // Net worth comes only with the stats, which can take a while (or fail) on
+  // big accounts. Until then it reads as 0, which would show "Best: <tier>"
+  // instead of the held title, so treat it as unknown and show the claim.
+  const netWorth = achievements ? getNetWorthStatus(stats, claims) : undefined
+  const held = getHeldTrophyTitles(trophies?.ranks ?? [])
+  return getTrophyBadges(stats, claims, held, netWorth)
+}
+
+// A claim unlocks pinning. Net Worth then follows the latest snapshot, once
+// it has loaded; until then it shows like any other trophy.
 function getTrophyBadges(
   stats: TrophyStats,
   claims: TrophyClaim[],
   held: ReturnType<typeof getHeldTrophyTitles>,
-  netWorth: ReturnType<typeof getNetWorthStatus>
+  netWorth: ReturnType<typeof getNetWorthStatus> | undefined
 ): ShowcaseBadgeData[] {
   return TROPHY_DEFINITIONS.flatMap((def) => {
     const claimed = getHighestClaimedMilestone(def, claims)

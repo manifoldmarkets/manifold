@@ -24,6 +24,7 @@ import { useNativeMessages } from 'web/hooks/use-native-messages'
 import { nativeToWebMessageType } from 'common/native-message'
 import { MesageTypeMap } from 'common/native-message'
 import { useEvent } from 'client-common/hooks/use-event'
+import { type UserTrophies, useUserTrophies } from 'web/hooks/use-user-trophies'
 
 export function PushNotificationsModal(props: {
   privateUser: PrivateUser
@@ -112,12 +113,19 @@ export function PushNotificationsModal(props: {
   // Once Getting Started launches, the bonus ends and turning push on earns
   // Stay in the Loop instead.
   const getsTrophy = starterTrophiesLaunched()
+  // Shared with the nav's trophy count, so usually already loaded.
+  const { trophies } = useUserTrophies(
+    getsTrophy ? user.id : undefined,
+    'if-stale'
+  )
   const bonusEligible =
     hasFullBonusAccess(user) && !getsTrophy && !privateUser.pushToken
   const reward = privateUser.pushToken
     ? 0
     : getsTrophy
-    ? getStayInTheLoopMana(user)
+    ? alreadyPaidForPush(trophies)
+      ? 0
+      : getStayInTheLoopMana(user)
     : bonusEligible
     ? PUSH_NOTIFICATION_BONUS
     : 0
@@ -144,8 +152,8 @@ export function PushNotificationsModal(props: {
           <Col className={'justify-between gap-2'}>
             <Col className={'gap-1 text-lg'}>
               <span>1. Go to your settings</span>
-              <span>3. Search & tap Manifold</span>
-              <span>2. Tap Notifications</span>
+              <span>2. Search & tap Manifold</span>
+              <span>3. Tap Notifications</span>
               <span>4. Tap Allow Notifications</span>
               {reward > 0 && (
                 <span>
@@ -226,6 +234,22 @@ export function PushNotificationsModal(props: {
       </Col>
     </Modal>
   )
+}
+
+// Whether turning push on would pay this account nothing more, so the prompt
+// shouldn't promise mana. Unknown (still loading, or no Getting Started stats)
+// counts as paid: claim-trophy pays no mana to an account that already got
+// the old push bonus, and a prompt that offers none is the safer mistake.
+// - Stay in the Loop's prize was already paid.
+// - Push reads as on with no push token: only the old push bonus txn does
+//   that (starter-trophy-stats push_enabled), and that bonus is never repaid.
+export function alreadyPaidForPush(trophies: UserTrophies | undefined) {
+  if (!trophies?.starter) return true
+  const { trophyId, milestoneId } = PUSH_BONUS_MILESTONE
+  const rewarded = trophies.rewarded.some(
+    (r) => r.trophyId === trophyId && r.milestoneId === milestoneId
+  )
+  return rewarded || trophies.starter.pushEnabled > 0
 }
 
 // The mana that claiming Stay in the Loop pays this account, by the trophy
