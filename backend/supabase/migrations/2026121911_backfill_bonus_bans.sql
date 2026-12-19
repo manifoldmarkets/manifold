@@ -6,8 +6,8 @@ set local lock_timeout = '5s';
 -- by posting or trading bans. A super ban now adds a 'bonus' ban. Give one to
 -- the accounts already super banned (permanent posting, market control and
 -- trading bans), so they stay unable to claim trophies. Run before deploying
--- the new claim check. On a rerun, preserve any moderator decision to lift,
--- shorten or replace the bonus ban.
+-- the new claim check and again after all old super-ban writers drain.
+-- Preserve any moderator decision to lift, shorten or replace the bonus ban.
 insert into user_bans (user_id, ban_type, reason, created_by, end_time)
 select b.user_id, 'bonus',
   'Backfilled with the bonus ban type: account was super banned', null, null

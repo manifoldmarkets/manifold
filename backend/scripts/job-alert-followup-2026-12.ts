@@ -236,7 +236,7 @@ function reachableOnly(matches: JobAlertMatch[]) {
 
 // Signed-in people who clicked through to the employer's roles since launch,
 // with their channels: in-app and push, and email if they're open to contact.
-// Deleted and banned accounts are left out, as in getMatches.
+// Use the same account restrictions as getMatches.
 async function getClickers(pg: SupabaseDirectClient): Promise<JobAlertMatch[]> {
   const rows = await pg.manyOrNone<{
     private_user: PrivateUser
@@ -271,7 +271,7 @@ async function getClickers(pg: SupabaseDirectClient): Promise<JobAlertMatch[]> {
        and not exists (
          select 1 from user_bans b
          where b.user_id = c.user_id
-           and b.ban_type <> 'modAlert'
+           and b.ban_type not in ('modAlert', 'bonus')
            and b.ended_at is null
            and (b.end_time is null or b.end_time > now())
        )

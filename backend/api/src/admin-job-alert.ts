@@ -258,7 +258,7 @@ export const adminJobAlert: APIHandler<'admin-job-alert'> = async (
 }
 
 // Registered job seekers (open to contact) matching the audience, most
-// recently registered first. Deleted and banned accounts are left out.
+// recently registered first. Bonus-only restrictions don't affect job alerts.
 export async function getMatches(
   pg: SupabaseDirectClient,
   params: { audience: JobAlertAudience } | { onlyUserId: string }
@@ -290,7 +290,7 @@ export async function getMatches(
            and not exists (
              select 1 from user_bans b
              where b.user_id = i.user_id
-               and b.ban_type <> 'modAlert'
+               and b.ban_type not in ('modAlert', 'bonus')
                and b.ended_at is null
                and (b.end_time is null or b.end_time > now())
            )

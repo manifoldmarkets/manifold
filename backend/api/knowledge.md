@@ -211,7 +211,9 @@ The ban types are defined in `common/src/user.ts`:
 
 Some actions are blocked by multiple ban types (e.g., `pollVote` is blocked by all three blocking types).
 
-A super ban includes a `bonus` ban. Apply `2026121911_backfill_bonus_bans.sql` before rolling out the new claim check so existing super bans keep blocking claims. Posting and trading bans alone allow claims. A bonus ban leaves unpaid rankings and streak progress intact. Pending membership days wait for the ban to end, then retry on the next claim or scheduled retry. Days already granted stay in place.
+A super ban includes a `bonus` ban. Posting and trading bans alone allow claims. A bonus ban leaves unpaid rankings, streak progress and job alerts intact. Pending membership days wait for the ban to end, then retry on the next claim or scheduled retry. Days already granted stay in place.
+
+Apply `2026121911_backfill_bonus_bans.sql` before rolling out the new claim check so existing super bans keep blocking claims. Rerun it immediately after the last old API and scheduler workers drain to pick up super bans issued during deployment. The second pass preserves manual removals. Enable the web control after both passes.
 
 Bonus payouts check the recipient with `isBannedFromBonuses` from `shared/supabase/user-bans` inside the payout transaction.
 
