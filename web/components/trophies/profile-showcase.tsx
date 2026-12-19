@@ -287,8 +287,10 @@ const sortBadges = (badges: ShowcaseBadgeData[]) =>
     (b) => BADGE_TIER_ORDER.indexOf(b.tier),
   ])
 
-// A claim unlocks pinning. Net Worth then follows the latest snapshot.
-function getTrophyBadges(
+// A claim unlocks pinning. Net Worth follows the latest snapshot once stats
+// load. This can take up to a minute on big accounts or fail. While net worth
+// is unknown, show the held title or claimed tier instead of "Best:".
+export function getTrophyBadges(
   stats: TrophyStats,
   claims: TrophyClaim[],
   held: ReturnType<typeof getHeldTrophyTitles>,
@@ -297,7 +299,10 @@ function getTrophyBadges(
   return TROPHY_DEFINITIONS.flatMap((def) => {
     const claimed = getHighestClaimedMilestone(def, claims)
     if (!claimed) return []
-    const status = def.id === 'net-worth' ? netWorth : undefined
+    const status =
+      def.id === 'net-worth' && Number.isFinite(stats.netWorth)
+        ? netWorth
+        : undefined
     const milestone = status ? status.current ?? status.previousBest : claimed
     if (!milestone) return []
     const stat = stats[def.statKey]
