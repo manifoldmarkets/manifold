@@ -424,12 +424,11 @@ export const MultiValueHistoryChart = <P extends HistoryPoint>(props: {
     rightmostDate,
   } = props
 
-  const overlayStart = useConditionOverlay()?.[0]?.x
   useLayoutEffect(() => {
     if (props.xScale) {
       zoomParams?.setXScale(props.xScale)
     }
-  }, [w, overlayStart])
+  }, [w])
 
   useLayoutEffect(() => {
     const propStartDate = props.xScale.domain()[0]?.valueOf()
@@ -781,12 +780,11 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
     yTickFormat,
   } = props
 
-  const overlayStart = useConditionOverlay()?.[0]?.x
   useLayoutEffect(() => {
     if (props.xScale) {
       zoomParams?.setXScale(props.xScale)
     }
-  }, [w, overlayStart])
+  }, [w])
 
   useLayoutEffect(() => {
     const propStartDate = props.xScale.domain()[0]?.valueOf()
@@ -1069,12 +1067,11 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
     rightmostDate,
   } = props
 
-  const overlayStart = useConditionOverlay()?.[0]?.x
   useLayoutEffect(() => {
     if (props.xScale) {
       zoomParams?.setXScale(props.xScale)
     }
-  }, [w, overlayStart])
+  }, [w])
 
   useLayoutEffect(() => {
     const propStartDate = props.xScale.domain()[0]?.valueOf()
@@ -1223,9 +1220,22 @@ function ConditionalOverlayLine(props: {
 }) {
   const points = useConditionOverlay()
   if (!points?.length) return null
+
+  const [start, end] = props.xScale.domain().map((date) => date.getTime())
+  const visiblePoints = points.filter((p) => p.x >= start && p.x <= end)
+  const previous = last(points.filter((p) => p.x < start))
+  const sourceEnd = points[points.length - 1].x
+  if (previous && sourceEnd >= start && visiblePoints[0]?.x !== start) {
+    visiblePoints.unshift({ ...previous, x: start })
+  }
+  const lastVisible = last(visiblePoints)
+  if (lastVisible && lastVisible.x < end && sourceEnd > end) {
+    visiblePoints.push({ ...lastVisible, x: end })
+  }
+
   return (
     <LinePath
-      data={points}
+      data={visiblePoints}
       px={(p) => props.xScale(p.x)}
       py={(p) => props.yScale(p.y)}
       curve={curveStepAfter}

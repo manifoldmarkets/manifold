@@ -123,14 +123,11 @@ export const BinaryContractChart = (props: {
     return buildArray(...betPoints, { x: end ?? now, y: endP })
   }, [end, endP, betPoints])
 
-  const overlay = useConditionOverlay()
-  const chartStart = Math.min(start, first(overlay)?.x ?? Infinity)
-  const rightmostDate = Math.max(
-    getRightmostVisibleDate(end, last(betPoints)?.x, now),
-    last(overlay)?.x ?? 0
-  )
+  const rightmostDate = getRightmostVisibleDate(end, last(betPoints)?.x, now)
 
-  const xScale = scaleTime([chartStart, rightmostDate], [0, width])
+  const xScale = scaleTime([start, rightmostDate], [0, width])
+
+  const overlay = useConditionOverlay()
   const [minYValue, maxYValue] = getVisibleYRange({
     data,
     zoomY: zoomY && !overlay,
@@ -293,14 +290,11 @@ export const MultiBinaryChart = (props: {
     return [{ x: start, y: 0.5 }, ...betPoints, { x: end ?? now, y: endP }]
   }, [end, endP, betPoints])
 
-  const overlay = useConditionOverlay()
-  const chartStart = Math.min(start, first(overlay)?.x ?? Infinity)
-  const rightmostDate = Math.max(
-    getRightmostVisibleDate(end, last(betPoints)?.x, now),
-    last(overlay)?.x ?? 0
-  )
+  const rightmostDate = getRightmostVisibleDate(end, last(betPoints)?.x, now)
 
-  const xScale = scaleTime([chartStart, rightmostDate], [0, width])
+  const xScale = scaleTime([start, rightmostDate], [0, width])
+
+  const overlay = useConditionOverlay()
   const [minYValue, maxYValue] = getVisibleYRange({
     data,
     zoomY: zoomY && !overlay,
