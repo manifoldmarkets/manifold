@@ -86,7 +86,7 @@ type Market = {
   id: string
   topics: string[]
   importance: number
-  creator?: string
+  creator?: string | null
   slug?: string
   closes?: 'future' | 'past' | 'never'
   mechanism?: string
@@ -126,6 +126,17 @@ const markets: Market[] = [
   // importance has always been listed once.
   { id: 'twin-1', topics: ['usa'], importance: 0.3, slug: 'twin' },
   { id: 'twin-2', topics: ['usa'], importance: 0.3, slug: 'twin' },
+  // Only one of these two shares the source's creator.
+  { id: 'source', topics: ['shared'], importance: 0.2, creator: MINE },
+  {
+    id: 'mine',
+    topics: ['shared'],
+    importance: 0.4,
+    slug: 'shared',
+    creator: MINE,
+  },
+  { id: 'theirs', topics: ['shared'], importance: 0.4, slug: 'shared' },
+  { id: 'no-creator', topics: ['usa'], importance: 1, creator: null },
   // Alone in its topic.
   { id: 'alone', topics: ['solo'], importance: 0.2 },
   ...Array.from({ length: 25 }, (_, i) => ({
@@ -138,16 +149,16 @@ const markets: Market[] = [
 
 let db: PGlite
 
-const slugs = async (
+const ids = async (
   sql: string,
   contractId: string,
   limit: number,
   offset: number
 ) => {
-  const { rows } = await db.query<{ data: { slug: string } }>(
+  const { rows } = await db.query<{ data: { id: string } }>(
     pgp.as.format(sql, [contractId, limit, offset])
   )
-  return rows.map((row) => row.data.slug)
+  return rows.map((row) => row.data.id)
 }
 
 beforeAll(async () => {
@@ -155,7 +166,7 @@ beforeAll(async () => {
   await db.exec(`
     create table contracts (
       id text primary key, slug text not null, data jsonb not null,
-      creator_id text not null, importance_score numeric not null,
+      creator_id text, importance_score numeric not null,
       mechanism text not null, visibility text not null,
       deleted boolean not null, close_time timestamptz,
       resolution_time timestamptz
@@ -165,6 +176,7 @@ beforeAll(async () => {
       primary key (group_id, contract_id)
     );
     create index group_contracts_contract_id on group_contracts (contract_id);
+    insert into group_contracts values ('usa', 'orphan');
   `)
   for (const m of markets) {
     const slug = m.slug ?? m.id
@@ -178,7 +190,7 @@ beforeAll(async () => {
         m.id,
         slug,
         JSON.stringify({ id: m.id, slug }),
-        m.creator ?? 'someone',
+        m.creator === undefined ? 'someone' : m.creator,
         m.importance,
         m.mechanism ?? 'cpmm-1',
         m.visibility ?? 'public',
@@ -200,51 +212,66 @@ afterAll(async () => {
 })
 
 test('lists open public markets in the same topics, most important first', async () => {
-  expect(
-    (await slugs(RELATED_MARKETS_BY_GROUP_SQL, 'page', 8, 0)).slice(0, 8)
-  ).toEqual([
+  expect(await ids(RELATED_MARKETS_BY_GROUP_SQL, 'page', 8, 0)).toEqual([
     'both-topics',
     'same-creator',
     'other-creator',
     'tie-a',
     'tie-b',
     'perp',
-    'twin',
+    expect.stringMatching(/^twin-[12]$/),
     'filler-24',
   ])
 })
 
-test.each([
-  ['page', 10, 0],
-  ['page', 10, 10],
-  ['page', 10, 20],
-  ['page', 10, 30],
-  ['page', 100, 0],
-  ['page', 3, 5],
-  ['both-topics', 100, 0],
-  ['tie-a', 100, 0],
-  ['twin-1', 100, 0],
-  ['alone', 100, 0],
-  ['no-topic', 100, 0],
-  ['another-topic', 100, 0],
-  ['not-a-market', 100, 0],
-])(
-  'lists what the two-pass query listed (market %s, limit %i, offset %i)',
-  async (contractId, limit, offset) => {
-    const before = await slugs(OLD_SQL, contractId, limit, offset)
-    const after = await slugs(
-      RELATED_MARKETS_BY_GROUP_SQL,
-      contractId,
-      limit,
-      offset
+test('lists both markets with a shared score and slug across creators', async () => {
+  expect(await ids(RELATED_MARKETS_BY_GROUP_SQL, 'source', 10, 0)).toEqual([
+    'theirs',
+    'mine',
+  ])
+  expect(await ids(RELATED_MARKETS_BY_GROUP_SQL, 'source', 1, 1)).toEqual([
+    'mine',
+  ])
+})
+
+test('leaves out a candidate with no creator', async () => {
+  expect(await ids(RELATED_MARKETS_BY_GROUP_SQL, 'page', 100, 0)).not.toContain(
+    'no-creator'
+  )
+})
+
+test.each(['orphan', 'no-creator', 'alone', 'no-topic'])(
+  'lists nothing for %s',
+  async (contractId) => {
+    expect(await ids(RELATED_MARKETS_BY_GROUP_SQL, contractId, 100, 0)).toEqual(
+      []
     )
-    expect(after).toEqual(before)
   }
 )
 
-test('a market alone in its topic, or in none, has no related markets', async () => {
-  expect(await slugs(RELATED_MARKETS_BY_GROUP_SQL, 'alone', 100, 0)).toEqual([])
-  expect(await slugs(RELATED_MARKETS_BY_GROUP_SQL, 'no-topic', 100, 0)).toEqual(
-    []
-  )
+// Within one half the old query never specified which twin survived. When
+// one twin is the source, only the other is eligible, so check its exact id.
+const comparableIds = (source: string, result: string[]) => {
+  const twins = ['twin-1', 'twin-2']
+  if (twins.includes(source)) return result
+  // The old outer sort left the two halves tied. These pages always include
+  // both or neither of the shared pair, and no other markets in that topic.
+  if (source === 'source') return result.sort()
+  return result.map((id) => (twins.includes(id) ? 'twin' : id))
+}
+
+const sources = [...markets.map((m) => m.id), 'orphan', 'not-a-market']
+describe.each(sources)('related markets for %s', (source) => {
+  test.each([
+    [100, 0],
+    [10, 0],
+    [10, 10],
+    [10, 20],
+    [10, 30],
+    [3, 5],
+  ])('matches the old query at limit %i, offset %i', async (limit, offset) => {
+    const before = await ids(OLD_SQL, source, limit, offset)
+    const after = await ids(RELATED_MARKETS_BY_GROUP_SQL, source, limit, offset)
+    expect(comparableIds(source, after)).toEqual(comparableIds(source, before))
+  })
 })

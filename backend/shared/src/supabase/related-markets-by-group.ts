@@ -4,10 +4,10 @@
 // every market in importance order checking each for a shared topic, which
 // took 4.6 s for a market in a small topic.
 //
-// This used to be two copies of one query, for markets by other creators and
-// by the same creator, appended and sorted together: the same rows, read
-// twice. `distinct on` is kept from it: a few old markets share a slug, and a
-// pair with one score has always been listed once.
+// The old query ran once for other creators and once for the same creator.
+// Joining the source and checking the comparison keeps out missing markets
+// and null creators as before. The comparison in `distinct on` keeps one
+// market per half when a score and slug are shared.
 export const RELATED_MARKETS_BY_GROUP_SQL = `
   with candidates as materialized (
     select distinct gc.contract_id
@@ -18,12 +18,19 @@ export const RELATED_MARKETS_BY_GROUP_SQL = `
       where contract_id = $1
     )
   )
-  select distinct on (other_contracts.importance_score, other_contracts.slug)
+  select distinct on (
+      other_contracts.importance_score,
+      other_contracts.slug,
+      (other_contracts.creator_id = source.creator_id)
+    )
     other_contracts.data
-  from candidates
+  from contracts as source
+    join candidates on true
     join contracts as other_contracts
       on other_contracts.id = candidates.contract_id
-  where other_contracts.id != $1
+  where source.id = $1
+    and other_contracts.id != $1
+    and (other_contracts.creator_id = source.creator_id) is not null
     and other_contracts.resolution_time is null
     and other_contracts.visibility = 'public'
     and other_contracts.deleted = false
@@ -34,6 +41,9 @@ export const RELATED_MARKETS_BY_GROUP_SQL = `
         and other_contracts.close_time is null
       )
     )
-  order by other_contracts.importance_score desc, other_contracts.slug
+  order by
+    other_contracts.importance_score desc,
+    other_contracts.slug,
+    (other_contracts.creator_id = source.creator_id)
   offset $3 limit $2
 `
