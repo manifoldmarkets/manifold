@@ -7,6 +7,10 @@
 -- answers, no null answer balances, and one Other answer where answers can be
 -- added. See dev-docs/cpmm-multi-2-conversion.md.
 --
+-- Wave 2 takes markets with resting limit orders too (the script run with
+-- --allow-resting-orders): set with_resting_orders below to true, and the
+-- query lists them as well, with how many orders each has in resting_orders.
+--
 -- Read-only. It lists candidates for an allowlist; it decides nothing. The
 -- script (backend/scripts/convert-mc-to-cpmm-multi-2.ts) checks every market
 -- again, on its own, in a dry run and under a lock before it converts, and
@@ -30,6 +34,12 @@
 -- contract_bets, answers or contract_liquidity as a whole. About 0.4 s on dev
 -- for 245 candidate markets, from a cold cache.
 with
+  settings as (
+    select
+      -- false: wave 1, no market with a resting limit order. true: wave 2,
+      -- those too (run the script with --allow-resting-orders).
+      false as with_resting_orders
+  ),
   open_markets as (
     select
       c.id,
@@ -57,8 +67,8 @@ with
       and c.token = 'MANA'
       -- Any value counts as a twin, an empty one too.
       and c.data ->> 'siblingContractId' is null
-      -- Resolution reads a missing subsidyPool as it is, and pays the
-      -- market's liquidity providers nothing; the script refuses these.
+      -- Before #4414, resolution paid the liquidity providers of a market
+      -- with no subsidyPool nothing; the script still refuses these.
       and jsonb_typeof(c.data -> 'subsidyPool') = 'number'
       -- getContract only gives the handlers the market's answers when its
       -- data has this array.
@@ -84,7 +94,7 @@ select
   round(m.pending_liquidity + s.answers_pending_liquidity, 2) as pending_liquidity,
   m.last_bet_time,
   m.close_time,
-  0 as resting_orders,
+  o.resting_orders,
   m.add_answers_mode,
   s.others > 0 as has_other,
   round(s.min_prob, 6) as min_prob,
@@ -155,6 +165,18 @@ from
     where
       a.contract_id = m.id
   ) s
+  -- Its limit orders neither filled nor cancelled, expired or not, by
+  -- contract_bets_contract_limit_orders.
+  cross join lateral (
+    select
+      count(*) as resting_orders
+    from
+      contract_bets b
+    where
+      b.contract_id = m.id
+      and b.is_filled = false
+      and b.is_cancelled = false
+  ) o
 where
   s.answers between 2 and 50
   and s.resolved_answers = 0
@@ -216,16 +238,15 @@ where
     where
       l.contract_id = m.id
   )
-  -- No limit order neither filled nor cancelled, expired or not.
-  and not exists (
-    select
-      1
-    from
-      contract_bets b
-    where
-      b.contract_id = m.id
-      and b.is_filled = false
-      and b.is_cancelled = false
+  -- No resting limit order, unless this is wave 2.
+  and (
+    o.resting_orders = 0
+    or (
+      select
+        with_resting_orders
+      from
+        settings
+    )
   )
 order by
   m.traders,
