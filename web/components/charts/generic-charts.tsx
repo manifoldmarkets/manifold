@@ -1,3 +1,4 @@
+import { useConditionOverlay } from '../contract/condition-overlay-context'
 import { useEvent } from 'client-common/hooks/use-event'
 import clsx from 'clsx'
 import { DistributionPoint, HistoryPoint, Point, ValueKind } from 'common/chart'
@@ -650,6 +651,7 @@ export const MultiValueHistoryChart = <P extends HistoryPoint>(props: {
             y1={ttParams.y}
           />
         )}
+        <ConditionalOverlayLine xScale={xScale} yScale={yScale} />
       </SVGChart>
       {showZoomer && zoomParams && (
         <ZoomSlider zoomParams={zoomParams} className="relative top-4" />
@@ -955,6 +957,7 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
         {mouse && (
           <SliceMarker color="#5BCEFF" x={mouse.x} y0={py0} y1={mouse.y} />
         )}
+        <ConditionalOverlayLine xScale={xScale} yScale={yScale} />
       </SVGChart>
       {showZoomer && zoomParams && (
         <ZoomSlider
@@ -1197,6 +1200,7 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
             />
           </g>
         )}
+        <ConditionalOverlayLine xScale={xScale} yScale={yScale} />
       </SVGChart>
 
       {showZoomer && zoomParams && (
@@ -1207,5 +1211,24 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
         />
       )}
     </>
+  )
+}
+
+function ConditionalOverlayLine(props: {
+  xScale: ScaleTime<number, number>
+  yScale: ScaleContinuousNumeric<number, number>
+}) {
+  const points = useConditionOverlay()
+  if (!points?.length) return null
+  return (
+    <LinePath
+      data={points}
+      px={(p) => props.xScale(p.x)}
+      py={(p) => props.yScale(p.y)}
+      curve={curveStepAfter}
+      className="stroke-primary-500 pointer-events-none"
+      strokeWidth={2}
+      strokeDasharray="5 4"
+    />
   )
 }

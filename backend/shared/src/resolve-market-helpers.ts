@@ -1,4 +1,6 @@
 import { APIError } from 'common/api/utils'
+import { getConditionStatus } from 'common/conditional-market'
+import { getConditionalChildren } from './conditional-markets'
 import { Answer } from 'common/answer'
 import {
   DEV_HOUSE_LIQUIDITY_PROVIDER_ID,
@@ -49,6 +51,8 @@ import {
   txnToRow,
 } from './txn/run-txn'
 import {
+  getContract,
+  getUser,
   getContractAndMetricsAndLiquidities,
   isProd,
   log,
@@ -69,6 +73,7 @@ export type ResolutionParams = {
   // Whether an admin or mod resolver skips the cancel debit check. The API
   // passes false for an API-key caller (default true for jobs and scripts).
   staffOverrides?: boolean
+  conditionCancelled?: boolean
 }
 
 // The least liquidity payout a resolution notice tells its provider of.
@@ -85,6 +90,7 @@ export const resolveMarketHelper = async (
     outcome,
     answerId,
     staffOverrides = true,
+    conditionCancelled = false,
   }: ResolutionParams,
   // Synchronous diagnostic observer for acquisition, transaction and post-commit
   // stages. It does not control reservation release or retries.
@@ -95,22 +101,25 @@ export const resolveMarketHelper = async (
   assertResolvable?: (
     contract: MarketContract,
     tx: SupabaseTransaction
-  ) => void | Promise<void>
-) => {
+  ) => void | Promise<void>,
+  cascade?: {
+    tx: SupabaseTransaction
+    afterCommit: (() => Promise<void>)[]
+    balances: UserUpdate[]
+  }
+): Promise<{ contract: MarketContract }> => {
   const pg = createSupabaseDirectClient()
 
   // TODO: Why not add this to front of bet queue?
-  const {
-    resolvedContract,
-    updatedContractMetrics,
-    notifiedPayouts,
-    updatedContractAttrs,
-    userUpdates,
-    answerUpdates,
-    bonusUserUpdates,
-  } = await pg.tx({ mode: SERIAL_MODE }, async (tx) => {
+  const afterCommit = cascade?.afterCommit ?? []
+  const balances = cascade?.balances ?? []
+  const resolveInTransaction = async (tx: SupabaseTransaction) => {
     onTransactionState?.('started')
-    const { closeTime, id: contractId } = unresolvedContract
+    const { id: contractId } = unresolvedContract
+    if (unresolvedContract.condition && !cascade)
+      await tx.oneOrNone('select 1 from contracts where id = $1 for update', [
+        unresolvedContract.condition.contractId,
+      ])
     // The market's row first, in a statement of its own, as bets, adds, the
     // drizzle and a withdrawal take it before they write the answers: a
     // resolution that wrote an answer first could hold it while one of them
@@ -144,9 +153,23 @@ export const resolveMarketHelper = async (
       if (answer.resolution || answer.resolutionTime)
         throw new APIError(403, `${answerId} answer is already resolved`)
     }
+    if (
+      unresolvedContract.condition &&
+      !conditionCancelled &&
+      outcome !== 'CANCEL'
+    ) {
+      const condition = unresolvedContract.condition
+      const source = await getContract(tx, condition.contractId)
+      if (!source || getConditionStatus(source, condition) !== 'met')
+        throw new APIError(
+          403,
+          'The source market must resolve to the required outcome first.'
+        )
+    }
     await assertResolvable?.(unresolvedContract, tx)
 
     const resolutionTime = Date.now()
+    const { closeTime } = unresolvedContract
     const newCloseTime = closeTime
       ? Math.min(closeTime, resolutionTime)
       : closeTime
@@ -202,6 +225,10 @@ export const resolveMarketHelper = async (
         id: unresolvedContract.id,
         isResolved: true,
         resolution: outcome,
+        conditionCancelled: conditionCancelled || undefined,
+        conditionCloseTime: conditionCancelled
+          ? unresolvedContract.closeTime
+          : undefined,
         resolutionValue: value,
         resolutionTime,
         closeTime: newCloseTime,
@@ -408,6 +435,30 @@ export const resolveMarketHelper = async (
       ...traderPayouts,
     ]
 
+    balances.push(...userUpdates, ...bonusUserUpdates)
+    for (const child of await getConditionalChildren(tx, contractId)) {
+      if (
+        !child ||
+        child.deleted ||
+        child.isResolved ||
+        !child.condition ||
+        getConditionStatus(resolvedContract, child.condition) !== 'failed'
+      )
+        continue
+      const childCreator = await getUser(child.creatorId, tx)
+      if (!childCreator)
+        throw new APIError(500, 'Conditional market creator missing')
+      await resolveMarketHelper(
+        child as MarketContract,
+        resolver,
+        childCreator,
+        { outcome: 'CANCEL', conditionCancelled: true, staffOverrides },
+        undefined,
+        undefined,
+        { tx, afterCommit, balances }
+      )
+    }
+
     return {
       resolvedContract,
       notifiedPayouts,
@@ -417,55 +468,69 @@ export const resolveMarketHelper = async (
       answerUpdates,
       bonusUserUpdates,
     }
-  })
-
-  onTransactionState?.('committed')
-  // One final balance per paid user, announced once, here, for every caller,
-  // straight after the commit and before anything that can fail (the
-  // revalidation, the notifications). A cancellation takes the creator's
-  // unique-bettor bonuses back after paying everyone, in the same
-  // transaction, so a creator who was also paid has two balance rows and only
-  // the later one is their balance: the rows are merged first. On the
-  // scheduler, this announcement reaches clients through the API's websocket
-  // servers over the Redis relay, as the clawback's own announcement did
-  // before it waited for the commit.
-  const finalBalances = finalUserBalances([...userUpdates, ...bonusUserUpdates])
-  if (finalBalances.length > 0) broadcastUserUpdates(finalBalances)
-  if (answerUpdates.length > 0)
-    broadcastUpdatedAnswers(resolvedContract.id, answerUpdates)
-  broadcastUpdatedContract(resolvedContract.visibility, updatedContractAttrs)
-  broadcastUpdatedMetrics(updatedContractMetrics)
-  const userPayoutsWithoutLoans = groupPayoutsByUser(notifiedPayouts)
-
-  await trackPublicEvent(resolver.id, 'resolve market', {
-    resolution: outcome,
-    contractId: resolvedContract.id,
-  })
-
-  await revalidateStaticProps(contractPath(resolvedContract))
-  const userIdToContractMetric = keyBy(
-    updatedContractMetrics.filter((m) =>
-      answerId ? m.answerId === answerId : m.answerId == null
-    ),
-    'userId'
-  )
-  await createContractResolvedNotifications(
+  }
+  const {
     resolvedContract,
-    resolver,
-    creator,
-    outcome,
-    probabilityInt,
-    value,
-    answerId,
-    {
-      userIdToContractMetric,
-      userPayouts: userPayoutsWithoutLoans,
-      creatorPayout: 0,
-      resolutionProbability: resolvedContract.resolutionProbability,
-      resolutions,
-    }
-  )
+    notifiedPayouts,
+    updatedContractAttrs,
+    updatedContractMetrics,
+    answerUpdates,
+  } = cascade
+    ? await resolveInTransaction(cascade.tx)
+    : await pg.tx({ mode: SERIAL_MODE }, resolveInTransaction)
 
+  afterCommit.push(async () => {
+    if (answerUpdates.length > 0)
+      broadcastUpdatedAnswers(resolvedContract.id, answerUpdates)
+    broadcastUpdatedContract(resolvedContract.visibility, updatedContractAttrs)
+    broadcastUpdatedMetrics(updatedContractMetrics)
+    const userPayoutsWithoutLoans = groupPayoutsByUser(notifiedPayouts)
+
+    await trackPublicEvent(resolver.id, 'resolve market', {
+      resolution: outcome,
+      contractId: resolvedContract.id,
+    })
+
+    await revalidateStaticProps(contractPath(resolvedContract))
+    const userIdToContractMetric = keyBy(
+      updatedContractMetrics.filter((m) =>
+        answerId ? m.answerId === answerId : m.answerId == null
+      ),
+      'userId'
+    )
+    await createContractResolvedNotifications(
+      resolvedContract,
+      resolver,
+      creator,
+      outcome,
+      probabilityInt,
+      value,
+      answerId,
+      {
+        userIdToContractMetric,
+        userPayouts: userPayoutsWithoutLoans,
+        creatorPayout: 0,
+        resolutionProbability: resolvedContract.resolutionProbability,
+        resolutions,
+      }
+    )
+  })
+  if (!cascade) {
+    onTransactionState?.('committed')
+    // A user may be paid by the source and multiple conditional markets.
+    // Publish only the last balance written in the committed transaction.
+    const finalBalances = finalUserBalances(balances)
+    if (finalBalances.length > 0) broadcastUserUpdates(finalBalances)
+    let firstError: unknown
+    for (const notify of afterCommit) {
+      try {
+        await notify()
+      } catch (error) {
+        firstError ??= error
+      }
+    }
+    if (firstError) throw firstError
+  }
   return { contract: resolvedContract }
 }
 
@@ -653,6 +718,9 @@ async function undoUniqueBettorRewardsIfCancelResolution(
     category: 'CANCEL_UNIQUE_BETTOR_BONUS',
     data: {
       contractId: contract.id,
+      ...(contract.conditionCancelled
+        ? { resolutionTime: contract.resolutionTime }
+        : {}),
     },
   } as Omit<CancelUniqueBettorBonusTxn, 'id' | 'createdTime'>
 

@@ -1,0 +1,173 @@
+import { LinkIcon, XIcon } from '@heroicons/react/solid'
+import { useState } from 'react'
+import { toast } from 'react-hot-toast'
+import { Contract, contractPath } from 'common/contract'
+import {
+  getConditionOptions,
+  getConditionStatus,
+  MarketCondition,
+} from 'common/conditional-market'
+import { SelectMarkets } from 'web/components/contract-select-modal'
+import { Col } from 'web/components/layout/col'
+import { Row } from 'web/components/layout/row'
+import { Modal } from 'web/components/layout/modal'
+import { useAPIGetter } from 'web/hooks/use-api-getter'
+
+export function ConditionalMarketField(props: {
+  condition?: MarketCondition
+  onChange: (condition: MarketCondition | undefined) => void
+}) {
+  const { condition, onChange } = props
+  const [picking, setPicking] = useState(false)
+  const [picked, setPicked] = useState<Contract>()
+  const { data } = useAPIGetter(
+    'markets-by-ids',
+    { ids: condition ? [condition.contractId] : [] },
+    undefined,
+    undefined,
+    !!condition
+  )
+  const source =
+    picked?.id === condition?.contractId
+      ? picked
+      : data?.find((c) => c.id === condition?.contractId)
+  const options = source
+    ? getConditionOptions(source).filter(
+        (option) =>
+          getConditionStatus(source, { contractId: source.id, ...option }) ===
+          'pending'
+      )
+    : []
+  const selected = options.findIndex(
+    (o) =>
+      o.outcome === condition?.outcome && o.answerId === condition?.answerId
+  )
+
+  function pick(contracts: Contract[]) {
+    const market = contracts[0]
+    if (!market) return
+    const first = getConditionOptions(market).find(
+      (option) =>
+        getConditionStatus(market, { contractId: market.id, ...option }) ===
+        'pending'
+    )
+    if (
+      !first ||
+      market.deleted ||
+      market.visibility !== 'public' ||
+      market.token !== 'MANA'
+    ) {
+      toast.error('Choose a public mana market with an unresolved outcome.')
+      return
+    }
+    setPicked(market)
+    onChange({
+      contractId: market.id,
+      outcome: first.outcome,
+      answerId: first.answerId,
+    })
+    setPicking(false)
+  }
+
+  return (
+    <>
+      {condition ? (
+        <Col className="border-ink-200 bg-canvas-0 gap-2 rounded-lg border px-3 py-2.5">
+          <Row className="items-start gap-2">
+            <LinkIcon className="text-ink-400 mt-0.5 h-4 w-4 shrink-0" />
+            <Col className="min-w-0 flex-1 gap-0.5">
+              <span className="text-ink-500 text-xs">Conditional on</span>
+              {source ? (
+                <a
+                  href={contractPath(source)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-ink-900 hover:text-primary-700 text-sm font-medium"
+                >
+                  {source.question}
+                </a>
+              ) : (
+                <span className="text-ink-500 text-sm">
+                  Loading source market…
+                </span>
+              )}
+            </Col>
+            <button
+              type="button"
+              onClick={() => setPicking(true)}
+              className="text-primary-700 hover:bg-primary-50 rounded px-1.5 py-0.5 text-xs font-medium"
+            >
+              Change
+            </button>
+            <button
+              type="button"
+              aria-label="Remove condition"
+              onClick={() => {
+                setPicked(undefined)
+                onChange(undefined)
+              }}
+              className="text-ink-400 hover:text-ink-700 rounded p-0.5"
+            >
+              <XIcon className="h-4 w-4" />
+            </button>
+          </Row>
+          <label className="text-ink-700 text-sm">
+            Required outcome
+            <select
+              value={selected}
+              onChange={(e) => {
+                const option = options[Number(e.target.value)]
+                if (source && option)
+                  onChange({
+                    contractId: source.id,
+                    outcome: option.outcome,
+                    answerId: option.answerId,
+                  })
+              }}
+              className="border-ink-300 bg-canvas-0 focus:ring-primary-500 mt-1 block w-full rounded-md text-sm"
+            >
+              {selected === -1 && (
+                <option value={-1} disabled>
+                  Choose an unresolved outcome
+                </option>
+              )}
+              {options.map((option, i) => (
+                <option key={i} value={i}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="text-ink-500 text-xs">
+            This market resolves N/A automatically if the condition fails.
+          </span>
+        </Col>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setPicking(true)}
+          className="text-ink-500 hover:text-primary-700 border-ink-200 hover:border-primary-300 flex w-fit items-center gap-1.5 rounded-md border border-dashed px-2.5 py-1.5 text-xs font-medium"
+        >
+          <LinkIcon className="h-3.5 w-3.5" /> Make this market conditional
+        </button>
+      )}
+      <Modal open={picking} setOpen={setPicking} size="lg">
+        <Col className="bg-canvas-0 gap-2 rounded-md p-4">
+          <span className="text-ink-900 text-base font-semibold">
+            Choose a source market
+          </span>
+          <span className="text-ink-500 text-sm">
+            Select a market whose outcome is required for yours to resolve.
+          </span>
+          <SelectMarkets
+            maxSelections={1}
+            publicOnly
+            submitLabel={() => 'Select'}
+            onSubmit={pick}
+            onCancel={() => setPicking(false)}
+          />
+        </Col>
+      </Modal>
+    </>
+  )
+}

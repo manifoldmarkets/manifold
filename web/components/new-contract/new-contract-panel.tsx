@@ -44,6 +44,7 @@ import ShortToggle from '../widgets/short-toggle'
 import { ActionBar } from './action-bar'
 import { CloseTimeSection } from './close-time-section'
 import { ContextualEditorPanel, FormState } from './contextual-editor-panel'
+import { ConditionalMarketField } from './conditional-market-field'
 import { LinkedMarketField } from './linked-market-field'
 import { MarketPreview, PreviewContractData } from './market-preview'
 import { ProminentTypeSelector } from './prominent-type-selector'
@@ -263,7 +264,15 @@ export function NewContractPanel(props: {
 
   // Update form state
   const updateField = (field: string, value: any) => {
-    setFormState((prev) => ({ ...prev, [field]: value }))
+    setFormState((prev) => ({
+      ...prev,
+      [field]: value,
+      ...(field === 'shouldAnswersSumToOne' &&
+      !value &&
+      prev.outcomeType === 'MULTIPLE_CHOICE'
+        ? { condition: undefined }
+        : {}),
+    }))
   }
 
   // Update field and clear its error when user starts fixing it
@@ -405,6 +414,7 @@ export function NewContractPanel(props: {
         neverCloses: formState.neverCloses,
         hasManuallyEditedCloseDate,
         inheritedCloseTimeFrom: formState.inheritedCloseTimeFrom,
+        condition: formState.condition,
         linkedToContractId: formState.linkedToContractId,
         linkRelation: formState.linkRelation,
         visibility: formState.visibility,
@@ -808,6 +818,11 @@ export function NewContractPanel(props: {
     setFormState((prev) => ({
       ...prev,
       outcomeType: newType,
+      condition:
+        newType === 'BINARY' ||
+        (newType === 'MULTIPLE_CHOICE' && defaultShouldAnswersSumToOne)
+          ? prev.condition
+          : undefined,
       // The explicit Never option is only available for polls.
       neverCloses: newType === 'POLL' && prev.neverCloses,
       shouldAnswersSumToOne: defaultShouldAnswersSumToOne,
@@ -956,6 +971,8 @@ export function NewContractPanel(props: {
         payload.linkedToContractId = formState.linkedToContractId
         payload.linkRelation = formState.linkRelation ?? 'related'
       }
+
+      if (formState.condition) payload.condition = formState.condition
 
       // Add type-specific fields
       if (formState.outcomeType === 'BINARY') {
@@ -1198,6 +1215,15 @@ export function NewContractPanel(props: {
             setHasLowConfidenceCloseDate(false)
           }}
         />
+
+        {(formState.outcomeType === 'BINARY' ||
+          (formState.outcomeType === 'MULTIPLE_CHOICE' &&
+            formState.shouldAnswersSumToOne)) && (
+          <ConditionalMarketField
+            condition={formState.condition}
+            onChange={(condition) => updateField('condition', condition)}
+          />
+        )}
 
         {/* Preview */}
         <div className="relative">

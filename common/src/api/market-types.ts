@@ -77,6 +77,8 @@ export type LiteMarket = {
   volume: number
   volume24Hours: number
 
+  condition?: Contract['condition']
+  conditionCancelled?: boolean
   isResolved: boolean
   resolution?: string
   resolutionTime?: number
@@ -169,6 +171,8 @@ export function toLiteMarket(
     mechanism,
     volume,
     volume24Hours,
+    condition,
+    conditionCancelled,
     isResolved,
     resolution,
     resolutionTime,
@@ -232,6 +236,8 @@ export function toLiteMarket(
     mechanism,
     volume,
     volume24Hours,
+    condition,
+    conditionCancelled,
     isResolved,
     resolution,
     resolutionTime,
@@ -564,6 +570,14 @@ export const createPollSchema = z.object({
   maxSelections: z.number().min(1).optional(),
 })
 
+export const marketConditionSchema = z
+  .object({
+    contractId: z.string().min(1).max(MAX_ID_LENGTH),
+    outcome: z.string().min(1).max(MAX_ID_LENGTH),
+    answerId: z.string().min(1).max(MAX_ID_LENGTH).optional(),
+  })
+  .strict()
+
 export const createMarketProps = z
   .object({
     question: z.string().min(1).max(MAX_QUESTION_LENGTH),
@@ -596,6 +610,7 @@ export const createMarketProps = z
     // The market this one is about (see common/market-links). Without an
     // explicit close time, ordinary markets and polls inherit its deadline.
     // Polls can request neverCloses; STONKs/bounties keep native defaults.
+    condition: marketConditionSchema.optional(),
     linkedToContractId: z.string().min(1).max(MAX_ID_LENGTH).optional(),
     linkRelation: z.enum(MARKET_LINK_RELATIONS).optional(),
   })

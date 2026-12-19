@@ -1,3 +1,7 @@
+import {
+  getConditionOptions,
+  getConditionStatus,
+} from 'common/conditional-market'
 import { onCreateMarket } from 'api/helpers/on-create-market'
 import {
   DEV_HOUSE_LIQUIDITY_PROVIDER_ID,
@@ -79,7 +83,7 @@ import {
   AUTO_TAG_API_MARKET_CREATIONS,
   autoTagUntaggedContract,
 } from 'shared/helpers/topic-matching'
-import { htmlToRichText, isProd, log } from 'shared/utils'
+import { getContract, htmlToRichText, isProd, log } from 'shared/utils'
 import {
   broadcastNewAnswer,
   broadcastNewContract,
@@ -224,7 +228,16 @@ export async function createMarketHelper(body: Body, auth: AuthedUser) {
     pollType,
     maxSelections,
   } = validateMarketBody(body)
-  const { linkedToContractId, linkRelation, neverCloses } = body
+  const { linkedToContractId, linkRelation, neverCloses, condition } = body
+  if (
+    condition &&
+    outcomeType !== 'BINARY' &&
+    !(outcomeType === 'MULTIPLE_CHOICE' && shouldAnswersSumToOne)
+  )
+    throw new APIError(
+      400,
+      'Conditional markets must be binary or single-winner multiple choice.'
+    )
 
   const userId = auth.uid
 
@@ -302,21 +315,55 @@ export async function createMarketHelper(body: Body, auth: AuthedUser) {
   // Resolution pays users before updating the parent. Share its queue key
   // locally; the NOWAIT payer preflight prevents the inverse lock order
   // from deadlocking across replicas.
-  const queueDependencies = linkedToContractId
-    ? [userId, linkedToContractId]
-    : [userId]
+  const queueDependencies = Array.from(
+    new Set([
+      userId,
+      ...[linkedToContractId, condition?.contractId].filter(
+        (id): id is string => !!id
+      ),
+    ])
+  )
 
   const enqueueCreation = <T>(run: () => Promise<T>) => {
     const attempt = () => betsQueue.enqueueFn(run, queueDependencies)
-    return linkedToContractId ? retryLinkedCreation(attempt) : attempt()
+    return linkedToContractId || condition
+      ? retryLinkedCreation(attempt)
+      : attempt()
   }
   return await enqueueCreation(async () => {
     return pg.tx(async (tx) => {
       let closeTime = defaultCloseTime
+      const sourceIds = [condition?.contractId, linkedToContractId].filter(
+        (id): id is string => !!id
+      )
+      if (sourceIds.length) await lockMarketLinkContracts(tx, sourceIds)
+      if (condition) {
+        const source = await getContract(tx, condition.contractId)
+        if (
+          !source ||
+          source.visibility !== 'public' ||
+          source.deleted ||
+          source.token !== 'MANA' ||
+          !getConditionOptions(source).some(
+            (option) =>
+              option.outcome === condition.outcome &&
+              option.answerId === condition.answerId
+          ) ||
+          getConditionStatus(source, condition) !== 'pending'
+        )
+          throw new APIError(
+            400,
+            'Select a public mana market with an unresolved outcome.'
+          )
+        // Write the source row so a concurrent serializable resolution sees the
+        // new child or must retry, even if its snapshot predates this insert.
+        await tx.none('update contracts set data = data where id = $1', [
+          source.id,
+        ])
+      }
       if (linkedToContractId) {
         // The child does not exist yet. Lock the existing parent before any
         // inserts or funds move, then reread using a fresh statement snapshot.
-        await lockMarketLinkContracts(tx, [linkedToContractId])
         const parent = await getLinkParentCandidate(tx, linkedToContractId)
         const linkError = getLinkParentError(parent)
         if (linkError) throw new APIError(400, linkError)
@@ -333,7 +380,7 @@ export async function createMarketHelper(body: Body, auth: AuthedUser) {
       )
         throw new APIError(400, 'Question must close in the future')
 
-      if (linkedToContractId) {
+      if (linkedToContractId || condition) {
         try {
           await lockMarketLinkFundingUser(tx, providerId)
         } catch (error: unknown) {
@@ -442,6 +489,7 @@ export async function createMarketHelper(body: Body, auth: AuthedUser) {
         })
         if (childError) throw new APIError(400, childError)
       }
+      if (condition) contract.condition = condition
       const nativeColumns = nativeContractColumnsArray.filter(
         (column) => column !== 'data'
       )
