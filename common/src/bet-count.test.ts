@@ -1,4 +1,42 @@
-import { BET_COUNT_CAP, getTradesTitle, isBetCountCapped } from './bet-count'
+import {
+  BET_COUNT_CAP,
+  BET_COUNT_TIMEOUT_MS,
+  getTradesTitle,
+  isBetCountCapped,
+  resolveWithin,
+} from './bet-count'
+
+describe('resolveWithin', () => {
+  beforeEach(() => {
+    jest.useFakeTimers()
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  test('returns the value in time and clears the timer', async () => {
+    const result = resolveWithin(Promise.resolve(42), BET_COUNT_TIMEOUT_MS)
+    await expect(result).resolves.toBe(42)
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
+  test('returns undefined at the time limit', async () => {
+    const pending = new Promise<never>(() => {})
+    const result = resolveWithin(pending, BET_COUNT_TIMEOUT_MS)
+    jest.advanceTimersByTime(BET_COUNT_TIMEOUT_MS - 1)
+    expect(jest.getTimerCount()).toBe(1)
+    jest.advanceTimersByTime(1)
+    await expect(result).resolves.toBeUndefined()
+  })
+
+  test('passes the rejection through and clears the timer', async () => {
+    const error = new Error('count failed')
+    const result = resolveWithin(Promise.reject(error), BET_COUNT_TIMEOUT_MS)
+    await expect(result).rejects.toBe(error)
+    expect(jest.getTimerCount()).toBe(0)
+  })
+})
 
 describe('isBetCountCapped', () => {
   test('a count below the cap is exact', () => {

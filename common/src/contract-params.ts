@@ -34,6 +34,7 @@ import {
   getSortedAnswers,
   sortAnswers,
 } from './answer'
+import { BET_COUNT_TIMEOUT_MS, resolveWithin } from './bet-count'
 import { getBetPointsAndLatestBetTime, getTotalBetCount } from './bets'
 import { MarketContract } from './contract'
 import { getDashboardsToDisplayOnContract } from './supabase/dashboards'
@@ -87,12 +88,12 @@ export async function getContractParams(
         contractId: contract.id,
       }).then((res) => res.count)
     )
-  // The page is worth more than this one number: if the count still fails
-  // after the retries, the page is built without it.
-  const betCount = async () =>
-    retryUnAuthedApi(contractSlug, 'bets count', () =>
-      getTotalBetCount(contract.id)
-    ).catch(() => undefined)
+  // The API timeout can take the whole page build budget. Try the count
+  // once and build without it if it fails or takes more than 20 seconds.
+  const betCount = () =>
+    resolveWithin(getTotalBetCount(contract.id), BET_COUNT_TIMEOUT_MS).catch(
+      () => undefined
+    )
   const includeRedemptions =
     isMultiCpmm(contract) && contract.shouldAnswersSumToOne
   const [
