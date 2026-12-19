@@ -20,6 +20,7 @@ import { MNX_LINK_LOCATIONS } from 'common/perps/mnx-cta'
 import { MnxDashboard, perpConfigFields } from 'common/perps/management'
 import { randomStringRegex } from 'common/util/random'
 import type { BrowsePersonalization } from 'common/browse-personalization'
+import type { CommoditiesData } from 'common/commodities'
 import type { AiHubData } from 'common/ai-hub'
 import { MAX_ANSWER_LENGTH, type Answer } from 'common/answer'
 import { coerceBoolean, contentSchema } from 'common/api/zod-types'
@@ -5212,6 +5213,14 @@ export const API = (_apiTypeCheck = {
     cache: 'public, max-age=60, stale-while-revalidate=60',
     props: z.object({}).strict(),
     returns: {} as AiHubData,
+  },
+  'get-commodities': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: false,
+    cache: 'public, max-age=60, stale-while-revalidate=60',
+    props: z.object({}).strict(),
+    returns: {} as CommoditiesData,
   },
   'get-shop-stats': {
     method: 'GET',
