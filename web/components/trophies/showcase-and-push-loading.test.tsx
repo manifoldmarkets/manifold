@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import type { ComponentProps, ReactNode } from 'react'
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import {
   EMPTY_STARTER_STATS,
   getHeldTrophyTitles,
@@ -8,7 +13,12 @@ import {
   PUSH_BONUS_MILESTONE,
   TrophyClaim,
 } from 'common/trophies'
-import type { UserTrophies } from 'web/hooks/use-user-trophies'
+import type { PrivateUser, User } from 'common/user'
+import { getLocalOnlyUserId, setLocalOnlyUserId } from 'common/util/api'
+import { formatMoney } from 'common/util/format'
+import * as layout from 'web/components/layout/modal'
+import { type UserTrophies, useUserTrophies } from 'web/hooks/use-user-trophies'
+import * as api from 'web/lib/api/api'
 
 // The app shell imports the site logo through Next's asset loader.
 const svgLoader = require.extensions['.svg']
@@ -16,7 +26,7 @@ require.extensions['.svg'] = () => undefined
 const { getTrophyBadges } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./profile-showcase') as typeof import('./profile-showcase')
-const { shouldHidePushReward } =
+const { PushNotificationsModal, shouldHidePushReward } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('web/components/push-notifications-modal') as typeof import('web/components/push-notifications-modal')
 if (svgLoader) require.extensions['.svg'] = svgLoader
@@ -104,3 +114,84 @@ test('the push prompt hides mana after a trophy refresh fails', () => {
     true
   )
 })
+
+// React DOM only needs event targets here. The portal is stubbed below.
+function mountPrompt(element: JSX.Element) {
+  Object.assign(globalThis, {
+    window: Object.assign(new EventTarget(), { HTMLIFrameElement: class {} }),
+    document: new EventTarget(),
+  })
+  const container = Object.assign(new EventTarget(), {
+    nodeType: 1,
+    tagName: 'DIV',
+    ownerDocument: document,
+  })
+  const root = createRoot(container as HTMLElement)
+  flushSync(() => root.render(element))
+  return () => {
+    root.unmount()
+    Reflect.deleteProperty(globalThis, 'window')
+    Reflect.deleteProperty(globalThis, 'document')
+  }
+}
+
+for (const paid of [true, false]) {
+  const outcome = paid ? 'already paid' : 'still eligible'
+  test(`a read started before the push prompt opens cannot decide the offer (${outcome})`, async (t) => {
+    const user = {
+      id: `push-owner-${paid}`,
+      bonusEligibility: 'verified',
+    } as User
+    const previousUser = getLocalOnlyUserId()
+    setLocalOnlyUserId(user.id)
+    t.after(() => setLocalOnlyUserId(previousUser))
+    t.mock.method(Date, 'now', () => Date.UTC(2027, 0, 1))
+
+    const reads: ((data: UserTrophies) => void)[] = []
+    t.mock.method(api, 'api', (path: string) => {
+      if (path !== 'get-user-trophies') return Promise.resolve()
+      return new Promise<UserTrophies>((resolve) => reads.push(resolve))
+    })
+    function Navigation() {
+      useUserTrophies(user.id)
+      return (
+        <PushNotificationsModal
+          user={user}
+          privateUser={{ id: user.id } as PrivateUser}
+          totalNotifications={10}
+        />
+      )
+    }
+
+    // Capture every open render, including the gap between the two reads.
+    const frames: ReactNode[] = []
+    let setOpen!: (open: boolean) => void
+    t.mock.method(
+      layout,
+      'Modal',
+      (props: ComponentProps<typeof layout.Modal>) => {
+        setOpen = props.setOpen!
+        if (props.open) frames.push(props.children)
+        return null
+      }
+    )
+    t.after(mountPrompt(<Navigation />))
+    await setImmediate()
+    assert.equal(reads.length, 1)
+    flushSync(() => setOpen(true))
+    assert.equal(reads.length, 1)
+
+    // Navigation's snapshot predates any claim made in another session.
+    reads[0](trophies())
+    await setImmediate()
+    const markup = () => renderToStaticMarkup(<>{frames}</>)
+    assert.match(markup(), /Enable push notifications/)
+    assert.ok(!markup().includes(formatMoney(500)), 'offered the stale prize')
+    assert.equal(reads.length, 2)
+    reads[1](trophies({ rewarded: paid ? [PUSH_BONUS_MILESTONE] : [] }))
+    // Let the store notify subscribers, then let React commit the refresh flag.
+    await setImmediate()
+    await setImmediate()
+    assert.equal(markup().includes(formatMoney(500)), !paid)
+  })
+}

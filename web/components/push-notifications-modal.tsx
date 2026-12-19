@@ -24,7 +24,11 @@ import { useNativeMessages } from 'web/hooks/use-native-messages'
 import { nativeToWebMessageType } from 'common/native-message'
 import { MesageTypeMap } from 'common/native-message'
 import { useEvent } from 'client-common/hooks/use-event'
-import { type UserTrophies, useUserTrophies } from 'web/hooks/use-user-trophies'
+import {
+  type UserTrophies,
+  refreshUserTrophies,
+  useUserTrophies,
+} from 'web/hooks/use-user-trophies'
 
 export function PushNotificationsModal(props: {
   privateUser: PrivateUser
@@ -113,18 +117,41 @@ export function PushNotificationsModal(props: {
   // Once Getting Started launches, the bonus ends and turning push on earns
   // Stay in the Loop instead.
   const getsTrophy = starterTrophiesLaunched()
-  // Read fresh each time the prompt opens. A stale or failed read could
-  // promise mana the claim won't pay.
+  // Wait for a read that started after the prompt opened before showing
+  // the amount. A read already in flight may predate a claim.
   const readTrophies = open && getsTrophy && !privateUser.pushToken
   const { trophies, loading, error } = useUserTrophies(
-    readTrophies ? user.id : undefined
+    readTrophies ? user.id : undefined,
+    'if-stale',
+    Infinity
   )
+  const [readSinceOpen, setReadSinceOpen] = useState(false)
+  useEffect(() => {
+    if (!readTrophies) return
+    let ignore = false
+    refreshUserTrophies(user.id).then(
+      () => {
+        if (!ignore) setReadSinceOpen(true)
+      },
+      () => undefined
+    )
+    // Closing, a new push token or another account starts over.
+    return () => {
+      ignore = true
+      setReadSinceOpen(false)
+    }
+  }, [readTrophies, user.id])
+
   const bonusEligible =
     hasFullBonusAccess(user) && !getsTrophy && !privateUser.pushToken
   const reward = privateUser.pushToken
     ? 0
     : getsTrophy
-    ? shouldHidePushReward({ trophies, loading, error })
+    ? shouldHidePushReward({
+        trophies,
+        loading: loading || !readSinceOpen,
+        error,
+      })
       ? 0
       : getStayInTheLoopMana(user)
     : bonusEligible
