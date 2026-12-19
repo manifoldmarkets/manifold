@@ -145,6 +145,7 @@ import { getFreeLoanAvailable } from './get-free-loan-available'
 import { getGroup } from './get-group'
 import { getGroups } from './get-groups'
 import { getHeadlines, getPoliticsHeadlines } from './get-headlines'
+import { getHome } from './get-home'
 import { getLeaderboard } from './get-leaderboard'
 import { getLeagues } from './get-leagues'
 import { getManaSupply } from './get-mana-supply'
@@ -457,6 +458,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'get-interesting-groups-from-views': getInterestingGroupsFromViews,
   leagues: getLeagues,
   markets: getMarkets,
+  'get-home': getHome,
   'search-markets': searchMarketsLite,
   'search-markets-full': searchMarketsFull,
   'recent-markets': getRecentMarkets,

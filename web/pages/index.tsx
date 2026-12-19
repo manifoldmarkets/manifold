@@ -1,12 +1,28 @@
+import { GetServerSidePropsContext } from 'next'
+import dynamic from 'next/dynamic'
+
+import { HomeSkeleton } from 'web/components/home-landing/home-skeleton'
+import { useHomeLanding } from 'web/hooks/use-home-landing'
 import { redirectIfLoggedIn } from 'web/lib/firebase/server-auth'
 import BrowsePage from './browse'
 
-export const getServerSideProps = redirectIfLoggedIn('/home', async (_) => {
-  return {
-    props: {},
-  }
-})
+const HomeLanding = dynamic(
+  () =>
+    import('web/components/home-landing/home-landing').then(
+      (m) => m.HomeLanding
+    ),
+  { loading: HomeSkeleton }
+)
+
+const redirectToHome = redirectIfLoggedIn('/home')
+export const getServerSideProps = async (ctx: GetServerSidePropsContext) =>
+  ctx.query.home === 'preview' ? { props: {} } : redirectToHome(ctx)
 
 export default function Index() {
-  return <BrowsePage />
+  const assignment = useHomeLanding()
+  if (!assignment) return <HomeSkeleton />
+  if (!assignment.showHome) return <BrowsePage />
+  return (
+    <HomeLanding enrollment={assignment.enrollment} fallback={<BrowsePage />} />
+  )
 }
