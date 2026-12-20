@@ -9,7 +9,6 @@ export type ReplaySettings = {
   crowd: Crowd
   showFeed: boolean
   linger: boolean
-  showEvents: boolean
   tradeFocus: boolean
   profitFocus: boolean
 }
@@ -20,7 +19,6 @@ export const defaultSettings: ReplaySettings = {
   crowd: 'all',
   showFeed: true,
   linger: true,
-  showEvents: true,
   tradeFocus: false,
   profitFocus: false,
 }
@@ -33,7 +31,6 @@ const templates = {
     crowd: 'none',
     showFeed: false,
     linger: false,
-    showEvents: false,
   },
   trader: {
     ...defaultSettings,

@@ -80,6 +80,8 @@ export type Style = {
   enlargeSwitches: boolean
   smooth: boolean
   captions: Record<number, string>
+  labels?: Record<number, string>
+  labelHeights?: Record<number, number>
   credit?: string
   showFeed: boolean
 }
@@ -192,6 +194,24 @@ export class ReplayArt {
     width = 949,
     mid = false
   ) {
+    const wrap = this.titleLines(s, sz, rows, width)
+    const f = wrap.sz
+    wrap.lines.forEach((v, j) =>
+      this.text(
+        v,
+        mid ? 540 : 65,
+        y + (0.32 + (j - (wrap.lines.length - 1) / 2) * 1.045) * f,
+        f,
+        this.colors.ink,
+        460,
+        mid ? 'center' : 'left',
+        width,
+        true,
+        -0.042
+      )
+    )
+  }
+  titleLines(s: string, sz: number, rows: number, width: number) {
     const key = JSON.stringify([s, sz, rows, width])
     let wrap = this.layout.get(key)
     if (!wrap) {
@@ -217,21 +237,7 @@ export class ReplayArt {
       wrap = { sz, lines }
       this.layout.set(key, wrap)
     }
-    const f = wrap.sz
-    wrap.lines.forEach((v, j) =>
-      this.text(
-        v,
-        mid ? 540 : 65,
-        y + (0.32 + (j - (wrap!.lines.length - 1) / 2) * 1.045) * f,
-        f,
-        this.colors.ink,
-        460,
-        mid ? 'center' : 'left',
-        width,
-        true,
-        -0.042
-      )
-    )
+    return wrap
   }
   mark(x: number, y: number, w: number, color: string) {
     const c = this.c
@@ -348,6 +354,7 @@ export class Picture extends ReplayArt {
   readonly markers: ChartEvent[]
   private chart?: ChartTimeline
   private event?: ChartEvent
+  movingLabel?: { id: number; height?: number }
   reversedAt: Map<number, number>
   private markerTimes: number[]
   private elapsed = 0
@@ -835,7 +842,8 @@ export class Picture extends ReplayArt {
     const c = this.c,
       p = this.p
     const wide = p.crowd === 'none'
-    const x0 = wide ? 164 : 448,
+    const tagged = !wide && this.markers.length > 0 && !p.tape.answer
+    const x0 = wide ? 164 : tagged ? 68 : 448,
       x1 = 1001,
       y0 = y + 80
     const f = clamp((t - p.start) / (p.end - p.start))
@@ -907,7 +915,10 @@ export class Picture extends ReplayArt {
       y0,
       x0,
       x1,
-      (at) => x0 + ((x1 - x0) * (at - p.start)) / (p.end - p.start)
+      (at) => x0 + ((x1 - x0) * (at - p.start)) / (p.end - p.start),
+      undefined,
+      true,
+      tagged
     )
     for (const e of this.markers) {
       if (e.cursor > t) break
@@ -918,7 +929,7 @@ export class Picture extends ReplayArt {
       this.dot(px, py, 6, this.colors.ink)
     }
     if (this.event) {
-      const pulse = 1 - (1 - this.elapsed) ** 3
+      const pulse = 1 - (1 - clamp(this.elapsed)) ** 3
       this.line(x, y0 - height - 6, x, y0 + 4, this.colors.accent + '88', 2.5)
       this.dot(x, ey, 18 + 23 * pulse, this.colors.accent + '28')
       this.dot(x, ey, 19, this.colors.ink)
@@ -1296,65 +1307,62 @@ export class Picture extends ReplayArt {
     const x = 67 + 945 * progress
     this.line(x, y - 47, x, y + 5, this.colors.ink, 3)
   }
-  eventCard(e: ChartEvent) {
-    const { paper, accent } = this.colors
-    const { elapsed } = this
-    // The underlying log must be completely covered before any note text
-    // appears, including when the pause ends or the film is scrubbed.
-    const edge = Math.min(elapsed, 1 - elapsed)
-    const backdrop = ease(edge / 0.065)
-    const opacity = ease((edge - 0.065) / 0.095)
+  eventCard(e: ChartEvent, duration: number) {
+    const { c, elapsed } = this
+    const { dial, rule, slate, accent } = this.colors
+    const enter = ease(elapsed / Math.min(0.14, duration * 0.24))
+    const leave = ease((duration - elapsed) / Math.min(0.2, duration * 0.28))
     const caption = this.style.captions[e.id]?.trim() || e.caption
-    // With a taller crowd, share the footer between the signature and note.
-    if (
-      !this.style.showFeed &&
-      (this.feature || !this.p.board || this.p.crowd === 'none')
-    ) {
-      this.with(backdrop, () => {
-        this.c.fillStyle = paper
-        this.c.fillRect(0, 1070, 1080, 180)
-      })
-      this.with(opacity, () => {
-        this.signature(1170)
-        this.c.translate(345, 0)
-        this.title(caption, 1158, 41, 3, 605)
-      })
-      return
-    }
-    this.with(backdrop, () => {
-      const c = this.c
-      c.fillStyle = paper
-      const offset = 905 - this.feedTop
-      c.translate(0, -offset)
-      c.fillRect(0, 901, 1080, 352 + offset)
-      this.line(64, 905, 1016, 905, this.colors.rule)
-      this.with(opacity, () => {
-        c.translate(0, 12 * (1 - ease(elapsed / 0.19)))
-        this.signature(963)
-        const odds =
-          e.price != null ? eventOdds(this.p.tape.market, e.price) : ''
-        if (e.answer) {
-          this.text(
-            this.shorten(e.answer, 415, 34, 580),
-            823,
-            963,
-            34,
-            accent,
-            580,
-            'right',
-            415
-          )
-          this.text(odds, 1011, 963, 35, accent, 690, 'right', 172)
-        } else {
-          this.cap('Chart note', 1011, 963, 25, accent, 'right')
-        }
-        this.title(
-          caption,
-          1106 + offset / 2,
-          offset > 0 ? 70 : offset < 0 ? 49 : 57,
-          3
+    const stamp =
+      day(e.time) + '   ' + formatTime.format(e.time) + ' ' + zone(e.time)
+    const quote = e.price == null ? '' : eventOdds(this.p.tape.market, e.price)
+    const { lines, sz } = this.titleLines(caption, 64, 3, 790)
+    const h = 158 + lines.length * sz * 1.045
+    this.with(enter * leave, () => {
+      c.fillStyle = '#080C252b'
+      c.fillRect(0, 0, 1080, 1350)
+      c.translate(540, 675 + 20 * (1 - enter) - 10 * (1 - leave))
+      const scale = 0.94 + 0.06 * pop(elapsed, 290, 25)
+      c.scale(scale, scale)
+      c.translate(-540, -h / 2)
+      c.save()
+      c.shadowColor = '#080C253d'
+      c.shadowBlur = 48
+      c.shadowOffsetY = 15
+      c.beginPath()
+      c.roundRect(96, 0, 888, h, 32)
+      c.fillStyle = dial
+      c.fill()
+      c.restore()
+      c.strokeStyle = rule
+      c.lineWidth = 2
+      c.stroke()
+      this.dot(154, 57, 9, accent)
+      this.text(stamp, 179, 68, 34, slate, 540, 'left', 408)
+      if (e.answer)
+        this.text(
+          this.shorten(e.answer, quote ? 168 : 330, 32, 570),
+          quote ? 765 : 938,
+          68,
+          32,
+          accent,
+          570,
+          'right',
+          quote ? 168 : 330
         )
-      })
+      if (quote)
+        this.text(
+          quote,
+          938,
+          70,
+          40,
+          accent,
+          670,
+          'right',
+          e.answer ? 158 : 320
+        )
+      this.line(144, 99, 936, 99, rule)
+      this.title(caption, h / 2 + 38, 64, 3, 790, true)
     })
   }
   focusedOdds(t: number, idx: number, quote: number, now: number) {
@@ -1487,6 +1495,7 @@ export class Picture extends ReplayArt {
     }
     if (p.crowd === 'none') return this.focusedOdds(t, idx, q, now)
     const cut = p.tape.answer
+    const tagged = this.markers.length > 0 && !cut
     let y = 381
     if (cut) {
       this.text(cut.text, 66, 317, 40, this.colors.accent, 597, 'left', 947)
@@ -1495,12 +1504,12 @@ export class Picture extends ReplayArt {
     this.text(
       this.event ? eventOdds(m, q) : priceLabel(m, this.readout?.(t) ?? q),
       59,
-      y + 41,
-      this.event ? 108 : cut ? 132 : 152,
+      tagged ? 347 : y + 41,
+      tagged ? 82 : this.event ? 108 : cut ? 132 : 152,
       this.colors.accent,
       602,
       'left',
-      356,
+      tagged ? 238 : 356,
       false,
       -0.063
     )
@@ -1509,14 +1518,23 @@ export class Picture extends ReplayArt {
     const swing = p.swing && idx >= p.swing.from && idx <= p.swing.to
     this.cap(
       stock ? 'Share price' : numeric ? 'Forecast' : 'YES chance',
-      68,
-      y + 87,
-      24,
+      tagged ? 315 : 68,
+      tagged ? 341 : y + 87,
+      tagged ? 22 : 24,
       swing ? this.colors.accent : this.colors.slate,
       'left',
-      342
+      tagged ? 154 : 342
     )
-    this.text(day(now), 444, y - 43, 46, this.colors.ink, 645, 'left', 315)
+    this.text(
+      day(now),
+      tagged ? 495 : 444,
+      y - 43,
+      tagged ? 43 : 46,
+      this.colors.ink,
+      645,
+      'left',
+      tagged ? 266 : 315
+    )
     this.text(
       formatTime.format(now),
       915,
@@ -1528,7 +1546,8 @@ export class Picture extends ReplayArt {
       139
     )
     this.cap(zone(now), 1011, y - 44, 27, this.colors.slate, 'right', 78)
-    this.graph(t, idx, q, y + 8)
+    if (tagged) this.graph(t, idx, q, 410, 92)
+    else this.graph(t, idx, q, y + 8)
     const fy = this.style.showFeed ? 0 : 116
     this.line(
       64,
@@ -1585,7 +1604,7 @@ export class Picture extends ReplayArt {
     this.ticks(t, 1301)
   }
   draw(at: number) {
-    const { time: t, index, elapsed } = chartFrame(this.chart, at)
+    const { time: t, index, elapsed, card } = chartFrame(this.chart, at)
     this.event = this.chart?.events[index]
     this.elapsed = elapsed
     const p = this.p,
@@ -1602,7 +1621,7 @@ export class Picture extends ReplayArt {
         : end > 0.44
         ? 'Market replay'
         : this.event
-        ? 'Chart event ' + (index + 1) + ' / ' + this.chart!.events.length
+        ? 'Marker ' + (index + 1) + ' / ' + this.chart!.events.length
         : this.feature && this.style.mode
         ? modes[this.style.mode]
         : turn
@@ -1618,7 +1637,7 @@ export class Picture extends ReplayArt {
     this.with(ease((start - 0.43) / 0.57) * (1 - ease(end / 0.59)), () => {
       c.translate(0, 45 * (1 - start - end))
       this.body(t, i)
-      if (this.event) this.eventCard(this.event)
+      if (card && !this.movingLabel) this.eventCard(card.event, card.duration)
     })
     this.with(ease((end - 0.44) / 0.56), () => {
       c.translate(0, 47 * (1 - end))

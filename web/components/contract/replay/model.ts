@@ -654,7 +654,7 @@ export function highlightTime(p: Plan, index: number): number {
     // Seeking a highlighted trade should land on its feed row, even when
     // a chart note shares its timestamp.
     const at = highlightTime(p.chart.base, index)
-    return at + upper(p.chart.cursors, at)
+    return at + p.chart.delays[upper(p.chart.cursors, at)]
   }
   const time = p.moments[index]
   const next = p.feed[upper(p.feed, index)]

@@ -1,3 +1,4 @@
+import { labelPositions, labelY } from './event-lines'
 import { test } from 'node:test'
 import { defaultSettings, matchesTemplate, replayTemplates } from './templates'
 import { profitAxis, spotlightProfit } from './spotlight-profit'
@@ -18,12 +19,15 @@ import {
   captionFor,
   chartEvents,
   chartFrame,
+  markerTimeAt,
+  markerRange,
+  markerPreview,
   eventOdds,
   filmTime,
   withChartEvents,
   type ChartNote,
 } from './chart-events'
-import { day, formatTime, zone } from './pacific'
+import { day, formatTime, zone, pacificInstants, pacificInput } from './pacific'
 import { detectStory, StoryMusic } from './story'
 import { bounds } from './crowd'
 import {
@@ -92,7 +96,6 @@ test('templates open on market history and each selects a distinct, complete lay
   const preset = (key: string) => cards.find((t) => t.id === key)!.settings
   assert.equal(preset('trader').mode, 'spotlight')
   assert.equal(preset('trader').profitFocus, true)
-  assert.equal(preset('quick').showEvents, false)
   assert.equal(preset('quick').cut, '20')
   assert.equal(preset('quick').crowd, 'none')
   assert.equal(preset('quick').showFeed, false)
@@ -1254,10 +1257,101 @@ test('chart events use historical quotes through that instant and skip unrelated
   assert.ok(events[2].cursor > p.moments[0] && events[2].cursor < p.moments[1])
   assert.equal(withChartEvents(p, []), p)
 })
+test('Pacific marker input works across time zones, missing hours and repeated hours', () => {
+  const winter = Date.parse('2026-12-20T08:00:00Z')
+  assert.equal(pacificInput(winter), '2026-12-20T00:00:00')
+  assert.deepEqual(pacificInstants('2026-12-20T00:00'), [winter])
+  assert.deepEqual(pacificInstants('2026-07-04T12:20:03'), [
+    Date.parse('2026-07-04T19:20:03Z'),
+  ])
+  assert.deepEqual(pacificInstants('2026-03-08T02:30'), [])
+  assert.deepEqual(pacificInstants('2026-11-01T01:23'), [
+    Date.parse('2026-11-01T08:23Z'),
+    Date.parse('2026-11-01T09:23Z'),
+  ])
+  assert.deepEqual(pacificInstants(''), [])
+})
+test('moving pop-ups use the historical quote without changing the clock, audio or trade times', () => {
+  const p = makePlan(tape(m, [bet(1), bet(2), bet(3)]), 20)
+  const events = chartEvents(p, [note(-1, 1250), note(1, 1320), note(-2, 2000)])
+  const film = withChartEvents(p, events)
+  assert.equal(film.length, p.length)
+  assert.equal(film.moments, p.moments)
+  assert.deepEqual(tradeCues(film, true), tradeCues(p, true))
+  for (const event of events) {
+    const at = markerPreview(film, event)
+    const frame = chartFrame(film.chart, at)
+    assert.equal(frame.index, -1)
+    assert.equal(frame.card?.event, event)
+    assert.equal(frame.time, at)
+    assert.equal(filmTime(film, at), at)
+  }
+  assert.equal(chartFrame(film.chart, events[0].cursor - 0.01).card, undefined)
+  assert.equal(chartFrame(film.chart, events[1].cursor).card?.event, events[1])
+  assert.equal(chartFrame(film.chart, events[2].cursor + 1.81).card, undefined)
+  assert.equal(withChartEvents(p, events, 'line'), p)
+})
+test('mixed marker holds keep moving cues, hidden cards and big trade jumps in sync', () => {
+  const p = makePlan(tape(m, [bet(1), bet(2, { amount: 150 }), bet(3)]), 20)
+  const events = chartEvents(p, [
+    note(-1, 1100),
+    note(2, 1500),
+    note(-3, 2000),
+    note(-4, 2500),
+  ])
+  const film = withChartEvents(p, events, 2, { 2: 0, [-3]: 3, [-4]: 'line' })
+  assert.equal(film.length, p.length + 5)
+  assert.deepEqual(film.moments, [
+    p.moments[0],
+    p.moments[1] + 2,
+    p.moments[2] + 5,
+  ])
+  assert.equal(highlightTime(film, 1), highlightTime(p, 1) + 5)
+  assert.equal(filmTime(film, events[3].cursor), events[3].cursor + 5)
+  assert.equal(
+    chartFrame(film.chart, markerPreview(film, events[3])).card,
+    undefined
+  )
+  for (const fps of [30, 60]) {
+    const counts = [0, 0, 0]
+    for (let i = 0; i < film.length * fps; i++) {
+      const at = i / fps
+      const frame = chartFrame(film.chart, at)
+      if (frame.index >= 0) {
+        counts[frame.index]++
+        assert.equal(frame.card?.event, events[frame.index])
+        assert.equal(markerTimeAt(film, at, events), events[frame.index].time)
+      } else assert.ok(Math.abs(filmTime(film, frame.time) - at) < 1e-8)
+    }
+    assert.deepEqual(counts, [2 * fps, 0, 3 * fps])
+  }
+})
+test('marker playhead matches the displayed trade or note through quiet gaps and the closing card', () => {
+  const t = tape({ ...m, closeTime: 99999 }, [
+    bet(1, { createdTime: 1234 }),
+    bet(2),
+    bet(3),
+  ])
+  t.loaded = 5000
+  const p = makePlan(t, 20)
+  const events = chartEvents(p, [note(-1, 1728), note(-2, 5000)])
+  const film = withChartEvents(p, events)
+  assert.deepEqual(markerRange(film), { start: 1, end: 5000 })
+  assert.equal(markerTimeAt(film, 0, events), 1)
+  assert.equal(markerTimeAt(film, p.moments[0], events), 1234)
+  assert.equal(markerTimeAt(film, events[0].cursor, events), 1728)
+  assert.equal(markerTimeAt(film, p.end, events), 5000)
+  assert.equal(chartFrame(film.chart, film.end + 0.3).card, undefined)
+  assert.equal(
+    markerRange(makePlan({ ...t, market: { ...m, resolutionTime: 4100 } }, 20))
+      .end,
+    4100
+  )
+})
 test('one second per note including coincident notes, at 30 and 60 fps, without losing a trade or misplacing its sound', () => {
   const p = makePlan(tape(m, [bet(1), bet(2, { amount: 150 }), bet(3)]), 20)
   const events = chartEvents(p, [note(2, 1500), note(1, 1500), note(3, 2000)])
-  const film = withChartEvents(p, events)
+  const film = withChartEvents(p, events, 1)
   assert.equal(film.length, p.length + 3)
   assert.equal(chartFrame(film.chart, highlightTime(film, 1)).index, -1)
   assert.deepEqual(
@@ -1739,7 +1833,15 @@ test('match commentary requires a game with known kickoff and recognized score n
   assert.equal(elapsedClock(999, 1000), 'Pre-match')
   assert.equal(elapsedClock(1000 + 91 * 60000 + 23000, 1000), '+91:23')
 })
-test('short event labels survive on the chart, and long notes leave just the mark', () => {
+test('label height scales within the chart, keeping clear of both edges', () => {
+  assert.equal(labelY(350, 490, 22, 100), 350)
+  assert.equal(labelY(350, 490, 22, 0), 456)
+  assert.equal(labelY(350, 490, 22, 50), 403)
+  assert.equal(labelY(50, 75, 22, 10), 50)
+  assert.equal(labelY(0, 300, 22, 111), 0)
+  assert.equal(labelY(0, 300, 22, -5), 266)
+})
+test('long notes get automatic tags and nearby labels stay inside the plot', () => {
   assert.equal(compactNote("⚽ France 2–1 (67')"), '⚽ 2–1')
   assert.equal(
     compactNote('↩️ VAR: Argentina goal disallowed → 0–1'),
@@ -1748,8 +1850,16 @@ test('short event labels survive on the chart, and long notes leave just the mar
   assert.equal(compactNote('Kickoff'), 'Kickoff')
   assert.equal(
     compactNote('Long explanation of why the pricing suddenly changed'),
-    ''
+    'Long explanation…'
   )
+  assert.equal(compactNote('Clay Riemann response'), 'Clay Riemann…')
+  const tags = [68, 561, 630, 715, 844, 871, 874, 1000].map((px) => ({
+    px,
+    w: 106,
+  }))
+  const xs = labelPositions(tags, 68, 1001)
+  assert.ok(xs[0] >= 68 && xs.at(-1)! + 106 <= 1001)
+  assert.ok(xs.slice(1).every((x, i) => x - xs[i] >= 116))
   assert.equal(compactNote('https://test.org'), '')
 })
 test('a numeric spotlight spans traders across buckets even when history follows just one', () => {

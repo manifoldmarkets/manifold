@@ -476,7 +476,7 @@ export class StoryPicture {
     pic.text(stamp, 65, 332, 38, ink, 584, 'left', 520)
     const currentScore = this.scores.findLast((e) => e.cursor <= t)
     const score = currentScore && goal(currentScore.caption)
-    const scoreTime = event && goal(event.caption)?.minute
+    const scoreTime = event && event.id === currentScore?.id && score?.minute
     const label =
       selected === 'match'
         ? scoreTime

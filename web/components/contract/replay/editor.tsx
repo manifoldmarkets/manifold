@@ -4,6 +4,7 @@ import {
   ChevronDownIcon,
   AdjustmentsIcon,
   FilmIcon,
+  FlagIcon,
   LinkIcon,
   RefreshIcon,
   ShareIcon,
@@ -16,6 +17,7 @@ import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Button } from 'web/components/buttons/button'
 import { TraderChooser, useTrader } from './trader-chooser'
 import { TemplatePicker } from './template-picker'
+import { LabelHeight, ReplayMarkers, useReplayMarkers } from './replay-markers'
 import {
   defaultSettings,
   replayTemplates,
@@ -34,11 +36,10 @@ import ShortToggle from 'web/components/widgets/short-toggle'
 import { useUser } from 'web/hooks/use-user'
 import { db } from 'web/lib/supabase/db'
 import {
-  chartEvents,
   chartFrame,
-  eventOdds,
+  markerPreview,
+  markerTimeAt,
   filmTime,
-  withChartEvents,
   type ChartNote,
 } from './chart-events'
 import { copyToClipboard } from 'web/lib/util/copy'
@@ -90,8 +91,10 @@ const clock = (n: number) =>
 const hasWebAudio = typeof AudioContext !== 'undefined'
 function runtime(plan: Plan, cut: string) {
   const total = clock(plan.length) + ' total'
-  if (plan.chart)
-    return total + ' · ' + plan.chart.events.length + 's for chart events'
+  if (plan.chart && plan.length > plan.chart.base.length)
+    return (
+      total + ' · ' + (plan.length - plan.chart.base.length) + 's for markers'
+    )
   if (!plan.all && plan.length > Number(cut))
     return total + ' · includes extra transitions'
   return total
@@ -101,8 +104,6 @@ const problem = (e: unknown) =>
 const field =
   'bg-canvas-0 border-ink-300 text-ink-900 mt-1 block w-full min-w-0 rounded-lg border px-2 py-2 text-sm font-normal'
 const row = 'flex items-center justify-between gap-2'
-const toggle =
-  'rounded border-ink-300 text-primary-500 focus:ring-primary-500 h-4 w-4'
 let face: Promise<FontFace> | undefined
 function loadTypeface() {
   if (!face)
@@ -359,11 +360,10 @@ function usePreview(
       ) {
         const frame = chartFrame(old.chart, at.current)
         const id = old.chart?.events[frame.index]?.id
-        const next = plan.chart?.events.findIndex((e) => e.id === id) ?? -1
-        at.current =
-          next >= 0
-            ? plan.chart!.starts[next] + frame.elapsed
-            : filmTime(plan, frame.time)
+        const next = plan.chart?.events.find((e) => e.id === id)
+        at.current = next
+          ? markerPreview(plan, next)
+          : filmTime(plan, frame.time)
       } else if (
         old?.tape === plan.tape &&
         old.length === plan.length &&
@@ -435,6 +435,7 @@ function usePreview(
     loop()
   }
   return {
+    at,
     canvas,
     slider,
     counter,
@@ -630,16 +631,8 @@ function Studio({
     : contract.outcomeType === 'MULTIPLE_CHOICE' && options.length > 1
   const [theme, setTheme] = useState(defaultTheme)
   const [settings, setSettings] = useState<ReplaySettings>(defaultSettings)
-  const {
-    mode,
-    cut,
-    showFeed,
-    linger,
-    showEvents,
-    crowd,
-    tradeFocus,
-    profitFocus,
-  } = settings
+  const { mode, cut, showFeed, linger, crowd, tradeFocus, profitFocus } =
+    settings
   const adjust = (patch: Partial<ReplaySettings>) =>
     setSettings((current) => ({ ...current, ...patch }))
   const canMatch =
@@ -658,8 +651,6 @@ function Studio({
   const answer = view.answer?.id ?? ''
   const [fps, setFps] = useState(60)
   const [smooth, setSmooth] = useState(true)
-  const [hidden, setHidden] = useState<Set<number>>(new Set())
-  const [captions, setCaptions] = useState<Record<number, string>>({})
   const [showLastTrade, setShowLastTrade] = useState(false)
   const showPeople = crowd !== 'none' || showFeed || active === 'spotlight'
   const [identities, setIdentities] = useState(true)
@@ -739,18 +730,9 @@ function Studio({
       matchStart,
     ]
   )
-  const events = useMemo(
-    () => (base && notes ? chartEvents(base, notes) : []),
-    [base, notes]
-  )
-  const selectedEvents = useMemo(
-    () => events.filter((e) => !hidden.has(e.id)),
-    [events, hidden]
-  )
-  const plan = useMemo(
-    () => (base && showEvents ? withChartEvents(base, selectedEvents) : base),
-    [base, showEvents, selectedEvents]
-  )
+  const markers = useReplayMarkers(base, notes)
+  const { plan, scores, selected: selectedEvents, captions, labels } = markers
+  const { labelHeights, position } = markers
   const story = useMemo(() => plan && detectStory(plan), [plan])
   const market = source?.market ?? contract
   const trades = data?.trades ?? []
@@ -761,7 +743,10 @@ function Studio({
       a.text,
       a.shortText ?? '',
     ]),
-    ...selectedEvents.map((e) => captions[e.id] || e.caption),
+    ...selectedEvents.flatMap((e) => [
+      captions[e.id] || e.caption,
+      labels[e.id] || '',
+    ]),
   ])
   const { flags, flagsLoading } = useFlagImages(flagSetKey)
   const style = useMemo(
@@ -773,13 +758,15 @@ function Studio({
       profitFocus: active === 'spotlight' && profitFocus,
       showLastTrade,
       markers: selectedEvents,
-      scores: events,
+      scores,
       tradeFocus:
         active === 'history' && tradeFocus && crowd === 'none' && showFeed,
       noBubbles: crowd === 'none',
       theme,
       smooth: smooth && hasPercent(market),
       captions,
+      labels,
+      labelHeights,
       private: !identities,
       credit: identities && credit ? username : undefined,
       enlargeSwitches: crowd !== 'none' && identities && enlargeSwitches,
@@ -794,7 +781,7 @@ function Studio({
       trader.profit,
       profitFocus,
       selectedEvents,
-      events,
+      scores,
       tradeFocus,
       crowd,
       identities,
@@ -807,9 +794,12 @@ function Studio({
       smooth,
       market,
       captions,
+      labels,
+      labelHeights,
     ]
   )
   const {
+    at,
     canvas,
     slider,
     counter,
@@ -826,6 +816,26 @@ function Studio({
     seek(time)
     canvas.current?.scrollIntoView({ block: 'nearest' })
   }
+  // Repaint only the current frame during a drag. Rebuilding all the
+  // participant paths and chart data per pointer event is expensive.
+  useEffect(() => {
+    const frame = picture.current
+    if (!frame || (!position && !frame.movingLabel)) return
+    frame.movingLabel = position
+    redraw()
+  }, [position, picture, plan, style, redraw])
+  const playhead = () => {
+    stopSample()
+    pause()
+    return markerTimeAt(plan!, at.current, selectedEvents)
+  }
+  // Seek after usePreview has rebuilt the frame using the new marker list.
+  useEffect(() => {
+    if (markers.jump.current == null || !plan) return
+    const event = selectedEvents.find((e) => e.id === markers.jump.current)
+    markers.jump.current = undefined
+    if (event) previewAt(markerPreview(plan, event))
+  })
   const [switchAt, setSwitchAt] = useState<number>()
   const updateSwitch = useCallback(() => {
     const pic = picture.current
@@ -1124,10 +1134,10 @@ function Studio({
               (style.title || market.question)
             }
             role="img"
-            onClick={rendering || !plan ? undefined : playVideo}
+            onClick={rendering || !plan || position ? undefined : playVideo}
             className={
               'aspect-[4/5] w-full max-w-[min(100%,34dvh)] shadow-lg md:max-w-[clamp(12rem,calc(80dvh-18rem),100%)]' +
-              (plan ? ' cursor-pointer' : '')
+              (plan && !position ? ' cursor-pointer' : '')
             }
           />
         </div>
@@ -1155,7 +1165,8 @@ function Studio({
           )
         ) : (
           <>
-            <div className={row + ' mt-3 text-sm'}>
+            {position && <LabelHeight markers={markers} />}
+            <div className={position ? 'hidden' : row + ' mt-3 text-sm'}>
               <button
                 className="bg-primary-600 hover:bg-primary-700 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white"
                 onClick={playVideo}
@@ -1191,6 +1202,19 @@ function Studio({
                 className="text-ink-700 whitespace-nowrap text-xs tabular-nums"
                 ref={counter}
               />
+              <button
+                type="button"
+                className="text-primary-600 hover:bg-primary-50 flex h-9 w-8 shrink-0 items-center justify-center rounded-lg"
+                title="Add marker at playhead"
+                aria-label="Add marker at playhead"
+                disabled={rendering}
+                onClick={() => {
+                  if (markers.draft) markers.setOpen(true)
+                  else markers.edit(playhead())
+                }}
+              >
+                <FlagIcon className="h-5 w-5" aria-hidden />
+              </button>
             </div>
             {!hasWebAudio && (sound.track !== 'none' || sound.effects) && (
               <p className="text-ink-600 mt-1 text-center text-xs">
@@ -1225,7 +1249,7 @@ function Studio({
         </div>
         <fieldset
           ref={controls}
-          disabled={rendering}
+          disabled={rendering || !!position}
           className="min-w-0 scroll-mt-1 space-y-3"
         >
           <TemplatePicker
@@ -1304,10 +1328,24 @@ function Studio({
               setOn={(linger) => adjust({ linger })}
             />
           </div>
+          {plan && (
+            <ReplayMarkers
+              markers={markers}
+              plan={plan}
+              playhead={playhead}
+              preview={previewAt}
+              showLabels={
+                !plan.board ||
+                active !== 'history' ||
+                (crowd === 'none' &&
+                  !showFeed &&
+                  (plan.tape.book?.answers.length ?? 0) <= 3)
+              }
+            />
+          )}
           {notes === null && (
             <p role="status" className="text-ink-600 text-xs">
-              Chart events couldn't load. Reopen the editor to retry, or export
-              without them.
+              Market notes couldn’t load. You can still add replay markers.
             </p>
           )}
 
@@ -1501,18 +1539,6 @@ function Studio({
                     }}
                   />
                 )}
-                {!!events.length && (
-                  <Setting
-                    label="Pause for chart events"
-                    on={showEvents}
-                    setOn={(showEvents) => adjust({ showEvents })}
-                    hint={
-                      showEvents && selectedEvents.length
-                        ? '+' + selectedEvents.length + 's'
-                        : undefined
-                    }
-                  />
-                )}
               </div>
               <label className="flex items-center justify-between gap-3 font-medium">
                 Frame rate
@@ -1526,95 +1552,6 @@ function Studio({
                 </select>
               </label>
 
-              {!!events.length && plan && (
-                <details className="text-sm">
-                  <summary className="cursor-pointer font-medium">
-                    Edit chart events · {selectedEvents.length} of{' '}
-                    {events.length}
-                  </summary>
-                  <p className="text-ink-600 mt-2 text-xs">
-                    {showEvents
-                      ? 'Each event adds one second.'
-                      : 'Only markers will show.'}{' '}
-                    Keep captions short. Edits apply only to this replay.
-                  </p>
-                  <div className="mt-2 space-y-3 p-1 text-xs">
-                    {events.map((event, i) => {
-                      const j = selectedEvents.indexOf(event)
-                      return (
-                        <div key={event.id}>
-                          <div className={row}>
-                            <label className="flex items-center gap-2">
-                              <input
-                                className={toggle}
-                                type="checkbox"
-                                checked={j >= 0}
-                                aria-label={'Include event ' + (i + 1)}
-                                onChange={(e) => {
-                                  const next = new Set(hidden)
-                                  if (e.target.checked) next.delete(event.id)
-                                  else next.add(event.id)
-                                  setHidden(next)
-                                }}
-                              />
-                              {day(event.time)} ·{' '}
-                              {formatTime.format(event.time)} {zone(event.time)}
-                            </label>
-                            <button
-                              type="button"
-                              aria-label={'View event ' + (i + 1)}
-                              disabled={j < 0}
-                              className="text-primary-600 font-medium disabled:opacity-40"
-                              onClick={() => {
-                                stopSample()
-                                if (j >= 0) {
-                                  seek(
-                                    plan.chart
-                                      ? plan.chart.starts[j] + 0.5
-                                      : event.cursor
-                                  )
-                                  canvas.current?.scrollIntoView({
-                                    block: 'nearest',
-                                  })
-                                }
-                              }}
-                            >
-                              View
-                            </button>
-                          </div>
-                          {(event.answer || event.price != null) && (
-                            <p className="text-ink-600 mt-1 truncate">
-                              {[
-                                event.answer && plainLabel(event.answer),
-                                event.price != null
-                                  ? eventOdds(market, event.price)
-                                  : undefined,
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
-                          )}
-                          <input
-                            type="text"
-                            aria-label={'Event ' + (i + 1) + ' caption'}
-                            maxLength={105}
-                            className={field}
-                            value={captions[event.id] ?? event.caption}
-                            placeholder={event.caption}
-                            disabled={j < 0}
-                            onChange={(e) =>
-                              setCaptions({
-                                ...captions,
-                                [event.id]: e.target.value,
-                              })
-                            }
-                          />
-                        </div>
-                      )
-                    })}
-                  </div>
-                </details>
-              )}
               {showPeople && (
                 <div className="border-ink-200 border-t pt-1">
                   <Setting
@@ -1925,6 +1862,11 @@ function Studio({
             Checking market profit…
           </p>
         )}
+        {markers.draft && (
+          <p className="text-ink-600 mt-2 text-xs" role="status">
+            Save or cancel your marker before exporting.
+          </p>
+        )}
         {plan && flagsLoading && !loading && (
           <p className="text-ink-600 mt-3 text-xs" role="status">
             Loading flags…
@@ -1959,7 +1901,14 @@ function Studio({
           ) : (
             <Button
               className="min-h-[44px] w-full gap-2"
-              disabled={!plan || loading || flagsLoading || trader.pending}
+              disabled={
+                !plan ||
+                loading ||
+                flagsLoading ||
+                trader.pending ||
+                !!position ||
+                !!markers.draft
+              }
               color="indigo"
               onClick={download}
             >

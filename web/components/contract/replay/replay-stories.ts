@@ -172,11 +172,14 @@ export function compactNote(text: string) {
   const score = goal(text)
   if (score) return (score.reversed ? 'VAR ' : '⚽ ') + score.score
   const clean = text.trim().replace(/\s+/g, ' ')
-  return Array.from(clean).length <= 19 &&
-    !clean.endsWith('…') &&
-    !/https?:|www\./i.test(clean)
-    ? clean
-    : ''
+  if (/https?:|www\./i.test(clean)) return ''
+  const chars = Array.from(clean)
+  if (chars.length <= 19) return clean
+  const first = chars.slice(0, 18).join('')
+  const words = (
+    chars[18] === ' ' ? first : first.replace(/\s+\S*$/, '')
+  ).replace(/\s+(is|on|a|the|to|of|by|in|at|for|and)$/i, '')
+  return (words || first).trimEnd() + '…'
 }
 // Spend a larger share of the running time on the selected story without
 // rearranging executions or replacing the original prices.
