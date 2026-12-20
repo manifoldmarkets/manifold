@@ -1,9 +1,4 @@
-import {
-  answerLabel,
-  capacity,
-  type BoardFrame,
-  type Ranked,
-} from './leaderboard'
+import { answerLabel, capacity, type BoardFrame } from './leaderboard'
 import { clamp, lerp, num, priceLabel } from './model'
 import type { Picture } from './picture'
 
@@ -19,22 +14,18 @@ const placeRows = (frame: BoardFrame, bottom: number) => {
 }
 function placeFaces(rows: ReturnType<typeof placeRows>, pic: Picture) {
   const anonymous = pic.style.private
-  const all = pic.p.crowd === 'all'
   const points = new Map<
     string,
     { x: number; y: number; r: number; id: string; color: number }
   >()
   for (const [id, row] of rows) {
     const people =
-      anonymous && !all && pic.style.showFeed
-        ? row.people.slice(-5)
-        : row.people
+      anonymous && pic.style.showFeed ? row.people.slice(-5) : row.people
     if (!people.length) continue
-    const more = all && row.count > people.length
     const cols = Math.min(people.length, pic.style.showFeed ? 7 : 8)
     const lines = Math.ceil(people.length / cols)
     const height = Math.min(116, row.gap * 0.73)
-    const width = more ? 166 : 266
+    const width = 266
     const r = Math.min(
       29,
       height / (lines * 2.08),
@@ -56,34 +47,6 @@ function placeFaces(rows: ReturnType<typeof placeRows>, pic: Picture) {
     })
   }
   return points
-}
-
-// The narrow strip next to each group of portraits holds the remaining
-// supporters, one dot per person, including on high-volume answers.
-function supportingDots(
-  pic: Picture,
-  row: Ranked & { y: number; gap: number },
-  color: string
-) {
-  const n = row.count - row.people.length
-  if (n <= 0) return
-  const height = Math.min(112, row.gap * 0.7)
-  const rows = Math.max(1, Math.ceil(Math.sqrt((n * height) / 88)))
-  const cols = Math.ceil(n / rows)
-  const step = Math.min(11, height / rows, 88 / cols)
-  const c = pic.c
-  c.beginPath()
-  for (let i = 0; i < n; i++) {
-    const x =
-      668 - step * ((i % cols) + 0.5 + 0.38 * (Math.floor(i / cols) % 2))
-    const y =
-      row.y - row.gap * 0.055 + (Math.floor(i / cols) - (rows - 1) / 2) * step
-    const r = step * 0.38
-    c.moveTo(x + r, y)
-    c.arc(x, y, r, 0, 2 * Math.PI)
-  }
-  c.fillStyle = color
-  c.fill()
 }
 
 export function drawBoard(
@@ -135,7 +98,6 @@ export function drawBoard(
     const color = colors.series[row.color % colors.series.length]
     const showCount = pic.p.crowd === 'all' && (a.count || b.count)
     if (showCount) {
-      supportingDots(pic, row, color)
       // A small person glyph keeps the supporter total distinct from the quote.
       const cy = row.y - row.gap * 0.055
       const text = num(row.count)
@@ -201,29 +163,49 @@ export function drawBoard(
       pic.dot(125 + direction * 10 * h, markerY, 7 * h, color)
     }
   }
-  const before = placeFaces(from, pic),
-    after = placeFaces(to, pic)
-  const faces = [...new Set([...before.keys(), ...after.keys()])]
-  const switched = (uid: string) =>
-    before.has(uid) &&
-    after.has(uid) &&
-    before.get(uid)?.id !== after.get(uid)?.id
-  faces.sort((a, b) => Number(switched(a)) - Number(switched(b)))
-  for (const uid of faces) {
-    const old = before.get(uid),
-      next = after.get(uid)
-    const a = old ?? next!,
-      b = next ?? old!
-    const h = switched(uid) ? Math.sin(Math.PI * phase) : 0
-    const x = lerp(a.x, b.x, u) - h * 37
-    const y = lerp(a.y, b.y, u) - h * 20
-    const r =
-      lerp(a.r, b.r, u) *
-        (old ? (next ? 1 : 1 - ease(phase * 2)) : ease(phase * 2 - 1)) +
-      h * 9
-    if (h > 0.01)
-      pic.dot(x, y, r + 4 * h, colors.series[b.color % colors.series.length])
-    pic.face(uid, x, y, r)
+  if (pic.holders) {
+    const lanes = new Map<
+      string,
+      { x: number; y: number; color: string; alpha: number }
+    >()
+    for (const id of new Set([...from.keys(), ...to.keys()])) {
+      const old = from.get(id),
+        next = to.get(id)
+      const a = old ?? next!,
+        b = next ?? old!
+      lanes.set(id, {
+        x: 714,
+        y: lerp(a.y - a.gap * 0.055, b.y - b.gap * 0.055, u),
+        color: colors.series[b.color % colors.series.length],
+        alpha: old ? (next ? 1 : 1 - u) : u,
+      })
+    }
+    pic.holders.draw(pic, t, lanes)
+  } else {
+    const before = placeFaces(from, pic),
+      after = placeFaces(to, pic)
+    const faces = [...new Set([...before.keys(), ...after.keys()])]
+    const switched = (uid: string) =>
+      before.has(uid) &&
+      after.has(uid) &&
+      before.get(uid)?.id !== after.get(uid)?.id
+    faces.sort((a, b) => Number(switched(a)) - Number(switched(b)))
+    for (const uid of faces) {
+      const old = before.get(uid),
+        next = after.get(uid)
+      const a = old ?? next!,
+        b = next ?? old!
+      const h = switched(uid) ? Math.sin(Math.PI * phase) : 0
+      const x = lerp(a.x, b.x, u) - h * 37
+      const y = lerp(a.y, b.y, u) - h * 20
+      const r =
+        lerp(a.r, b.r, u) *
+          (old ? (next ? 1 : 1 - ease(phase * 2)) : ease(phase * 2 - 1)) +
+        h * 9
+      if (h > 0.01)
+        pic.dot(x, y, r + 4 * h, colors.series[b.color % colors.series.length])
+      pic.face(uid, x, y, r)
+    }
   }
   const caption =
     (frame.total > capacity ? num(frame.total) + ' answers · ' : '') +

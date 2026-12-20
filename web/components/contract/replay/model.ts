@@ -6,7 +6,13 @@ import {
   type Snapshot,
 } from './crowd'
 import type { Bet as MarketBet } from 'common/bet'
-import { boardFrames, type BoardFrame, type Book } from './leaderboard'
+import { holderTracks, timeCrossings, type Holders } from './holders'
+import {
+  boardFrames,
+  favoriteLanes,
+  type BoardFrame,
+  type Book,
+} from './leaderboard'
 export type Answer = {
   createdTime?: number
   shortText?: string
@@ -465,6 +471,7 @@ export type Plan = {
   linger: boolean
   tape: Tape
   board?: BoardFrame[]
+  holders?: Holders
   counts: { yes: number; no: number }[]
   swing?: Swing
   length: number
@@ -570,8 +577,8 @@ export function makePlan(
     swing = turningPoint(t)
   if (!valid(seconds) || seconds < 12 || !n)
     throw Error('Choose a longer film and a market with trades.')
-  const start = 2.7,
-    length = Math.max(
+  const start = 2.7
+  let length = Math.max(
       seconds,
       all ? Math.ceil(n / 18 + 9 + Math.min(n, 9) * 0.8) : 0
     ),
@@ -648,6 +655,36 @@ export function makePlan(
     const dt = moments[0] - start - 0.59
     for (let i = 0; i < n; i++) moments[i] -= dt * (1 - i / (n - 1))
   }
+  const counts: Plan['counts'] = []
+  const net = new Map<string, number>()
+  let yes = 0,
+    no = 0
+  const lanes = t.book
+    ? favoriteLanes(t.book, ts)
+    : ts.map((e) => {
+        const before = net.get(e.uid) ?? 0
+        const after = before + signed(e)
+        net.set(e.uid, after)
+        yes += Number(after > 0.01) - Number(before > 0.01)
+        no += Number(after < -0.01) - Number(before < -0.01)
+        counts.push({ yes, no })
+        return after > 0.01 ? 'YES' : after < -0.01 ? 'NO' : undefined
+      })
+  const holders = crowd === 'all' ? holderTracks(ts, lanes) : undefined
+  if (holders) {
+    const extra = timeCrossings(
+      holders,
+      moments,
+      start,
+      end,
+      fixed,
+      (i) =>
+        (stars.has(i) ? hold : 0) +
+        (swing && (i === swing.from || i === swing.to) ? pause : 0)
+    )
+    length += extra
+    end += extra
+  }
   const feed: number[] = []
   for (let i = 0; i < n; i++) {
     const old = feed.at(-1)
@@ -682,11 +719,28 @@ export function makePlan(
   )
   for (const i of marks)
     path.push([(moments[i] - start) / (end - start), ts[i].price])
-  const snaps: Snapshot[] = [
-      { at: start - 0.2, points: new Map(), dots: [0, 0] },
-    ],
-    net = new Map<string, number>()
-  const counts: Plan['counts'] = []
+  const snaps: Snapshot[] = [{ at: start - 0.2, points: new Map() }]
+  // Give the cover, featured orders and switching accounts first access
+  // to the portrait budget. Motion works independently of photo availability.
+  const cast = holders
+    ? [
+        ...new Set([
+          ...ids,
+          ...holders.people.slice(0, 23).map((h) => h.id),
+          // Spread available photos through the crowd as it grows. The
+          // earliest accounts occupy the center of the grid for the longest.
+          ...holders.people
+            .slice(23, 720)
+            .filter((h) => hash(h.id) % 7 === 2)
+            .map((h) => h.id),
+          ...feed.map((i) => ts[i].uid),
+          ...holders.people
+            .filter((h) => h.moves.some((m) => m.crossing))
+            .map((h) => h.id),
+          ...holders.people.map((h) => h.id),
+        ]),
+      ]
+    : undefined
   if (t.book) {
     const board = boardFrames(
       t.book,
@@ -696,7 +750,8 @@ export function makePlan(
       start,
       end,
       crowd,
-      showFeed
+      showFeed,
+      lanes
     )
     const extra = Math.max(0, Math.ceil(board.at(-1)!.at + 0.73 - end - 1e-6))
     // Budget image downloads by screen time across the whole replay. A
@@ -709,11 +764,12 @@ export function makePlan(
     const portraits = [...appearances.keys()].sort(
       (a, b) => appearances.get(b)! - appearances.get(a)!
     )
-    const selected = [
+    const selected = cast ?? [
       ...new Set([...ids, ...portraits, ...ts.slice(0, 23).map((e) => e.uid)]),
     ]
     return {
       tape: t,
+      holders,
       crowd,
       linger,
       showFeed,
@@ -732,7 +788,28 @@ export function makePlan(
       all,
     }
   }
-  const selected = selection(t, portraitLimit(crowd, showFeed, t.count))
+  if (holders && cast)
+    return {
+      tape: t,
+      holders,
+      crowd,
+      linger,
+      showFeed,
+      counts,
+      swing,
+      length,
+      start,
+      end,
+      moments,
+      feed,
+      stars,
+      selected: cast,
+      snaps,
+      path,
+      activity,
+      all,
+    }
+  const selected = selection(t, portraitLimit(showFeed))
   for (const id of ids) {
     if (selected.includes(id)) continue
     const j = selected.findLastIndex((s) => !ids.has(s))
@@ -747,29 +824,20 @@ export function makePlan(
   cutoff.add(Math.max(0, upper(moments, start + 0.12) - 1))
   for (let s = start + 0.45; s < end; s += 0.51)
     cutoff.add(Math.max(0, upper(moments, s) - 1))
-  let yes = 0,
-    no = 0
+  const current = new Map<string, string | undefined>()
   for (const [i, e] of ts.entries()) {
-    const before = net.get(e.uid) ?? 0
-    const after = before + signed(e)
-    net.set(e.uid, after)
-    yes += Number(after > 0.01) - Number(before > 0.01)
-    no += Number(after < -0.01) - Number(before < -0.01)
-    counts.push({ yes, no })
+    current.set(e.uid, lanes[i])
     if (!cutoff.has(i)) continue
     const points = new Map<string, Point>()
-    const dots: [number, number] = [0, 0]
     for (const side of [1, -1]) {
-      const active = selected.filter((id) => (net.get(id) ?? 0) * side > 0.01)
-      if (crowd === 'all') {
-        if (side === 1) dots[0] = yes - active.length
-        else dots[1] = no - active.length
-      }
+      const active = selected.filter(
+        (id) => current.get(id) === (side === 1 ? 'YES' : 'NO')
+      )
       placeCrowd(active, side, snaps.at(-1)!.points, points, showFeed)
     }
     const at = moments[i] + (moments[i] < start + 0.16 ? 0.06 : 0.18)
     if (snaps.length > 1 && at - snaps.at(-1)!.at < 0.16) snaps.pop()
-    snaps.push({ at, points, dots })
+    snaps.push({ at, points })
   }
   return {
     tape: t,

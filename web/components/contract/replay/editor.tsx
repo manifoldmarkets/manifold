@@ -185,7 +185,7 @@ function usePreview(
         old.length === plan.length &&
         !initial.current
       ) {
-        if (old.linger !== plan.linger) {
+        if (old.linger !== plan.linger || old.crowd !== plan.crowd) {
           const i = upper(old.moments, at.current) - 1
           if (i >= 0 && at.current < old.end)
             at.current = highlightTime(plan, i)
@@ -364,7 +364,7 @@ function Studio({
   const [fps, setFps] = useState(60)
   const [showFeed, setFeed] = useState(true)
   const [linger, setLinger] = useState(true)
-  const [crowd, setCrowd] = useState<Crowd>('representative')
+  const [crowd, setCrowd] = useState<Crowd>('all')
   const [identities, setIdentities] = useState(true)
   const [sound, setSound] = useState<Sound>({ track: 'score', effects: true })
   const sample = useRef<{ pause: () => void }>()
@@ -566,6 +566,7 @@ function Studio({
       .finally(() => {
         if (!signal.aborted) {
           picture.current?.discs.clear()
+          picture.current?.smallDiscs.clear()
           redraw()
           setNote('')
           setLoading(false)
@@ -584,6 +585,7 @@ function Studio({
     setLoading(false)
     setNote('')
     picture.current?.discs.clear()
+    picture.current?.smallDiscs.clear()
     redraw()
   }
   const download = async () => {
@@ -826,12 +828,6 @@ function Studio({
             <p className="text-ink-600 text-xs">
               All {pendingAnswers.length} answers are ranked. The top three stay
               on screen while the other ranks rotate.
-              {plan &&
-                !all &&
-                plan.length > Number(cut) &&
-                ' Extended to ' +
-                  clock(plan.length) +
-                  ' so every answer appears.'}
             </p>
           )}
           <div className="grid grid-cols-5 gap-3">
@@ -882,6 +878,12 @@ function Studio({
                 num(trades.length) +
                 ' bet log entries.'
               : 'All trades count toward the replay.'}
+            {plan &&
+              !all &&
+              plan.length > Number(cut) &&
+              ' Extended to ' +
+                clock(plan.length) +
+                ' to fit all switches and visible answers.'}
           </p>
           <label className={row}>
             Linger on large trades
@@ -930,12 +932,12 @@ function Studio({
             <p className="text-ink-600 mt-1 text-xs">
               {crowd === 'all'
                 ? board && !answer
-                  ? 'One bubble per holder on each visible row. Small dots fill in the crowd.'
-                  : 'One bubble per current holder. Large crowds use faces and dots.'
+                  ? 'Equal-size bubbles follow holders between visible answers.'
+                  : 'One equal-size bubble per holder. Every side change is animated.'
                 : board && !answer
                 ? 'A sample of profiles for each answer.'
                 : 'Up to ' +
-                  portraitLimit(crowd, showFeed, 0) +
+                  portraitLimit(showFeed) +
                   ' profiles. Everyone counts toward the totals.'}
             </p>
           </div>
@@ -1070,7 +1072,7 @@ function Studio({
                     num(stats.total) +
                     ' accounts. '
                   : ''}
-                Missing images use initials or numbers.
+                Missing images use initials, numbers or colored dots.
               </p>
             )}
             {identities && stats.total > 280 && !loading && !extra && (

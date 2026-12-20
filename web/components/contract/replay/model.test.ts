@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import { detectStory, StoryMusic } from './story'
-import { bounds, dotField } from './crowd'
+import { bounds } from './crowd'
+import { currentMove, uniformGrid } from './holders'
 import { rate, tradeCues, TradeSounds } from './sound'
 import assert from 'node:assert/strict'
 import { boardResult, capacity } from './leaderboard'
@@ -639,15 +640,17 @@ test('250 one-sided positions fit the available space with or without the log', 
   )
   for (const showFeed of [true, false]) {
     const p = makePlan(t, 20, false, { crowd: 'all', showFeed })
-    const last = p.snaps.at(-1)!
-    assert.equal(last.points.size, 250)
-    assert.deepEqual(last.dots, [0, 0])
-    const { y, height } = bounds(showFeed)
+    assert.equal(p.holders?.people.length, 250)
+    const { height } = bounds(showFeed)
+    const { cells, steps } = uniformGrid(438, height, 250, 126)
+    const pitch = steps.at(-1)!
     const coords = new Set<string>()
-    for (const pos of last.points.values()) {
-      assert.ok(Number.isFinite(pos.r) && pos.r > 0)
-      assert.ok(pos.x - pos.r > 40 && pos.x + pos.r < 530)
-      assert.ok(Math.abs(pos.y - y) + pos.r <= height / 2)
+    for (const person of p.holders!.people) {
+      const spot = currentMove(person, p.end)!.to!
+      assert.equal(spot.lane, 'YES')
+      const pos = cells[spot.slot]
+      assert.ok((Math.abs(pos.x) + 0.452) * pitch <= 219)
+      assert.ok((Math.abs(pos.y) + 0.452) * pitch <= height / 2)
       coords.add(pos.x + ',' + pos.y)
     }
     assert.equal(coords.size, 250)
@@ -667,22 +670,19 @@ test('every active holder has exactly one face or dot after exits and side chang
   ])
   for (const showFeed of [true, false]) {
     const p = makePlan(t, 37, false, { crowd: 'all', showFeed })
-    const last = p.snaps.at(-1)!
-    const points = [...last.points.values()]
-    assert.equal(points.filter((x) => x.side === 1).length + last.dots[0], 1249)
+    const last = p
+      .holders!.people.map((person) => currentMove(person, p.end)?.to)
+      .filter(Boolean)
+    assert.equal(last.filter((pos) => pos?.lane === 'YES').length, 1249)
+    assert.equal(last.filter((pos) => pos?.lane === 'NO').length, 1250)
     assert.equal(
-      points.filter((x) => x.side === -1).length + last.dots[1],
-      1250
+      new Set(last.map((spot) => spot!.lane + spot!.slot)).size,
+      2499
     )
-    for (const n of last.dots) {
-      const field = dotField(n, showFeed)
-      assert.equal(field.dots.length, n)
-      assert.ok(field.dots.every((d) => d.distance <= 1 && d.distance > 0.65))
-    }
-    assert.equal(dotField(0, showFeed).dots.length, 0)
+    assert.equal(p.holders!.switches, 1)
   }
 })
-test('all mode on a leaderboard groups positive holders under one answer and expands with the log hidden', () => {
+test('all mode gives each positive holder a persistent identity on the leaderboard with and without the log', () => {
   const t = tape(multi, [
     ...Array.from({ length: 250 }, (_, i) => bet(i + 1, { answerId: 'x' })),
     bet(251, { userId: 'u12', answerId: 'y', shares: 24 }),
@@ -693,13 +693,24 @@ test('all mode on a leaderboard groups positive holders under one answer and exp
     const rows = p.board!.at(-1)!.rows
     const x = rows.find((r) => r.answer.id === 'x')!
     assert.equal(x.count, 249)
-    assert.equal(x.people.length, showFeed ? 14 : 24)
+    const people = p.holders!.people
+    assert.equal(
+      people.filter((h) => currentMove(h, p.end)?.to?.lane === 'x').length,
+      249
+    )
+    assert.equal(p.holders!.switches, 1)
     assert.equal(
       rows.reduce((s, r) => s + r.count, 0),
       250
     )
-    assert.ok(!x.people.includes('u12'))
-    assert.deepEqual(rows.find((r) => r.answer.id === 'y')?.people, ['u12'])
+    assert.equal(
+      currentMove(people.find((h) => h.id === 'u12')!, p.end)?.to?.lane,
+      'y'
+    )
+    assert.equal(
+      currentMove(people.find((h) => h.id === 'outsider')!, p.end)?.to,
+      undefined
+    )
   }
 })
 test('trade accents follow executed direction, distinguish the largest order and leave room for its tail', () => {
@@ -840,4 +851,99 @@ test('generated music stays sample-aligned when seeking, including across the co
   for (const i of [2, 0, 1])
     music.mix(check.subarray(i * rate, (i + 1) * rate), t + i, 0)
   assert.deepEqual(check, full)
+})
+
+test('round trips, closing and reopening, and repeat flips persist outside the representative sample', () => {
+  const history = Array.from({ length: 600 }, (_, i) => bet(i + 1))
+  const uid = 'u601'
+  const updates = [
+    bet(601, { userId: uid }),
+    // A small hedge leaves this wallet on YES.
+    bet(602, { userId: uid, outcome: 'NO', shares: 1 }),
+    bet(603, { userId: uid, outcome: 'NO', shares: 39 }),
+    // Close out, reopen NO and close again in the same burst.
+    bet(604, { userId: uid, outcome: 'NO', shares: -20, amount: -10 }),
+    bet(605, { userId: uid, outcome: 'NO' }),
+    bet(606, { userId: uid, outcome: 'NO', shares: -20, amount: -10 }),
+    bet(607, { userId: uid }),
+    bet(608, { userId: uid, outcome: 'NO', shares: 40 }),
+    bet(609, { userId: uid, shares: 40 }),
+  ]
+  const t = tape(m, [
+    ...history,
+    ...updates,
+    ...Array.from({ length: 600 }, (_, i) => bet(610 + i)),
+  ])
+  for (const showFeed of [false, true]) {
+    for (const linger of [false, true]) {
+      const p = makePlan(t, 20, false, { crowd: 'all', showFeed, linger })
+      const actor = p.holders!.people.find((h) => h.id === uid)!
+      const moves = actor.moves.filter((v) => v.crossing)
+      assert.equal(p.holders!.switches, 4)
+      assert.deepEqual(
+        moves.map((v) => [v.trade, v.from!.lane, v.to!.lane]),
+        [
+          [602, 'YES', 'NO'],
+          [606, 'NO', 'YES'],
+          [607, 'YES', 'NO'],
+          [608, 'NO', 'YES'],
+        ]
+      )
+      // Scrub backward and forward. A seek must find exactly the same mover.
+      for (const move of moves.reverse()) {
+        assert.equal(currentMove(actor, move.at + move.duration / 2), move)
+        assert.ok(move.at >= p.moments[move.trade] - 1e-6)
+        assert.ok(move.at - p.moments[move.trade] <= 0.161)
+        assert.ok(move.duration >= 2 / 30)
+      }
+      assert.equal(currentMove(actor, p.start), undefined)
+      assert.equal(currentMove(actor, p.end)?.to?.lane, 'YES')
+    }
+  }
+})
+test('a dense sequence of side changes gets screen time at both export rates', () => {
+  const t = tape(
+    m,
+    Array.from({ length: 351 }, (_, i) =>
+      bet(i + 1, {
+        userId: 'same',
+        outcome: i % 2 ? 'NO' : 'YES',
+        shares: i ? 40 : 20,
+      })
+    )
+  )
+  for (const all of [false, true]) {
+    const p = makePlan(t, 20, all, { crowd: 'all' })
+    assert.equal(p.holders!.switches, 350)
+    assert.ok(p.length > 20)
+    assert.ok(p.moments.every((v, i) => !i || v > p.moments[i - 1]))
+    const actor = p.holders!.people[0]
+    for (const move of actor.moves.filter((m) => m.crossing)) {
+      for (const fps of [30, 60]) {
+        const frame = Math.ceil(move.at * fps)
+        assert.equal(currentMove(actor, (frame + 1) / fps), move)
+        assert.ok((frame + 1) / fps < move.at + move.duration)
+      }
+      assert.ok(move.at + move.duration < p.end)
+    }
+    if (all) assert.equal(p.feed.length, t.trades.length)
+  }
+})
+test('all holders switch in a crowded board row even when the same answer leads both sampled frames', () => {
+  const users = Array.from({ length: 80 }, (_, i) => 'person' + i)
+  const rows = users.flatMap((userId, i) => [
+    bet(i + 1, { userId, answerId: 'x' }),
+    bet(i + 81, { userId, answerId: 'y', shares: 32 }),
+    bet(i + 161, { userId, answerId: 'x', shares: 28 }),
+  ])
+  const p = makePlan(tape(multi, rows), 20, false, { crowd: 'all' })
+  assert.equal(p.holders!.switches, 160)
+  for (const h of p.holders!.people) {
+    const flights = h.moves.filter((m) => m.crossing)
+    assert.deepEqual(
+      flights.map((v) => v.to!.lane),
+      ['y', 'x']
+    )
+    assert.ok(flights.every((m) => m.duration >= 2 / 30))
+  }
 })

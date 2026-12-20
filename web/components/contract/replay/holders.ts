@@ -1,0 +1,227 @@
+import type { Trade } from './model'
+
+type Place = { lane: string; slot: number }
+export type Move = {
+  trade: number
+  from?: Place
+  to?: Place
+  crossing: boolean
+  at: number
+  duration: number
+}
+export type Holder = { id: string; moves: Move[]; shade: number }
+export type Holders = {
+  people: Holder[]
+  previous: Int32Array
+  capacity: number[]
+  switches: number
+}
+
+// Keep one compact slot per active account. Removing someone vacates a slot
+// for the last person on that side, so each trade changes at most two tracks.
+// Remember the last non-flat position across selling out and buying back in.
+export function holderTracks(
+  trades: Trade[],
+  lanes: (string | undefined)[]
+): Holders {
+  const groups = new Map<string, Holder[]>()
+  const byId = new Map<string, Holder>()
+  const previous = new Int32Array(trades.length).fill(-1)
+  const capacity: number[] = []
+  const last = new Map<string, { place: Place; trade: number }>()
+  let largest = 0,
+    switches = 0
+  for (const [i, trade] of trades.entries()) {
+    const id = trade.uid
+    let person = byId.get(id)
+    if (!person) {
+      const hash = [...id].reduce(
+        (n, c) => Math.imul(n, 31) + c.charCodeAt(0),
+        0
+      )
+      person = { id, moves: [], shade: (hash >>> 0) % 7 }
+      byId.set(id, person)
+    }
+    const old = person.moves.at(-1)?.to
+    const next = lanes[i]
+    if (old?.lane !== next) {
+      if (old) {
+        const source = groups.get(old.lane)!
+        const tail = source.pop()!
+        if (tail !== person) {
+          source[old.slot] = tail
+          tail.moves.push({
+            trade: i,
+            from: tail.moves.at(-1)!.to,
+            to: old,
+            crossing: false,
+            at: 0,
+            duration: 0,
+          })
+        }
+      }
+      const prior = last.get(id)
+      const crossing = !!next && !!prior && prior.place.lane !== next
+      let to: Place | undefined
+      if (next) {
+        const dest = groups.get(next) ?? []
+        to = { lane: next, slot: dest.length }
+        dest.push(person)
+        groups.set(next, dest)
+        largest = Math.max(largest, dest.length)
+        if (crossing && prior) {
+          previous[i] = prior.trade
+          switches++
+        }
+        if (!prior || crossing) last.set(id, { place: to, trade: i })
+      }
+      if (old && prior) prior.place = old
+      person.moves.push({
+        trade: i,
+        from: old ?? (crossing ? prior?.place : undefined),
+        to,
+        crossing,
+        at: 0,
+        duration: 0,
+      })
+    }
+    capacity.push(largest)
+  }
+  return { people: [...byId.values()], previous, capacity, switches }
+}
+
+// Reserve at least two 30fps frames between successive flips by the SAME
+// account. Different people can cross concurrently. Scale only flexible
+// gaps, keeping every-trade minimums, highlight holds and the final card.
+export function timeCrossings(
+  h: Holders,
+  moments: number[],
+  start: number,
+  end: number,
+  fixed: number,
+  holds: (i: number) => number
+) {
+  // A short overlap in the flights of different traders is fine. Let one
+  // trader's repeat reversals queue for up to 160 ms before slowing the
+  // market itself. This avoids a single rapid sequence stretching the film.
+  const lag = 0.16
+  const minimum = 0.07
+  const flight = new Float64Array(moments.length)
+  let extra = 0
+  if (h.switches) {
+    const target = end - 0.73 - holds(moments.length - 1)
+    const floor = moments.map((_, i) => (i ? fixed + holds(i - 1) : 0))
+    const gaps = moments.map((at, i) =>
+      Math.max(0, at - (moments[i - 1] ?? start) - floor[i])
+    )
+    const trial = new Float64Array(moments.length)
+    const fit = (speed: number, gap: number) => {
+      let at = start
+      for (let i = 0; i < trial.length; i++) {
+        at += floor[i] + speed * gaps[i]
+        const prior = h.previous[i]
+        flight[i] = prior < 0 ? at : Math.max(at, flight[prior] + gap)
+        at = Math.max(at, flight[i] - lag)
+        trial[i] = at
+      }
+      return at
+    }
+    let separation = 0.115
+    if (fit(0, separation) > start + (target - start) * 0.52) separation = 0.072
+    if (fit(1, separation) > target + 1e-6) {
+      // In pathological markets the switches alone can outlast the cut.
+      extra = Math.max(0, Math.ceil(fit(0.045, separation) - target))
+      let lo = 0,
+        hi = 1
+      for (let j = 0; j < 22; j++) {
+        const mid = (lo + hi) / 2
+        if (fit(mid, separation) > target + extra) hi = mid
+        else lo = mid
+      }
+      fit(lo, separation)
+      for (let i = 0; i < trial.length; i++) moments[i] = trial[i]
+    }
+  }
+  for (const person of h.people) {
+    // A compaction while a person is in flight redirects their landing.
+    // It must never interrupt (or duplicate) the actual side change.
+    const path: Move[] = []
+    let lockedUntil = 0
+    for (const event of person.moves) {
+      const prev = path.at(-1)
+      // Closing and immediately reopening the same side may produce
+      // several events inside one frame. None may cancel a crossing.
+      event.at = Math.max(
+        lockedUntil,
+        event.crossing ? flight[event.trade] : moments[event.trade]
+      )
+      if (event.crossing) lockedUntil = event.at + minimum
+      if (
+        prev?.crossing &&
+        event.at - prev.at < 0.38 &&
+        event.to &&
+        !event.crossing &&
+        event.from
+      ) {
+        prev.to = event.to
+        continue
+      }
+      path.push(event)
+    }
+    for (const [i, event] of path.entries()) {
+      const maxTime = event.crossing ? 0.38 : 0.16
+      event.duration = Math.max(
+        0,
+        Math.min(maxTime, (path[i + 1]?.at ?? Infinity) - event.at)
+      )
+    }
+    person.moves = path
+  }
+  return extra
+}
+
+// Binary search keeps arbitrary seeks identical to a sequential export.
+export function currentMove(person: Holder, t: number) {
+  const a = person.moves
+  let lo = 0,
+    hi = a.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (a[mid].at <= t) lo = mid + 1
+    else hi = mid
+  }
+  return a[lo - 1] as Move | undefined
+}
+
+// Fill a rounded rectangle from the center out. Every lane uses the same
+// pitch at a given instant, regardless of its number of occupants.
+export function uniformGrid(
+  width: number,
+  height: number,
+  capacity: number,
+  maxStep: number
+) {
+  const aspect = width / height
+  const rows = Math.ceil(Math.sqrt(capacity / aspect)) + 2
+  const cols = Math.ceil(Math.sqrt(capacity * aspect)) + 2
+  const cells = []
+  for (let i = -rows; i <= rows; i++) {
+    for (let j = -cols; j <= cols; j++) {
+      const x = j + 0.5 * (i % 2),
+        y = i * Math.sqrt(0.75)
+      cells.push({ x, y, rank: (x / aspect) ** 4 + y ** 4 })
+    }
+  }
+  cells.sort((a, b) => a.rank - b.rank)
+  cells.length = Math.max(1, capacity)
+  let step = maxStep
+  const steps = cells.map(({ x, y }) => {
+    step = Math.min(
+      step,
+      width / (2 * Math.abs(x) + 1),
+      height / (2 * Math.abs(y) + 1)
+    )
+    return step
+  })
+  return { cells, steps }
+}

@@ -1,17 +1,12 @@
-// Portraits follow individual positions. The outer dots are interchangeable,
-// so a very busy market doesn't require a new image or object per holder per frame.
 export type Crowd = 'representative' | 'all'
 export type Point = { x: number; y: number; r: number; side: number }
 export type Snapshot = {
   at: number
   points: Map<string, Point>
-  dots: [number, number]
 }
 
-export function portraitLimit(mode: Crowd, log: boolean, traders: number) {
-  if (mode === 'representative') return log ? 72 : 144
-  // Keep the center legible once there are hundreds of tiny surrounding dots.
-  return traders > 500 ? (log ? 96 : 160) : 250
+export function portraitLimit(log: boolean) {
+  return log ? 72 : 144
 }
 
 export function bounds(log: boolean) {
@@ -39,22 +34,6 @@ const order = (log: boolean) =>
   lattice(bounds(log).height, 15).sort((a, b) => a.distance - b.distance)
 const compact = order(true),
   full = order(false)
-
-export function dotField(total: number, log: boolean) {
-  if (!total) return { radius: 0, dots: [] }
-  const { height } = bounds(log)
-  // Reserve the inner ellipse for faces. Fill from the outside in, leaving
-  // more room for portraits when the market is still small.
-  let step = Math.min(13, Math.sqrt((width * height * 0.455) / total))
-  for (;;) {
-    const dots = lattice(height, step).filter((p) => p.distance > 0.65)
-    if (dots.length >= total) {
-      dots.sort((a, b) => b.distance - a.distance)
-      return { radius: step * 0.39, dots: dots.slice(0, total) }
-    }
-    step *= 0.94
-  }
-}
 
 export function placeCrowd(
   ids: string[],

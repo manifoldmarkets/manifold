@@ -10,7 +10,8 @@ import {
   type Plan,
   type Trade,
 } from './model'
-import { bounds, center, dotField, type Point } from './crowd'
+import { bounds } from './crowd'
+import { HolderPicture } from './holder-picture'
 import { cache } from './market'
 import { MANIFOLD_LOGO_PATH } from 'web/components/icons/logo-icon'
 import { answerLabel, boardResult } from './leaderboard'
@@ -316,7 +317,7 @@ export class Picture extends ReplayArt {
   labels = new Map<string, string>()
   feedT: number[]
   snapT: number[]
-  fields: ReturnType<typeof dotField>[]
+  holders?: HolderPicture
   nameIds: Map<string, number>
   discs = new Map<
     string,
@@ -330,12 +331,8 @@ export class Picture extends ReplayArt {
       this.labels.set(a.id, answerLabel(a))
     this.feedT = p.feed.map((i) => p.moments[i])
     this.snapT = p.snaps.map((s) => s.at)
-    this.fields = [0, 1].map((i) =>
-      dotField(
-        p.snaps.reduce((max, s) => Math.max(max, s.dots[i]), 0),
-        style.showFeed
-      )
-    )
+    if (p.holders)
+      this.holders = new HolderPicture(p.holders, style.showFeed, !!p.board)
     this.nameIds = new Map(
       [...new Set(p.tape.trades.map((t) => t.uid))].map((id, i) => [id, i + 1])
     )
@@ -347,21 +344,31 @@ export class Picture extends ReplayArt {
       ? '@' + cache.get(id)!.name
       : 'Trader ' + num(this.nameIds.get(id) ?? 0)
   }
+  // Keep tiny thumbnails out of the high-resolution log/cover cache.
+  smallDiscs = new Map<
+    string,
+    { im: HTMLCanvasElement | undefined; canvas: HTMLCanvasElement }
+  >()
   face(id: string, x: number, y: number, r: number) {
     if (!(r > 1)) return
     const src = this.style.private ? undefined : cache.get(id)?.img
     const tag = String(this.style.private) + id
-    let disc = this.discs.get(tag)
+    const small = r < 24
+    const store = small ? this.smallDiscs : this.discs
+    let disc = store.get(tag)
     if (!disc || disc.im !== src) {
       const d = document.createElement('canvas')
-      d.width = d.height = 216
+      d.width = d.height = small ? 54 : 216
       const c = d.getContext('2d')!
+      if (small) c.scale(0.25, 0.25)
       c.translate(108, 103)
       c.beginPath()
       c.arc(0, 0, 84, 0, tau)
-      c.shadowColor = '#1922184a'
-      c.shadowBlur = 11
-      c.shadowOffsetY = 8
+      if (!this.holders || !small) {
+        c.shadowColor = '#1922184a'
+        c.shadowBlur = 11
+        c.shadowOffsetY = 8
+      }
       c.fillStyle = '#fff'
       c.fill()
       c.shadowColor = 'transparent'
@@ -392,9 +399,8 @@ export class Picture extends ReplayArt {
         c.fillText(label, 0, 26, 130)
       }
       disc = { im: src, canvas: d }
-      if (this.discs.size > 330)
-        this.discs.delete(this.discs.keys().next().value!)
-      this.discs.set(tag, disc)
+      if (!small && store.size > 330) store.delete(store.keys().next().value!)
+      store.set(tag, disc)
     }
     this.c.drawImage(
       disc.canvas,
@@ -694,28 +700,8 @@ export class Picture extends ReplayArt {
     if (mark)
       this.dot(x, ey, 27 + 6 * Math.cos(t * 7), this.colors.accent + '13')
   }
-  // Dots are drawn in a single path for each side. Fade only the newly
-  // occupied edge while the portrait group contracts to make room.
-  surround(index: number, count: number) {
-    const { dots, radius } = this.fields[index]
-    if (count < 0.01 || !dots.length) return 1
-    const { y } = bounds(this.style.showFeed)
-    const cx = center(index === 0 ? 1 : -1)
-    const color = index === 0 ? this.colors.yes : this.colors.no
-    const c = this.c
-    const n = Math.min(dots.length, Math.ceil(count))
-    c.fillStyle = color + 'B8'
-    c.beginPath()
-    for (let i = 0; i < n; i++) {
-      const pt = dots[i]
-      const r = radius * Math.min(1, count - i)
-      c.moveTo(cx + pt.x + r, y + pt.y)
-      c.arc(cx + pt.x, y + pt.y, r, 0, tau)
-    }
-    c.fill()
-    return lerp(1, dots[n - 1].distance - 0.085, clamp(count / 4))
-  }
   bubbles(t: number) {
+    if (this.holders) return this.holders.sides(this, t)
     const p = this.p,
       c = this.c
     const j = clamp(upper(this.snapT, t - 0.11), 1, p.snaps.length - 1)
@@ -727,18 +713,6 @@ export class Picture extends ReplayArt {
         Math.min(0.49, delta * 0.75)
     )
     const { y: middle, height } = bounds(this.style.showFeed)
-    const scales = [0, 1].map((i) =>
-      this.surround(i, lerp(prev.dots[i], cur.dots[i], ease(phase)))
-    )
-    const project = (point: Point) => {
-      const s = scales[point.side > 0 ? 0 : 1]
-      return {
-        x: lerp(center(point.side), point.x, s),
-        y: lerp(middle, point.y, s),
-        r: point.r * s,
-        side: point.side,
-      }
-    }
     const entries: Array<{
       id: string
       r: number
@@ -757,8 +731,8 @@ export class Picture extends ReplayArt {
       const old = prev.points.get(id),
         next = cur.points.get(id)
       if (!old && !next) continue
-      const a = project(old ?? next!),
-        b = project(next ?? old!)
+      const a = old ?? next!,
+        b = next ?? old!
       const w = clamp((phase - 0.15 * ((hash(id) % 43) / 43)) / 0.85)
       const u = ease(w),
         cross = a.side !== b.side,

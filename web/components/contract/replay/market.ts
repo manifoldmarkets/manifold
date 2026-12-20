@@ -205,13 +205,25 @@ export async function portraits(
   redraw: () => void,
   extended = false
 ) {
-  const roster = [
+  const allProfiles = [
     ...new Set([
       ...plan.selected,
       ...[...plan.stars].map((i) => plan.tape.trades[i].uid),
       ...plan.feed.map((i) => plan.tape.trades[i].uid),
     ]),
   ]
+  // A bubble exists for every public position even without a photo.
+  // Don't queue thousands of profile requests just to paint a dense crowd.
+  const roster = extended
+    ? allProfiles
+    : [
+        ...new Set([
+          ...allProfiles.slice(0, 280),
+          ...(plan.showFeed
+            ? plan.feed.map((i) => plan.tape.trades[i].uid)
+            : []),
+        ]),
+      ]
   const missing = roster.filter((id) => !profiles.has(id) && !prepared.has(id))
   for (let k = 0; k < missing.length; k += 55) {
     const query = new URLSearchParams()
@@ -261,5 +273,5 @@ export async function portraits(
   }
   await Promise.all(Array.from({ length: 8 }, work))
   const found = roster.filter((id) => cache.get(id)?.img).length
-  return { found, total: roster.length }
+  return { found, total: allProfiles.length }
 }

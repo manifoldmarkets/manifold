@@ -40,6 +40,18 @@ function favorite(net: Map<string, number>, book: Book) {
   return id
 }
 
+// Compute favorites at execution cadence before any leaderboard sampling.
+export function favoriteLanes(book: Book, trades: Trade[]) {
+  const net = new Map<string, Map<string, number>>()
+  return trades.map((e) => {
+    const id = e.answerId!
+    const position = net.get(e.uid) ?? new Map<string, number>()
+    position.set(id, (position.get(id) ?? 0) + e.shares * e.side)
+    net.set(e.uid, position)
+    return favorite(position, book)
+  })
+}
+
 export function answerLabel(a: Answer) {
   return a.shortText?.trim() || a.text.trim() || 'Unnamed answer'
 }
@@ -84,10 +96,10 @@ export function boardFrames(
   start: number,
   end: number,
   crowd: Crowd = 'representative',
-  showFeed = true
+  showFeed = true,
+  lanes = favoriteLanes(book, trades)
 ) {
-  const limit = crowd === 'all' ? (showFeed ? 14 : 24) : showFeed ? 7 : 12
-  const net = new Map<string, Map<string, number>>()
+  const limit = showFeed ? 7 : 12
   const pick = new Map<string, string>()
   const fans = new Map<string, Set<string>>()
   const prices = new Map(book.opening)
@@ -131,6 +143,7 @@ export function boardFrames(
     rows.map((row) => {
       const holders = fans.get(row.answer.id)
       if (!holders?.size) return row
+      if (crowd === 'all') return { ...row, count: holders.size }
       // Keep familiar faces through bursts of activity. Rotate in up to two
       // newcomers per sample, with extra slots for exits and actual switches.
       const prev = frames
@@ -157,12 +170,8 @@ export function boardFrames(
     previous.clear()
     while (i < trades.length && moments[i] <= at) {
       const e = trades[i++]
-      const id = e.answerId!
-      const position = net.get(e.uid) ?? new Map<string, number>()
-      position.set(id, (position.get(id) ?? 0) + e.shares * e.side)
-      net.set(e.uid, position)
       const prev = pick.get(e.uid),
-        next = favorite(position, book)
+        next = lanes[i - 1]
       if (prev === next) continue
       if (!previous.has(e.uid)) previous.set(e.uid, prev)
       if (prev) fans.get(prev)?.delete(e.uid)
@@ -215,7 +224,7 @@ export function boardFrames(
     rows = visible(rows)
     // Reserve a place for the same trader at both ends of a switch.
     const old = frames.at(-1)
-    if (old)
+    if (old && crowd !== 'all')
       for (const [uid, was] of previous) {
         const now = pick.get(uid)
         if (!was || !now || was === now) continue
