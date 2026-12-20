@@ -1,3 +1,4 @@
+import { MarketShareMenu } from './replay/share-menu'
 import { MenuSeparator } from '@headlessui/react'
 import {
   EyeIcon,
@@ -41,6 +42,7 @@ import { FollowMarketModal } from './follow-market-modal'
 import { AddLiquidityModal } from './liquidity-modal'
 
 export function HeaderActions(props: {
+  onReplay?: () => void
   contract: Contract
   // Whether contract.answers holds every answer the market has (see
   // duplicateContractHref)
@@ -256,14 +258,22 @@ export function HeaderActions(props: {
         />
       )}
       <FollowMarketIconButton contract={contract} user={user} />
-      <CopyLinkOrShareButton
-        url={getShareUrl(contract, user?.username)}
-        tooltip="Copy question share link"
-        className="text-ink-500 hover:text-ink-600"
-        size="xs"
-        eventTrackingName="copy market link"
-        trackingInfo={{ contractId: contract.id }}
-      />
+      {props.onReplay ? (
+        <MarketShareMenu
+          compact
+          contract={contract}
+          onReplay={props.onReplay}
+        />
+      ) : (
+        <CopyLinkOrShareButton
+          url={getShareUrl(contract, user?.username)}
+          tooltip="Copy question share link"
+          className="text-ink-500 hover:text-ink-600"
+          size="xs"
+          eventTrackingName="copy market link"
+          trackingInfo={{ contractId: contract.id }}
+        />
+      )}
       <DropdownMenu items={dropdownItems} />
       <ContractInfoDialog
         contract={contract}

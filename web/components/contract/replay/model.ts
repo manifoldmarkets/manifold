@@ -1,0 +1,614 @@
+import type { Bet as MarketBet } from 'common/bet'
+export type Answer = {
+  id: string
+  text: string
+  resolution?: string
+  probability?: number
+  resolutionProbability?: number
+  resolutionTime?: number
+}
+export type Market = {
+  id: string
+  uniqueBettorCount?: number
+  addAnswersMode?: string
+  isResolved?: boolean
+  question: string
+  slug: string
+  creatorUsername: string
+  outcomeType: string
+  mechanism: string
+  answers?: Answer[]
+  shouldAnswersSumToOne?: boolean
+  url?: string
+  resolution?: string
+  resolutionProbability?: number
+  closeTime?: number
+  resolutionTime?: number
+  createdTime: number
+  min?: number
+  max?: number
+  isLogScale?: boolean
+  token?: string
+}
+// Public bet rows may omit flags supplied by the internal betting path.
+export type Bet = Pick<
+  MarketBet,
+  | 'id'
+  | 'contractId'
+  | 'userId'
+  | 'answerId'
+  | 'outcome'
+  | 'amount'
+  | 'shares'
+  | 'probBefore'
+  | 'probAfter'
+  | 'createdTime'
+> &
+  Partial<Pick<MarketBet, 'isRebalance' | 'isRedemption'>> & {
+    fills?: Pick<
+      NonNullable<MarketBet['fills']>[number],
+      'amount' | 'shares' | 'timestamp'
+    >[]
+    visibility?: string
+    isAutoRedemption?: boolean
+    isLiquidityProvision?: boolean
+    isAnte?: boolean
+  }
+export type Trade = {
+  time: number
+  uid: string
+  side: number
+  shares: number
+  amount: number
+  price: number
+}
+export type Tape = {
+  market: Market
+  answer?: Answer
+  trades: Trade[]
+  open: number
+  last: number
+  count: number
+  resolution?: string
+  status: string
+  loaded: number
+}
+export const clamp = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x))
+export const lerp = (a: number, b: number, t: number) => a + (b - a) * t
+export const num = (n: number) =>
+  n.toLocaleString('en-US', { maximumFractionDigits: 0 })
+export const valid = (x: unknown): x is number =>
+  typeof x === 'number' && Number.isFinite(x)
+const prob = (x: unknown): x is number => valid(x) && x >= 0 && x <= 1
+export const priceLabel = (m: Market, p: number) => {
+  if (m.outcomeType === 'PSEUDO_NUMERIC' && valid(m.min) && valid(m.max)) {
+    const v =
+      m.min +
+      (m.isLogScale ? Math.pow(m.max - m.min + 1, p) - 1 : p * (m.max - m.min))
+    return v.toLocaleString('en-US', { maximumFractionDigits: 2 })
+  }
+  if (m.outcomeType === 'STONK') {
+    const x = clamp(p, 0.0001, 0.9999)
+    return 'M' + num(Math.max(x, Math.log(x / (1 - x))) * 500)
+  }
+  return (
+    (p > 0 && p < 0.005
+      ? '<1'
+      : p < 1 && p > 0.995
+      ? '>99'
+      : Math.round(100 * p)) + '%'
+  )
+}
+export const signed = (e: Trade) => e.side * e.shares
+export function assertMarket(m: Market) {
+  if (!m?.id || !m.question || !/^[a-zA-Z0-9_-]+$/.test(m.id))
+    throw Error('No market was returned for that link.')
+  if (
+    ![
+      'BINARY',
+      'PSEUDO_NUMERIC',
+      'STONK',
+      'MULTIPLE_CHOICE',
+      'NUMBER',
+      'MULTI_NUMERIC',
+      'DATE',
+    ].includes(m.outcomeType)
+  )
+    throw Error(
+      'This ' +
+        m.outcomeType.toLowerCase().replaceAll('_', ' ') +
+        ' has no YES/NO trade history. Try a public prediction market.'
+    )
+}
+function printable(b: Bet) {
+  return (
+    (b.outcome === 'YES' || b.outcome === 'NO') &&
+    !b.isAnte &&
+    !b.isRedemption &&
+    !b.isLiquidityProvision &&
+    !b.isAutoRedemption &&
+    !b.isRebalance &&
+    !!b.userId &&
+    valid(b.amount) &&
+    valid(b.shares) &&
+    Math.abs(b.amount) > 1e-8 &&
+    Math.abs(b.shares) > 1e-8 &&
+    valid(b.createdTime) &&
+    (!b.visibility || b.visibility === 'public')
+  )
+}
+export type Swing = { from: number; to: number; duration: string }
+// Two monotone queues track the lowest and highest earlier quote within 48h.
+export function turningPoint(t: Tape): Swing | undefined {
+  const a = t.trades
+  if (
+    a.length < 10 ||
+    t.market.outcomeType === 'PSEUDO_NUMERIC' ||
+    t.market.outcomeType === 'STONK'
+  )
+    return
+  const mins: number[] = [],
+    maxs: number[] = []
+  let l = 0,
+    h = 0,
+    best = 0.199999,
+    from = -1,
+    to = -1
+  for (let j = 0; j < a.length; j++) {
+    const oldest = a[j].time - 48 * 3600000
+    while (l < mins.length && a[mins[l]].time < oldest) l++
+    while (h < maxs.length && a[maxs[h]].time < oldest) h++
+    for (const k of [mins[l], maxs[h]]) {
+      if (k === undefined || a[k].time === a[j].time) continue
+      const delta = Math.abs(a[k].price - a[j].price)
+      if (delta > best) {
+        best = delta
+        from = k
+        to = j
+      }
+    }
+    while (mins.length > l && a[mins.at(-1)!].price > a[j].price) mins.pop()
+    while (maxs.length > h && a[maxs.at(-1)!].price < a[j].price) maxs.pop()
+    mins.push(j)
+    maxs.push(j)
+  }
+  if (from < 0) return
+  const seconds = (a[to].time - a[from].time) / 1000
+  const n =
+    seconds >= 3600 ? Math.ceil(seconds / 3600) : Math.ceil(seconds / 60)
+  const duration =
+    n === 1
+      ? seconds >= 3600
+        ? 'one hour'
+        : 'under a minute'
+      : n + (seconds >= 3600 ? ' hours' : ' minutes')
+  return { from, to, duration }
+}
+export function totalTraders(t: Tape) {
+  const n = t.market.uniqueBettorCount
+  return (!t.answer || versus(t.market)) && valid(n) && n > 0 ? n : t.count
+}
+function versus(m: Market) {
+  return (
+    m.outcomeType === 'MULTIPLE_CHOICE' &&
+    m.answers?.length === 2 &&
+    m.shouldAnswersSumToOne &&
+    m.addAnswersMode === 'DISABLED'
+  )
+}
+function aligned(m: Market, all: Bet[], a?: Answer) {
+  if (!a || !versus(m)) return all
+  return all.map((b) => {
+    if (
+      b.answerId === a.id ||
+      !m.answers?.some((o) => o.id === b.answerId) ||
+      !['YES', 'NO'].includes(b.outcome)
+    )
+      return b
+    return {
+      ...b,
+      answerId: a.id,
+      outcome: b.outcome === 'YES' ? 'NO' : 'YES',
+      probBefore: prob(b.probBefore) ? 1 - b.probBefore : b.probBefore,
+      probAfter: prob(b.probAfter) ? 1 - b.probAfter : b.probAfter,
+    }
+  })
+}
+
+export function choices(m: Market, bets: Bet[]) {
+  const counts = new Map<string, number>()
+  for (const b of bets)
+    if (printable(b) && b.answerId)
+      counts.set(b.answerId, (counts.get(b.answerId) || 0) + 1)
+  if (versus(m))
+    return m
+      .answers!.map((a) => ({
+        a,
+        n: [...counts.values()].reduce((x, y) => x + y, 0),
+      }))
+      .filter((o) => o.n > 0)
+  return (m.answers || [])
+    .map((a) => ({ a, n: counts.get(a.id) || 0 }))
+    .filter((o) => o.n > 0)
+    .sort((a, b) => b.n - a.n)
+}
+export function tape(m: Market, all: Bet[], a?: Answer): Tape {
+  assertMarket(m)
+  const rows = aligned(m, all, a)
+    .filter((b) => b.contractId === m.id && (!a || a.id === b.answerId))
+    .sort((x, y) => x.createdTime - y.createdTime)
+  const seen = new Set<string>(),
+    ts: Trade[] = [],
+    prices: { t: number; p: number }[] = []
+  let start: number | undefined
+  for (const b of rows) {
+    if (!b.id || seen.has(b.id)) continue
+    seen.add(b.id)
+    if (!printable(b) && !(b.isRebalance && valid(b.shares) && b.shares !== 0))
+      continue
+    if (start === undefined && prob(b.probBefore)) start = b.probBefore
+    if (prob(b.probAfter) && b.probBefore !== b.probAfter)
+      prices.push({ t: b.createdTime, p: b.probAfter })
+    if (!printable(b)) continue
+    const fills =
+      b.fills?.filter(
+        (f) =>
+          valid(f.timestamp) &&
+          valid(f.amount) &&
+          valid(f.shares) &&
+          f.timestamp > 0
+      ) ?? []
+    const ok =
+      fills.length &&
+      Math.abs(fills.reduce((s, x) => s + x.shares, 0) - b.shares) < 0.0001 &&
+      Math.abs(fills.reduce((s, x) => s + x.amount, 0) - b.amount) < 0.0001
+    const group = new Map<number, { shares: number; amount: number }>()
+    for (const f of ok
+      ? fills
+      : [{ timestamp: b.createdTime, amount: b.amount, shares: b.shares }]) {
+      const e = group.get(f.timestamp) ?? { shares: 0, amount: 0 }
+      e.shares += f.shares
+      e.amount += f.amount
+      group.set(f.timestamp, e)
+    }
+    for (const [time, f] of group)
+      if (Math.abs(f.shares) > 1e-8 && Math.abs(f.amount) > 1e-8)
+        ts.push({
+          time,
+          ...f,
+          uid: b.userId,
+          side: b.outcome === 'YES' ? 1 : -1,
+          price: 0,
+        })
+  }
+  ts.sort((x, y) => x.time - y.time)
+  if (!ts.length)
+    throw Error(
+      'No executed public bets yet. Empty markets and unfilled orders have no trading story to show.'
+    )
+  if (
+    start === undefined ||
+    (!prices.length && !rows.some((b) => prob(b.probAfter)))
+  )
+    throw Error('This market has no usable price history.')
+  let ip = 0,
+    price = start
+  for (const e of ts) {
+    while (ip < prices.length && prices[ip].t <= e.time) price = prices[ip++].p
+    e.price = price
+  }
+  const res =
+    a?.resolution ??
+    (a && m.resolution
+      ? m.resolution === 'CANCEL'
+        ? 'CANCEL'
+        : m.resolution === a.id
+        ? 'YES'
+        : m.shouldAnswersSumToOne &&
+          m.answers?.some((v) => v.id === m.resolution)
+        ? 'NO'
+        : undefined
+      : a
+      ? undefined
+      : m.resolution)
+  const rprob = a?.resolutionProbability ?? m.resolutionProbability
+  const resolution =
+    res === 'MKT' && prob(rprob)
+      ? priceLabel(m, rprob)
+      : res === 'CANCEL'
+      ? 'Canceled'
+      : res
+  return {
+    market: m,
+    answer: a,
+    trades: ts,
+    open: start,
+    last: price,
+    count: new Set(ts.map((e) => e.uid)).size,
+    resolution,
+    status:
+      resolution || m.isResolved
+        ? 'Resolved'
+        : m.closeTime && m.closeTime < Date.now()
+        ? 'Closed'
+        : 'Open',
+    loaded: Date.now(),
+  }
+}
+type Point = { x: number; y: number; r: number; side: number }
+type Snapshot = { at: number; points: Map<string, Point> }
+export type Plan = {
+  tape: Tape
+  swing?: Swing
+  length: number
+  start: number
+  end: number
+  moments: number[]
+  feed: number[]
+  stars: Set<number>
+  selected: string[]
+  snaps: Snapshot[]
+  path: [number, number][]
+  activity: number[]
+  all: boolean
+}
+export function upper(xs: number[], v: number) {
+  let a = 0,
+    b = xs.length
+  while (a < b) {
+    const mid = (a + b) >>> 1
+    if (xs[mid] <= v) a = mid + 1
+    else b = mid
+  }
+  return a
+}
+const hash = (s: string) =>
+  [...s].reduce((a, b) => (Math.imul(31, a) + b.charCodeAt(0)) | 0, 0) >>> 0
+function selection(t: Tape) {
+  const acc = new Map<
+    string,
+    { net: number; swaps: number; last: number; first: number; vol: number }
+  >()
+  for (const [k, e] of t.trades.entries()) {
+    const a = acc.get(e.uid) ?? { net: 0, swaps: 0, last: 0, first: k, vol: 0 }
+    a.vol += Math.abs(e.amount)
+    a.net += signed(e)
+    if (Math.abs(a.net) > 0.01) {
+      const s = Math.sign(a.net)
+      if (s * a.last < 0) a.swaps++
+      a.last = s
+    }
+    acc.set(e.uid, a)
+  }
+  const all = [...acc.keys()]
+  if (all.length <= 72) return all
+  const rank = (id: string) => {
+    const a = acc.get(id)!
+    return (
+      Math.log(1 + a.vol) +
+      2.8 * Math.min(a.swaps, 4) +
+      (0.7 * (hash(id) % 97)) / 97
+    )
+  }
+  const order = all.slice().sort((x, y) => rank(y) - rank(x))
+  const pick = new Set([...all.slice(0, 6), ...order.slice(0, 28)])
+  for (let j = 0; j < 12; j++) {
+    const slice = all
+      .slice(
+        Math.floor((j * all.length) / 12),
+        Math.floor(((j + 1) * all.length) / 12)
+      )
+      .filter((id) => !pick.has(id))
+    slice.sort((a, b) => (hash(a) % 431) - (hash(b) % 431))
+    for (const id of slice.slice(0, 3)) pick.add(id)
+  }
+  for (const id of order) {
+    if (pick.size >= 72) break
+    pick.add(id)
+  }
+  return all.filter((id) => pick.has(id))
+}
+function grid(
+  ids: string[],
+  side: number,
+  prev: Map<string, Point>,
+  points: Map<string, Point>
+) {
+  if (!ids.length) return
+  const lattice: { x: number; y: number }[] = []
+  for (let b = -5; b <= 5; b++)
+    for (let a = -6; a <= 6; a++)
+      lattice.push({ x: a + 0.5 * (b % 2), y: b * 0.885 })
+  const cost = (a: { x: number; y: number }) => a.x * a.x + 1.88 * a.y * a.y
+  const cells = lattice.sort((a, b) => cost(a) - cost(b)).slice(0, ids.length)
+  const x = cells.map((c) => c.x),
+    y = cells.map((c) => c.y)
+  const lo = Math.min(...x),
+    hi = Math.max(...x),
+    top = Math.min(...y),
+    btm = Math.max(...y)
+  const step = Math.min(128, 431 / (hi - lo + 1), 271 / (btm - top + 1))
+  const places = cells.map((c) => ({
+    x: 540 - 260 * side + (c.x - (lo + hi) / 2) * step,
+    y: 719 + (c.y - (btm + top) / 2) * step,
+    r: step * 0.465,
+    side,
+  }))
+  ids.sort(
+    (a, b) =>
+      Number(prev.get(b)?.side === side) - Number(prev.get(a)?.side === side)
+  )
+  for (const id of ids) {
+    const old = prev.get(id) ?? {
+      x: 540 - side * 490,
+      y: 674 + (hash(id) % 100),
+    }
+    let best = Infinity,
+      idx = 0
+    for (let j = 0; j < places.length; j++) {
+      const d = (places[j].x - old.x) ** 2 + (places[j].y - old.y) ** 2
+      if (d < best) {
+        idx = j
+        best = d
+      }
+    }
+    points.set(id, places.splice(idx, 1)[0])
+  }
+}
+export function makePlan(t: Tape, seconds: number, all = false): Plan {
+  const ts = t.trades,
+    n = ts.length,
+    swing = turningPoint(t)
+  if (!valid(seconds) || seconds < 12 || !n)
+    throw Error('Choose a longer film and a market with trades.')
+  const start = 2.7,
+    length = Math.max(
+      seconds,
+      all ? Math.ceil(n / 18 + 9 + Math.min(n, 9) * 0.8) : 0
+    ),
+    end = length - 3
+  const weight = ts.map(
+    (e, k) =>
+      1 +
+      Math.min(6, Math.sqrt((e.time - (ts[k - 1]?.time ?? e.time)) / 3600000)) +
+      Math.min(5, Math.abs(e.price - (ts[k - 1]?.price ?? t.open)) * 38)
+  )
+  const raw = weight.reduce((a, b) => a + b, 0)
+  if (swing && !all) {
+    const { from, to } = swing
+    const region = weight.slice(from, to + 1).reduce((a, b) => a + b, 0)
+    if (region / raw < 0.205) {
+      const extra = raw * 0.255 - region * 1.255
+      for (let i = from; i <= to; i++)
+        weight[i] +=
+          extra * ((0.73 * weight[i]) / region + 0.27 / (to - from + 1))
+    }
+  }
+  const sum = weight.reduce((a, b) => a + b, 0),
+    mag = (i: number) => Math.abs(ts[i].amount)
+  const ranked = ts.map((e, i) => i).sort((a, b) => mag(b) - mag(a))
+  // The full tape can afford more holds. Reserve at least one complete
+  // rendered frame for every execution, including in the densest burst.
+  const stars = new Set<number>()
+  const maxStars = Math.min(
+    all
+      ? Math.min(48, Math.max(3, Math.floor(length / 16)))
+      : Math.ceil(seconds / 6),
+    Math.max(1, Math.floor(n / 10))
+  )
+  let passed = 0
+  const approx = weight.map((w) => (passed += w) / sum)
+  for (const i of ranked) {
+    if (
+      stars.size >= maxStars ||
+      mag(i) < Math.max(1, mag(ranked[0]) * (all && length > 70 ? 0.012 : 0.09))
+    )
+      break
+    const separated = all
+      ? (j: number) => Math.abs(i - j) > Math.min(n * 0.086, 210)
+      : (j: number) => Math.abs(approx[i] - approx[j]) > 0.086
+    if ([...stars].every(separated)) stars.add(i)
+  }
+  const ids = new Set([...stars].map((i) => ts[i].uid))
+  const selected = selection(t).slice()
+  for (const id of ids) {
+    if (selected.includes(id)) continue
+    const j = selected.findLastIndex((s) => !ids.has(s))
+    if (j !== -1) selected[j] = id
+  }
+  const people = new Set(selected)
+  const fixed = all ? 1 / 22 : 0
+  const hold = Math.min(
+    1.32,
+    Math.min((end - start) * 0.26, (end - start - 0.73 - fixed * n) * 0.76) /
+      Math.max(1, stars.size)
+  )
+  const pause = swing && !all ? Math.min(0.7, (end - start) * 0.052) : 0
+  const flex = end - start - 0.73 - hold * stars.size - fixed * n - pause * 2
+  let clock = start
+  const moments = weight.map((w, i) => {
+    clock += (w * flex) / sum + fixed
+    const s = clock
+    if (stars.has(i)) clock += hold
+    if (swing && (i === swing.from || i === swing.to)) clock += pause
+    return s
+  })
+  if (n === 1) moments[0] = start + 0.43
+  else if (moments[0] > start + 0.59) {
+    const dt = moments[0] - start - 0.59
+    for (let i = 0; i < n; i++) moments[i] -= dt * (1 - i / (n - 1))
+  }
+  const feed: number[] = []
+  for (let i = 0; i < n; i++) {
+    const old = feed.at(-1)
+    if (all || old === undefined || moments[i] - moments[old] > 0.144)
+      feed.push(i)
+    else if (
+      (stars.has(i) || mag(i) > mag(old)) &&
+      i !== n - 1 &&
+      !stars.has(old) &&
+      feed.length > 1 &&
+      moments[i] - moments[feed.at(-2)!] < 0.312
+    )
+      feed[feed.length - 1] = i
+    else if (stars.has(i) || i === n - 1) feed.push(i)
+  }
+  const activity = Array(264).fill(0) as number[]
+  const path: [number, number][] = [[0, t.open]]
+  const extrema = new Map<number, number[]>()
+  for (const [i, e] of ts.entries()) {
+    const px = (moments[i] - start) / (end - start)
+    const ix = clamp(Math.floor(px * 264), 0, 263)
+    activity[ix] += Math.log1p(mag(i)) + 0.1
+    const k = Math.floor(px * 720),
+      group = extrema.get(k) ?? [i, i]
+    if (e.price < ts[group[0]].price) group[0] = i
+    if (e.price > ts[group[1]].price) group[1] = i
+    extrema.set(k, group)
+  }
+  const marks = [...new Set([...extrema.values()].flat().concat(n - 1))].sort(
+    (a, b) => a - b
+  )
+  for (const i of marks)
+    path.push([(moments[i] - start) / (end - start), ts[i].price])
+  const snaps: Snapshot[] = [{ at: start - 0.2, points: new Map() }],
+    net = new Map<string, number>()
+  const cutoff = new Set<number>([
+    ...stars,
+    0,
+    n - 1,
+    ...(swing ? [swing.from, swing.to] : []),
+  ])
+  for (let s = start + 0.45; s < end; s += 0.51)
+    cutoff.add(Math.max(0, upper(moments, s) - 1))
+  for (const [i, e] of ts.entries()) {
+    if (people.has(e.uid)) net.set(e.uid, (net.get(e.uid) || 0) + signed(e))
+    if (!cutoff.has(i)) continue
+    const points = new Map<string, Point>()
+    for (const side of [1, -1])
+      grid(
+        selected.filter((id) => (net.get(id) ?? 0) * side > 0.01),
+        side,
+        snaps.at(-1)!.points,
+        points
+      )
+    const at = moments[i] + 0.18
+    if (snaps.length > 1 && at - snaps.at(-1)!.at < 0.16) snaps.pop()
+    snaps.push({ at, points })
+  }
+  return {
+    tape: t,
+    swing,
+    length,
+    start,
+    end,
+    moments,
+    feed,
+    stars,
+    selected,
+    snaps,
+    path,
+    activity,
+    all,
+  }
+}

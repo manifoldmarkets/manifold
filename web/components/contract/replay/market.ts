@@ -1,0 +1,239 @@
+import { getApiUrl } from 'common/api/utils'
+import {
+  assertMarket,
+  choices,
+  tape,
+  num,
+  valid,
+  type Market,
+  type Bet,
+  type Tape,
+  type Plan,
+} from './model'
+export type Source = {
+  market: Market
+  bets: Bet[]
+  data: Tape
+  options: ReturnType<typeof choices>
+}
+type Progress = (v: string) => void
+const api = getApiUrl('v0/')
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+let next = 0
+export async function get<T>(path: string, signal: AbortSignal): Promise<T> {
+  for (let retry = 0; retry < 4; retry++) {
+    signal.throwIfAborted()
+    const delay = Math.max(0, next - Date.now())
+    next = Date.now() + delay + 155
+    if (delay) await sleep(delay)
+    signal.throwIfAborted()
+    let r: Response
+    try {
+      r = await fetch(api + path, {
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
+      })
+    } catch {
+      signal.throwIfAborted()
+      if (retry < 2) {
+        await sleep((retry + 1) * 700)
+        continue
+      }
+      throw Error('Could not reach Manifold. Check your connection and retry.')
+    }
+    if (r.status === 404)
+      throw Error(
+        'This market could not be found. Refresh the page and try again.'
+      )
+    if (r.status === 429 || r.status >= 500) {
+      await sleep(
+        Math.min(
+          45000,
+          Math.max(
+            1250 * 2 ** retry,
+            Number(r.headers.get('retry-after') || 0) * 1000
+          )
+        )
+      )
+      continue
+    }
+    if (!r.ok)
+      throw Error(
+        'Manifold could not load this link (' +
+          r.status +
+          '). Check that it is a public market.'
+      )
+    return (await r.json()) as T
+  }
+  throw Error('Manifold is busy. Try again in a minute.')
+}
+export async function historyBets(
+  m: Market,
+  signal: AbortSignal,
+  progress: Progress
+) {
+  const seen = new Map<string, Bet>()
+  let before = Infinity
+  while (true) {
+    const query = new URLSearchParams({ contractId: m.id, limit: '1000' })
+    if (Number.isFinite(before)) query.set('beforeTime', String(before))
+    const page = await get<Bet[]>('bets?' + query.toString(), signal)
+    if (!Array.isArray(page))
+      throw Error('Manifold returned unreadable trade data.')
+    for (const b of page) if (b.contractId === m.id && b.id) seen.set(b.id, b)
+    progress('Reading the market · ' + num(seen.size) + ' records')
+    if (page.length < 1000) break
+    const nextTime = Math.min(...page.map((b) => b.createdTime)) + 1
+    if (!valid(nextTime) || nextTime >= before)
+      throw Error(
+        'The bet history could not be paged without a gap. Please retry.'
+      )
+    before = nextTime
+  }
+  return [...seen.values()].reverse()
+}
+export async function loadMarket(
+  contractId: string,
+  answerId: string | undefined,
+  signal: AbortSignal,
+  progress: Progress
+): Promise<Source> {
+  progress('Looking up the market…')
+  const market = await get<Market>(
+    'market/' + encodeURIComponent(contractId),
+    signal
+  )
+  assertMarket(market)
+  if (market.id !== contractId) throw Error('Could not verify the market.')
+  const bets = await historyBets(market, signal, progress)
+  const options = choices(market, bets)
+  const selected = options.find((v) => v.a.id === answerId)?.a ?? options[0]?.a
+  if (market.answers?.length && !selected)
+    throw Error('No answer has public executed trades yet.')
+  return { market, bets, data: tape(market, bets, selected), options }
+}
+export type Profile = {
+  id: string
+  username: string
+  avatarUrl?: string
+  isBannedFromPosting?: boolean
+}
+export type Avatar = { name: string; img?: HTMLCanvasElement }
+export const cache = new Map<string, Avatar>()
+const profiles = new Map<string, Profile>()
+const prepared = new Set<string>()
+// Release decoded images on dismiss. A full replay can have thousands of log entries.
+export function clearPortraits() {
+  cache.clear()
+  profiles.clear()
+  prepared.clear()
+}
+function allowed(raw: string) {
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'https:' || u.port || u.username || u.password)
+      return false
+    return /^(?:lh[0-9]+\.googleusercontent\.com|storage\.googleapis\.com|firebasestorage\.googleapis\.com|(?:www\.)?manifold\.markets|pbs\.twimg\.com|avatars\.githubusercontent\.com|cdn\.discordapp\.com|(?:[a-z0-9-]+\.)?supabase\.co|images\.manifold\.markets)$/.test(
+      u.hostname
+    )
+  } catch {
+    return false
+  }
+}
+export async function decode(raw: string, signal: AbortSignal, size = 168) {
+  const r = await fetch(raw, {
+    mode: 'cors',
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(5200)]),
+  })
+  if (!r.ok || Number(r.headers.get('content-length')) > 9000000)
+    throw Error('Image missing')
+  const blob = await r.blob()
+  if (blob.size > 9000000) throw Error('Image too large')
+  const im = await createImageBitmap(blob)
+  const c = document.createElement('canvas')
+  c.width = c.height = size
+  const ctx = c.getContext('2d')!,
+    dim = Math.min(im.width, im.height)
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(
+    im,
+    (im.width - dim) / 2,
+    (im.height - dim) / 2,
+    dim,
+    dim,
+    0,
+    0,
+    size,
+    size
+  )
+  im.close()
+  return c
+}
+export async function portraits(
+  plan: Plan,
+  signal: AbortSignal,
+  progress: Progress,
+  redraw: () => void,
+  extended = false
+) {
+  const roster = [
+    ...new Set([
+      ...plan.selected,
+      ...[...plan.stars].map((i) => plan.tape.trades[i].uid),
+      ...plan.feed.map((i) => plan.tape.trades[i].uid),
+    ]),
+  ]
+  const missing = roster.filter((id) => !profiles.has(id) && !prepared.has(id))
+  for (let k = 0; k < missing.length; k += 55) {
+    const query = new URLSearchParams()
+    for (const id of missing.slice(k, k + 55)) query.append('ids', id)
+    progress('Looking up ' + num(roster.length) + ' public profiles…')
+    const result = await get<Profile[]>(
+      'users/by-id?' + query.toString(),
+      signal
+    ).catch(() => [])
+    signal.throwIfAborted()
+    for (const u of result)
+      if (u.id && u.username && !u.isBannedFromPosting) {
+        profiles.set(u.id, u)
+        if (!cache.has(u.id)) cache.set(u.id, { name: u.username })
+      }
+  }
+  let cursor = 0,
+    complete = 0
+  const high = new Set(roster.slice(0, 280))
+  const ids = (extended ? roster : roster.slice(0, 280)).filter(
+    (id) =>
+      !prepared.has(id) &&
+      !cache.get(id)?.img &&
+      allowed(profiles.get(id)?.avatarUrl || '')
+  )
+  const work = async () => {
+    while (cursor < ids.length) {
+      signal.throwIfAborted()
+      const id = ids[cursor++],
+        u = profiles.get(id)!
+      try {
+        const img = await decode(u.avatarUrl!, signal, high.has(id) ? 168 : 72)
+        signal.throwIfAborted()
+        cache.set(id, { name: u.username, img })
+      } catch {
+        signal.throwIfAborted()
+      }
+      prepared.add(id)
+      complete++
+      if (complete % 8 === 0 || complete === ids.length) {
+        progress(
+          'Loading portraits · ' + num(complete) + ' / ' + num(ids.length)
+        )
+        redraw()
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: 8 }, work))
+  const found = roster.filter((id) => cache.get(id)?.img).length
+  return { found, total: roster.length }
+}

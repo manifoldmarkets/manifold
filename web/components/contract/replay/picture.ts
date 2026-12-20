@@ -1,0 +1,881 @@
+import {
+  clamp,
+  lerp,
+  num,
+  priceLabel,
+  upper,
+  totalTraders,
+  type Plan,
+  type Trade,
+} from './model'
+import { cache } from './market'
+export const paper = '#F8F6EF',
+  ink = '#142224',
+  slate = '#536361',
+  blue = '#324CC2',
+  yes = '#006D59',
+  no = '#B64327'
+const ease = (x: number) => {
+  const t = clamp(x)
+  return t * t * t * (10 + t * (6 * t - 15))
+}
+const pop = (s: number, k = 222, d = 22, m = 0.95) => {
+  const t = Math.max(0, s),
+    z = d / (2 * m),
+    w = Math.sqrt(k / m - z * z)
+  return 1 - Math.exp(-z * t) * (Math.cos(w * t) + (z / w) * Math.sin(w * t))
+}
+const tau = 2 * Math.PI
+const dateFmt = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+})
+export const day = (t: number) => dateFmt.format(t)
+export const formatTime = new Intl.DateTimeFormat('en-GB', {
+  hour: '2-digit',
+  minute: '2-digit',
+  timeZone: 'UTC',
+  hourCycle: 'h23',
+})
+const brand = new Path2D(
+  'M5.25 17.09L18.72 6.8L14.34 20L9.8 18.54L5.25 17.09L4.27 6.53L10.07 13.39M14.34 20L22 12.64L16.39 13.81M9.8 18.54L12.395 15.07M4.27 6.53L2 9.08L4.47 8.86M12.95 11.16L10.97 5L8.65 11.66'
+)
+const hash = (str: string) =>
+  [...str].reduce((a, x) => (Math.imul(41, a) + x.charCodeAt(0)) | 0, 0) >>> 0
+export const amount = (v: number) =>
+  Math.abs(v) < 0.01
+    ? 'M<0.01'
+    : 'M' +
+      Math.abs(v).toLocaleString('en-US', {
+        maximumFractionDigits: Math.abs(v) < 10 ? 2 : 0,
+      })
+export type Style = { title: string; private: boolean; showFeed: boolean }
+export class Picture {
+  p: Plan
+  c: CanvasRenderingContext2D
+  style: Style
+  feedT: number[]
+  snapT: number[]
+  nameIds: Map<string, number>
+  discs = new Map<
+    string,
+    { im: HTMLCanvasElement | undefined; canvas: HTMLCanvasElement }
+  >()
+  layout = new Map<string, { sz: number; lines: string[] }>()
+  constructor(canvas: HTMLCanvasElement, p: Plan, style: Style) {
+    this.c = canvas.getContext('2d', { alpha: false })!
+    this.p = p
+    this.style = style
+    this.feedT = p.feed.map((i) => p.moments[i])
+    this.snapT = p.snaps.map((s) => s.at)
+    this.nameIds = new Map(
+      [...new Set(p.tape.trades.map((t) => t.uid))].map((id, i) => [id, i + 1])
+    )
+  }
+  set(sz: number, w: number, serif = false, tracking = -0.036) {
+    this.c.font = serif
+      ? 'normal ' + sz + 'px Georgia,serif'
+      : w + ' ' + sz + 'px ReplayGeist, Arial, sans-serif'
+    this.c.letterSpacing = tracking * sz + 'px'
+  }
+  text(
+    str: string,
+    x: number,
+    y: number,
+    sz: number,
+    color = ink,
+    w = 560,
+    align: CanvasTextAlign = 'left',
+    max = 954,
+    serif = false,
+    track = -0.036
+  ) {
+    const c = this.c
+    this.set(sz, w, serif, track)
+    c.textAlign = align
+    c.fillStyle = color
+    c.fillText(str, x, y, max)
+  }
+  cap(
+    s: string,
+    x: number,
+    y: number,
+    sz = 25,
+    color = slate,
+    align: CanvasTextAlign = 'left',
+    max = 956
+  ) {
+    this.text(s.toUpperCase(), x, y, sz, color, 558, align, max, false, 0.056)
+  }
+  line(x: number, y: number, xx: number, yy: number, color: string, w = 2) {
+    const c = this.c
+    c.beginPath()
+    c.moveTo(x, y)
+    c.lineTo(xx, yy)
+    c.strokeStyle = color
+    c.lineWidth = w
+    c.stroke()
+  }
+  dot(x: number, y: number, r: number, color: string) {
+    if (r <= 0) return
+    const c = this.c
+    c.fillStyle = color
+    c.beginPath()
+    c.arc(x, y, r, 0, tau)
+    c.fill()
+  }
+  with(a: number, act: () => void) {
+    if (a < 0.002) return
+    this.c.save()
+    this.c.globalAlpha *= clamp(a)
+    act()
+    this.c.restore()
+  }
+  title(
+    s: string,
+    y: number,
+    sz: number,
+    rows: number,
+    width = 949,
+    mid = false
+  ) {
+    const key = JSON.stringify([s, sz, rows, width])
+    let wrap = this.layout.get(key)
+    if (!wrap) {
+      let lines: string[] = []
+      for (; sz >= 27; sz -= 2) {
+        this.set(sz, 440, true, -0.042)
+        lines = []
+        let curr = ''
+        for (const word of s.trim().split(/\s+/)) {
+          const l = curr ? curr + ' ' + word : word
+          if (curr && this.c.measureText(l).width > width) {
+            lines.push(curr)
+            curr = word
+          } else curr = l
+        }
+        if (curr) lines.push(curr)
+        if (lines.length <= rows) break
+      }
+      if (lines.length > rows) {
+        lines = lines.slice(0, rows)
+        lines[rows - 1] = lines[rows - 1].slice(0, 60) + '…'
+      }
+      wrap = { sz, lines }
+      this.layout.set(key, wrap)
+    }
+    const f = wrap.sz
+    wrap.lines.forEach((v, j) =>
+      this.text(
+        v,
+        mid ? 540 : 65,
+        y + (0.32 + (j - (wrap!.lines.length - 1) / 2) * 1.045) * f,
+        f,
+        ink,
+        460,
+        mid ? 'center' : 'left',
+        width,
+        true,
+        -0.042
+      )
+    )
+  }
+  mark(x: number, y: number, w: number, color: string) {
+    const c = this.c
+    c.save()
+    c.translate(x, y)
+    c.scale(w / 20, w / 20)
+    c.translate(-12, -12.5)
+    c.lineWidth = 0.79
+    c.strokeStyle = color
+    c.stroke(brand)
+    c.restore()
+  }
+  header(label: string) {
+    this.mark(90, 69, 62, ink)
+    this.text('Manifold', 133, 84, 43, ink, 676)
+    this.cap(label, 1015, 81, label.length > 20 ? 23 : 28, blue, 'right', 620)
+    this.line(64, 119, 1016, 119, '#c8cec4', 2)
+  }
+  handle(id: string) {
+    return this.style.private
+      ? 'Trader ' + num(this.nameIds.get(id) ?? 0)
+      : cache.get(id)?.name
+      ? '@' + cache.get(id)!.name
+      : 'Trader ' + num(this.nameIds.get(id) ?? 0)
+  }
+  face(id: string, x: number, y: number, r: number) {
+    if (!(r > 1)) return
+    const src = this.style.private ? undefined : cache.get(id)?.img
+    const tag = String(this.style.private) + id
+    let disc = this.discs.get(tag)
+    if (!disc || disc.im !== src) {
+      const d = document.createElement('canvas')
+      d.width = d.height = 216
+      const c = d.getContext('2d')!
+      c.translate(108, 103)
+      c.beginPath()
+      c.arc(0, 0, 84, 0, tau)
+      c.shadowColor = '#1922184a'
+      c.shadowBlur = 11
+      c.shadowOffsetY = 8
+      c.fillStyle = '#fff'
+      c.fill()
+      c.shadowColor = 'transparent'
+      c.beginPath()
+      c.arc(0, 0, 79, 0, tau)
+      c.clip()
+      const pal = [
+        '#d4e6f3',
+        '#e0cec1',
+        '#cdd3fb',
+        '#f5cf8a',
+        '#edd5d0',
+        '#b6d7cf',
+        '#e2d4eb',
+        '#dce2c2',
+      ]
+      c.fillStyle = pal[hash(id) % pal.length]
+      c.fillRect(-80, -80, 160, 160)
+      if (src) c.drawImage(src, -80, -80, 160, 160)
+      else {
+        const name = this.handle(id),
+          label = name.startsWith('@')
+            ? [...name.slice(1)].slice(0, 2).join('').toUpperCase()
+            : String(this.nameIds.get(id) ?? '')
+        c.font = '600 76px ReplayGeist,Arial'
+        c.textAlign = 'center'
+        c.fillStyle = ink
+        c.fillText(label, 0, 26, 130)
+      }
+      disc = { im: src, canvas: d }
+      if (this.discs.size > 330)
+        this.discs.delete(this.discs.keys().next().value!)
+      this.discs.set(tag, disc)
+    }
+    this.c.drawImage(
+      disc.canvas,
+      x - (108 * r) / 84,
+      y - (103 * r) / 84,
+      (216 * r) / 84,
+      (216 * r) / 84
+    )
+  }
+  cover(t: number, closing: boolean) {
+    const p = this.p,
+      { market: m, answer: a, resolution } = p.tape
+    const c = this.c,
+      head = this.style.title || m.question
+    const swing = closing ? undefined : p.swing,
+      ts = p.tape.trades,
+      dt = t - (closing ? p.end : 0)
+    const from = swing ? ts[swing.from].price : p.tape.open,
+      to = swing ? ts[swing.to].price : p.tape.last
+    const value = closing ? p.tape.last : from
+    const score = priceLabel(m, value)
+    const count = totalTraders(p.tape)
+    const ids = p.selected.slice(0, 23),
+      y = a ? 718 : 691
+    const mt = closing ? p.tape.trades.at(-1)!.time : p.tape.trades[0].time
+    this.title(head, a ? 247 : 272, a ? 69 : 82, 3, 931, true)
+    if (a) this.text(a.text, 540, 407, 39, blue, 624, 'center', 916)
+    const orbit = (front: boolean) => {
+      ids.forEach((id, i) => {
+        const angle = (i / ids.length) * tau + 0.37 * dt + 0.31
+        if (Math.sin(angle) > 0 !== front) return
+        const h = Math.sin(angle),
+          x = Math.cos(angle)
+        this.face(
+          id,
+          540 + 413 * x,
+          y + 206 * h - 105 * x,
+          (39 + 12 * h) * clamp(pop(dt + 0.29 - 0.009 * i), 0, 1.09)
+        )
+      })
+    }
+    orbit(false)
+    c.save()
+    c.translate(540, y)
+    const b = 0.995 + 0.017 * Math.cos(dt * 2.8)
+    c.scale(b, b)
+    c.shadowColor = '#25328f29'
+    c.shadowBlur = 39
+    c.shadowOffsetY = 23
+    this.dot(0, 0, 187, '#fffef9')
+    c.shadowColor = 'transparent'
+    c.lineWidth = 3
+    c.strokeStyle = '#c6cdda'
+    c.beginPath()
+    c.arc(0, 0, 173, 0, tau)
+    c.stroke()
+    for (let i = 0; i < 72; i++) {
+      const h = tau * (i / 72) + 0.065 * dt,
+        s = i % 6 === 0 ? 144 : 155
+      this.line(
+        s * Math.cos(h),
+        s * Math.sin(h),
+        161 * Math.cos(h),
+        161 * Math.sin(h),
+        '#c3c6d6',
+        i % 6 ? 1.6 : 3
+      )
+    }
+    c.beginPath()
+    c.arc(
+      0,
+      0,
+      173,
+      -Math.PI / 2,
+      -Math.PI / 2 + tau * clamp(value * pop(dt + 0.13, 126, 20, 1))
+    )
+    c.strokeStyle = blue
+    c.lineWidth = 8
+    c.stroke()
+    this.text(score, 0, 26, 99, blue, 629, 'center', 258)
+    this.cap(
+      closing ? 'Last price' : swing ? day(ts[swing.from].time) : 'At open',
+      0,
+      78,
+      20,
+      slate,
+      'center',
+      203
+    )
+    c.restore()
+    orbit(true)
+    if (swing) {
+      this.text(
+        priceLabel(m, from) + ' to ' + priceLabel(m, to),
+        540,
+        1097,
+        109,
+        ink,
+        635,
+        'center',
+        938
+      )
+      c.save()
+      c.translate(540, 1187)
+      c.transform(1, 0, -0.153, 1, 0, 0)
+      this.text(
+        'in ' + swing.duration + '.',
+        0,
+        0,
+        77,
+        blue,
+        460,
+        'center',
+        920,
+        true
+      )
+      c.restore()
+      this.cap('Follow the odds', 540, 1282, 26, slate, 'center')
+    } else if (!closing) {
+      this.text(
+        num(count) + ' ' + (count === 1 ? 'trader' : 'traders'),
+        540,
+        1094,
+        94,
+        ink,
+        592,
+        'center',
+        940
+      )
+      this.text(
+        day(mt) +
+          (day(mt) === day(ts.at(-1)!.time)
+            ? ''
+            : '   –   ' + day(ts.at(-1)!.time)),
+        540,
+        1182,
+        47,
+        slate,
+        470,
+        'center',
+        927
+      )
+      this.cap('Watch the market move', 540, 1280, 26, blue, 'center')
+    } else {
+      const outcome = resolution
+        ? ['YES', 'NO'].includes(resolution)
+          ? 'Resolved ' + resolution
+          : resolution === 'Canceled'
+          ? 'Canceled'
+          : 'Result · ' + resolution
+        : p.tape.status === 'Resolved'
+        ? 'Market resolved'
+        : p.tape.status === 'Closed'
+        ? 'Trading closed'
+        : 'Still trading'
+      this.text(
+        outcome,
+        540,
+        1099,
+        99,
+        resolution === 'YES' ? yes : resolution === 'NO' ? no : ink,
+        580,
+        'center',
+        936,
+        true
+      )
+      this.text(
+        num(ts.length) +
+          (ts.length === 1 ? ' trade' : ' trades') +
+          '   ·   ' +
+          num(count) +
+          (count === 1 ? ' trader' : ' traders'),
+        540,
+        1185,
+        46,
+        slate,
+        448,
+        'center',
+        933
+      )
+      this.text('manifold.markets', 540, 1283, 50, blue, 651, 'center')
+    }
+  }
+  graph(t: number, idx: number, quote: number, y: number) {
+    const c = this.c,
+      p = this.p
+    const x0 = 448,
+      x1 = 1001,
+      y0 = y + 80
+    const f = clamp((t - p.start) / (p.end - p.start))
+    const x = x0 + f * (x1 - x0),
+      ey = y0 - quote * 108
+    for (const h of [0, 54, 108]) {
+      if (h === 54) c.setLineDash([7, 7])
+      this.line(x0, y0 - h, x1, y0 - h, '#cdd3cb', 1.7)
+      c.setLineDash([])
+    }
+    if (p.swing && idx >= p.swing.from) {
+      const start =
+        x0 +
+        ((x1 - x0) * (p.moments[p.swing.from] - p.start)) / (p.end - p.start)
+      const last =
+        x0 + ((x1 - x0) * (p.moments[p.swing.to] - p.start)) / (p.end - p.start)
+      c.fillStyle = '#2e56d416'
+      c.fillRect(start, y0 - 108, Math.min(last, x) - start, 108)
+      this.line(start, y0 - 108, start, y0, '#384eb354', 1.2)
+      if (idx >= p.swing.to)
+        this.line(last, y0 - 108, last, y0, '#384eb354', 1.2)
+    }
+    const path = new Path2D()
+    path.moveTo(x0, y0 - p.tape.open * 108)
+    for (const [u, q] of p.path) {
+      if (u > f) break
+      path.lineTo(x0 + u * (x1 - x0), y0 - q * 108)
+    }
+    path.lineTo(x, ey)
+    c.lineWidth = 5.4
+    c.strokeStyle = blue
+    c.stroke(path)
+    const g = c.createLinearGradient(0, y0 - 108, 0, y0)
+    g.addColorStop(0, '#344cc540')
+    g.addColorStop(1, '#344cc503')
+    c.fillStyle = g
+    path.lineTo(x, y0)
+    path.lineTo(x0, y0)
+    path.closePath()
+    c.fill(path)
+    this.dot(x, ey, 18 + 5 * Math.sin(6 * t), '#334fc323')
+    this.dot(x, ey, 13, paper)
+    this.dot(x, ey, 10, blue)
+    const mark = idx >= 0 && p.stars.has(idx)
+    if (mark) this.dot(x, ey, 27 + 6 * Math.cos(t * 7), '#324cc213')
+  }
+  bubbles(t: number, scale = 1) {
+    const p = this.p,
+      c = this.c
+    const j = clamp(upper(this.snapT, t - 0.11), 1, p.snaps.length - 1)
+    const prev = p.snaps[j - 1],
+      cur = p.snaps[j]
+    const delta = cur.at - prev.at
+    const phase = clamp(
+      (t - (cur.at - Math.min(0.5, delta * 0.75) + 0.11)) /
+        Math.min(0.49, delta * 0.75)
+    )
+    const entries: Array<{
+      id: string
+      r: number
+      x: number
+      y: number
+      h: number
+      sign: number
+      ox: number
+      oy: number
+      w: number
+      xx: number
+      yy: number
+      dy: number
+    }> = []
+    for (const id of p.selected) {
+      const old = prev.points.get(id),
+        next = cur.points.get(id)
+      if (!old && !next) continue
+      const a = old ?? next!,
+        b = next ?? old!
+      const w = clamp((phase - 0.15 * ((hash(id) % 43) / 43)) / 0.85)
+      const u = ease(w),
+        cross = a.side !== b.side,
+        h = cross ? Math.sin(Math.PI * w) : 0
+      const k = u + (cross ? -0.044 * Math.sin(tau * w) : 0)
+      const dy = (b.side === 1 ? 659 : 776) - (a.y + b.y) * 0.5
+      const distance = !old ? 1 - u : !next ? u : 0
+      const x =
+        lerp(a.x, b.x, k) -
+        b.side * distance * 152 +
+        1.5 * Math.sin(t * 1.8 + (hash(id) % 73))
+      const y =
+        lerp(a.y, b.y, k) + dy * h + 1.65 * Math.cos(t * 2 + (hash(id) % 63))
+      const r = lerp(a.r, b.r, k) * (!old ? pop(w * 0.6) : !next ? 1 - u : 1)
+      if (r > 1)
+        entries.push({
+          id,
+          r,
+          x,
+          y,
+          h,
+          sign: b.side,
+          ox: a.x,
+          oy: a.y,
+          w,
+          xx: b.x,
+          yy: b.y,
+          dy,
+        })
+    }
+    entries.sort((a, b) => a.h - b.h)
+    const best = entries.at(-1),
+      k = upper(p.moments, t) - 1
+    const featured = p.stars.has(k) ? p.tape.trades[k].uid : ''
+    const hi = featured
+      ? clamp(pop(t - p.moments[k], 191, 23, 1)) *
+        ease(((p.moments[k + 1] ?? p.end) - t) / 0.25)
+      : 0
+    if (featured)
+      entries.sort(
+        (a, b) => Number(a.id === featured) - Number(b.id === featured)
+      )
+    c.save()
+    c.translate(540, 719 + (scale - 1) * 142)
+    c.scale(scale, scale)
+    c.translate(-540, -719)
+    for (const it of entries) {
+      const hero = it === best && it.h > 0.01
+      const spotlight = featured === it.id ? hi : 0
+      const size =
+        it.r + 24 * spotlight + (hero ? Math.min(23, it.r * 0.78) * it.h : 0)
+      const cy = clamp(it.y, 566 + size, 867 - size)
+      if (hero) {
+        const col = it.sign === 1 ? yes : no
+        let x = it.ox,
+          y = it.oy
+        for (let j = 0; j <= 12; j++) {
+          const w = clamp(it.w - 0.241 + (0.241 * j) / 12),
+            k = ease(w) - 0.044 * Math.sin(tau * w)
+          const xx = lerp(it.ox, it.xx, k),
+            yy = lerp(it.oy, it.yy, k) + it.dy * Math.sin(w * Math.PI)
+          if (j)
+            this.with(it.h * j * 0.049, () =>
+              this.line(x, y, xx, yy, col, 1 + j * 0.83)
+            )
+          x = xx
+          y = yy
+        }
+        this.with(it.h, () => this.dot(it.x, cy, size + 5, col))
+      }
+      if (spotlight > 0.01) {
+        const color = it.sign > 0 ? yes : no
+        this.with(spotlight, () => {
+          this.dot(it.x, cy, size + 14, color + '30')
+          this.dot(it.x, cy, size + 6, color)
+        })
+      }
+      this.with(
+        hero || spotlight ? 1 : 1 - Math.max(hi * 0.33, (best?.h || 0) * 0.22),
+        () => this.face(it.id, it.x, cy, size)
+      )
+    }
+    c.restore()
+  }
+  tapeRow(e: Trade, y: number, large: number, opacity: number) {
+    this.with(opacity, () => {
+      const name = this.handle(e.uid),
+        m = this.p.tape.market
+      const s = e.side > 0 ? yes : no,
+        sz = 38 + 20 * large
+      const action =
+        m.outcomeType === 'PSEUDO_NUMERIC'
+          ? e.side > 0
+            ? 'HIGH'
+            : 'LOW'
+          : m.outcomeType === 'STONK'
+          ? e.side > 0
+            ? 'LONG'
+            : 'SHORT'
+          : e.side > 0
+          ? 'YES'
+          : 'NO'
+      const sell = e.amount < 0
+      if (large > 0.05) {
+        const g = this.c.createLinearGradient(48, 0, 1018, 0)
+        g.addColorStop(0, s + '00')
+        g.addColorStop(0.55, s + '14')
+        g.addColorStop(1, s + '06')
+        this.with(large, () => {
+          this.c.fillStyle = g
+          this.c.fillRect(38, y - 43, 1000, 86)
+        })
+      }
+      if (large > 0.02) this.with(large, () => this.dot(98, y, 42, s))
+      this.face(e.uid, 98, y, 28 + 10 * large)
+      this.text(
+        name,
+        151,
+        y + 12 + large,
+        34 + large * 6,
+        ink,
+        528 + large * 80,
+        'left',
+        363
+      )
+      this.text(
+        (sell ? 'Sold ' : '') + action,
+        544,
+        y + 11,
+        31 + large * 6,
+        s,
+        635,
+        'left',
+        187,
+        false,
+        -0.02
+      )
+      this.text(
+        amount(e.amount),
+        1010,
+        y + 0.34 * sz,
+        sz,
+        large > 0.1 ? s : ink,
+        Math.round(555 + 140 * large),
+        'right',
+        271
+      )
+    })
+  }
+  feed(t: number, idx: number) {
+    const c = this.c,
+      p = this.p,
+      ts = p.tape.trades
+    const j = upper(this.feedT, t) - 1
+    const strike = j >= 0 && p.stars.has(p.feed[j])
+    this.line(64, 905, 1016, 905, '#cdd1c8', 2)
+    if (strike) {
+      const e = ts[p.feed[j]]
+      this.cap(
+        (e.amount < 0 ? 'Large sale' : 'Large bet') + '   ·   Play money',
+        65,
+        961,
+        26,
+        blue
+      )
+    } else
+      this.cap(
+        (p.feed.length < ts.length ? 'Selected trades' : 'Bet log') +
+          '   ·   Play money',
+        65,
+        961,
+        24,
+        slate,
+        'left',
+        594
+      )
+    const count = num(idx + 1) + ' / ' + num(ts.length)
+    this.text(count, 1012, 961, 33, ink, 565, 'right', 510)
+    c.save()
+    c.beginPath()
+    c.rect(45, 982, 982, 270)
+    c.clip()
+    if (j >= 0) {
+      const wait = t - this.feedT[j]
+      const gap =
+        j + 1 < this.feedT.length ? this.feedT[j + 1] - this.feedT[j] : 1
+      const q = clamp(wait / Math.min(0.17, gap * 0.82)),
+        f = 1 - (1 - q) ** 3
+      const L = strike ? clamp(pop(wait, 203, 23, 1), 0, 1) : 0
+      for (let back = 3; back >= 0; back--) {
+        if (j < back) continue
+        const e = ts[p.feed[j - back]]
+        const y = 1187 - 74 * back + 74 * (1 - f) - (back > 0 ? L * 17 : 0)
+        const alpha =
+          clamp((y - 967) / 142) *
+          (back === 0 ? clamp(f * 1.3) : 1) *
+          (back > 0 ? 0.77 - 0.15 * L : 1)
+        this.tapeRow(e, y, back === 0 ? L : 0, alpha)
+      }
+    } else this.text('Waiting for the first trade…', 66, 1137, 40, slate, 469)
+    c.restore()
+  }
+  ticks(t: number, y: number) {
+    const p = this.p,
+      progress = clamp((t - p.start) / (p.end - p.start)),
+      max = Math.max(1, ...p.activity)
+    const n = p.activity.length
+    for (let i = 0; i < n; i++) {
+      const x = 67 + (945 * i) / n,
+        h = 4 + 40 * (p.activity[i] / max) ** 0.54
+      this.line(x, y - h, x, y, i / n <= progress ? blue : '#cdd1ca', 2.25)
+    }
+    const x = 67 + 945 * progress
+    this.line(x, y - 47, x, y + 5, ink, 3)
+  }
+  body(t: number, idx: number) {
+    const p = this.p,
+      ts = p.tape.trades,
+      m = p.tape.market,
+      q = idx < 0 ? p.tape.open : ts[idx].price
+    const c = this.c
+    this.title(this.style.title || m.question, 207, 53, 3)
+    const cut = p.tape.answer
+    let y = 381
+    if (cut) {
+      this.text(cut.text, 66, 317, 40, blue, 597, 'left', 947)
+      y += 28
+    }
+    this.text(
+      priceLabel(m, q),
+      59,
+      y + 41,
+      cut ? 132 : 152,
+      blue,
+      602,
+      'left',
+      356,
+      false,
+      -0.063
+    )
+    const stock = m.outcomeType === 'STONK',
+      numeric = m.outcomeType === 'PSEUDO_NUMERIC'
+    const swing = p.swing && idx >= p.swing.from && idx <= p.swing.to
+    this.cap(
+      stock ? 'Share price' : numeric ? 'Forecast' : 'YES chance',
+      68,
+      y + 87,
+      24,
+      swing ? blue : slate,
+      'left',
+      342
+    )
+    // Keep the date beside the quote, even on markets spanning several years.
+    // Both labels use the actual execution time, including during a held trade.
+    const now = ts[Math.max(0, idx)].time
+    this.text(day(now), 444, y - 43, 46, ink, 645, 'left', 315)
+    this.text(formatTime.format(now), 915, y - 43, 44, blue, 610, 'right', 139)
+    this.cap('UTC', 1011, y - 44, 27, slate, 'right', 78)
+    this.graph(t, idx, q, y + 8)
+    const fy = this.style.showFeed ? 0 : 116
+    this.line(
+      64,
+      501 + (cut ? 14 : 0),
+      1016,
+      501 + (cut ? 14 : 0),
+      '#cdd1c8',
+      2
+    )
+    this.text(
+      stock ? 'LONG' : numeric ? 'HIGHER' : 'YES',
+      277,
+      559 + (cut ? 6 : 0) + fy * 0.35,
+      45,
+      yes,
+      673,
+      'center'
+    )
+    this.text(
+      stock ? 'SHORT' : numeric ? 'LOWER' : 'NO',
+      803,
+      559 + (cut ? 6 : 0) + fy * 0.35,
+      45,
+      no,
+      673,
+      'center'
+    )
+    this.line(540, 539 + fy * 0.35, 540, 842 + fy * 1.86, '#cdd1c8', 2)
+    c.save()
+    c.translate(0, fy)
+    this.bubbles(t, this.style.showFeed ? 1 : 1.094)
+    c.restore()
+    if (this.style.showFeed) {
+      this.cap(
+        p.tape.count > p.selected.length
+          ? 'Selected traders'
+          : 'Trader positions',
+        540,
+        889,
+        20,
+        slate,
+        'center'
+      )
+      this.feed(t, idx)
+    } else {
+      this.text(
+        num(idx + 1) + ' of ' + num(ts.length) + ' trades',
+        540,
+        1156,
+        50,
+        ink,
+        590,
+        'center'
+      )
+      this.cap(
+        p.tape.count > p.selected.length
+          ? 'Selected traders'
+          : 'Trader positions',
+        540,
+        1230,
+        26,
+        slate,
+        'center'
+      )
+    }
+    this.ticks(t, 1301)
+  }
+  draw(t: number) {
+    const p = this.p,
+      c = this.c
+    c.save()
+    c.scale(c.canvas.width / 1080, c.canvas.height / 1350)
+    c.lineCap = 'round'
+    c.lineJoin = 'round'
+    c.fillStyle = paper
+    c.fillRect(0, 0, 1080, 1350)
+    const i = upper(p.moments, t) - 1
+    const start = ease((t - p.start + 0.6) / 0.52),
+      end = ease((t - p.end) / 0.54)
+    const turn = p.swing && i >= p.swing.from && i <= p.swing.to
+    this.header(
+      start < 0.52 || end > 0.44
+        ? 'Market replay'
+        : turn
+        ? p.swing!.duration + '  /  Price swing'
+        : 'Market history'
+    )
+    this.with(1 - ease(start / 0.58), () => {
+      c.translate(0, -68 * start)
+      this.cover(t, false)
+    })
+    this.with(ease((start - 0.43) / 0.57) * (1 - ease(end / 0.59)), () => {
+      c.translate(0, 45 * (1 - start - end))
+      this.body(t, i)
+    })
+    this.with(ease((end - 0.44) / 0.56), () => {
+      c.translate(0, 47 * (1 - end))
+      this.cover(t, true)
+    })
+    c.restore()
+  }
+}
