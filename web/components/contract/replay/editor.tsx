@@ -366,7 +366,12 @@ function Studio({
   const [linger, setLinger] = useState(true)
   const [crowd, setCrowd] = useState<Crowd>('all')
   const [identities, setIdentities] = useState(true)
-  const [sound, setSound] = useState<Sound>({ track: 'score', effects: true })
+  const [enlargeSwitches, setEnlargeSwitches] = useState(true)
+  const [sound, setSound] = useState<Sound>({
+    track: 'score',
+    effects: true,
+    followPace: true,
+  })
   const sample = useRef<{ pause: () => void }>()
   const [preview, setPreview] = useState<'music' | 'effects'>()
   const listening = preview === 'music'
@@ -380,7 +385,7 @@ function Studio({
   const [saved, setSaved] = useState(false)
   const [copied, setCopied] = useState(false)
   const [url, setUrl] = useState('')
-  const [stats, setStats] = useState({ found: 0, total: 0 })
+  const [stats, setStats] = useState({ found: 0, total: 0, remaining: 0 })
   const job = useRef<AbortController>()
   const faces = useRef<AbortController>()
   const rendering = progress !== undefined
@@ -411,10 +416,11 @@ function Studio({
     () => ({
       theme,
       private: !identities,
+      enlargeSwitches: identities && enlargeSwitches,
       showFeed,
       title: title.trim().replace(/\s+/g, ' '),
     }),
-    [identities, showFeed, title, theme]
+    [identities, enlargeSwitches, showFeed, title, theme]
   )
   const {
     canvas,
@@ -427,6 +433,11 @@ function Studio({
     play,
     seek,
   } = usePreview(plan, style, sound, setError)
+  const [switchAt, setSwitchAt] = useState<number>()
+  const updateSwitch = useCallback(() => {
+    const pic = picture.current
+    setSwitchAt(pic?.holders?.previewTime(pic))
+  }, [picture])
   const marks = plan ? [...plan.stars].slice(0, 4).sort((a, b) => a - b) : []
   const { question, createdTime, uniqueBettorCount } = contract
   const answerText = view.answer?.text
@@ -514,7 +525,11 @@ function Studio({
     if (preview === 'effects') return
     pause()
     try {
-      sample.current = auditionTrades(stopSample)
+      sample.current = auditionTrades(
+        stopSample,
+        plan,
+        sound.followPace && sound.effects
+      )
       setPreview('effects')
     } catch {
       setError('Could not preview the trade sounds in this browser.')
@@ -544,6 +559,7 @@ function Studio({
     return () => URL.revokeObjectURL(src)
   }, [file])
   useEffect(() => {
+    setSwitchAt(undefined)
     if (!plan || !identities) {
       setLoading(false)
       setNote('')
@@ -554,8 +570,8 @@ function Studio({
     faces.current = control
     setLoading(true)
     setNote('Loading public profiles…')
-    setStats({ found: 0, total: 0 })
-    portraits(plan, signal, setNote, redraw, extra)
+    setStats({ found: 0, total: 0, remaining: 0 })
+    portraits(plan, signal, setNote, redraw, extra, enlargeSwitches)
       .then((result) => {
         if (!signal.aborted) setStats(result)
       })
@@ -567,13 +583,14 @@ function Studio({
         if (!signal.aborted) {
           picture.current?.discs.clear()
           picture.current?.smallDiscs.clear()
+          updateSwitch()
           redraw()
           setNote('')
           setLoading(false)
         }
       })
     return () => control.abort()
-  }, [plan, identities, extra, redraw, picture])
+  }, [plan, identities, extra, enlargeSwitches, redraw, picture, updateSwitch])
   useEffect(
     () => () => {
       job.current?.abort()
@@ -586,6 +603,7 @@ function Studio({
     setNote('')
     picture.current?.discs.clear()
     picture.current?.smallDiscs.clear()
+    updateSwitch()
     redraw()
   }
   const download = async () => {
@@ -932,8 +950,8 @@ function Studio({
             <p className="text-ink-600 mt-1 text-xs">
               {crowd === 'all'
                 ? board && !answer
-                  ? 'Equal-size bubbles follow holders between visible answers.'
-                  : 'One equal-size bubble per holder. Every side change is animated.'
+                  ? 'Bubbles follow holders between visible answers.'
+                  : 'One bubble per holder. Every side change is animated.'
                 : board && !answer
                 ? 'A sample of profiles for each answer.'
                 : 'Up to ' +
@@ -950,6 +968,35 @@ function Studio({
               onChange={(e) => setIdentities(e.target.checked)}
             />
           </label>
+          <div className={row}>
+            <label
+              className={
+                'flex flex-1 items-center gap-2' +
+                (identities ? '' : ' text-ink-500')
+              }
+            >
+              Enlarge avatars on switches
+              <input
+                type="checkbox"
+                className={toggle}
+                checked={style.enlargeSwitches}
+                disabled={!identities}
+                onChange={(e) => setEnlargeSwitches(e.target.checked)}
+              />
+            </label>
+            {identities && switchAt !== undefined && (
+              <button
+                type="button"
+                className="text-primary-600 hover:bg-canvas-100 h-7 shrink-0 rounded-md px-2 text-xs font-medium"
+                onClick={() => {
+                  stopSample()
+                  seek(switchAt)
+                }}
+              >
+                View switch
+              </button>
+            )}
+          </div>
           <div className="flex items-end gap-2">
             <label className="min-w-0 flex-1 font-medium">
               Soundtrack
@@ -1042,6 +1089,20 @@ function Studio({
               {preview === 'effects' ? 'Stop' : 'Preview'}
             </button>
           </div>
+          <label className={row + (sound.effects ? '' : ' text-ink-500')}>
+            Match sounds to trade pace
+            <input
+              type="checkbox"
+              className={toggle}
+              disabled={!sound.effects}
+              checked={sound.effects && sound.followPace}
+              onChange={(e) => {
+                pause()
+                if (preview === 'effects') stopSample()
+                setSound({ ...sound, followPace: e.target.checked })
+              }}
+            />
+          </label>
           <details className="border-ink-200 border-t pt-3">
             <summary className="text-ink-700 cursor-pointer font-medium">
               Customize title and view details
@@ -1075,12 +1136,12 @@ function Studio({
                 Missing images use initials, numbers or colored dots.
               </p>
             )}
-            {identities && stats.total > 280 && !loading && !extra && (
+            {identities && stats.remaining > 0 && !loading && !extra && (
               <button
                 className="text-primary-600 mt-2"
                 onClick={() => setExtra(true)}
               >
-                Load more portraits (up to {num(stats.total - stats.found)})
+                Load more portraits (up to {num(stats.remaining)})
               </button>
             )}
           </details>

@@ -15,7 +15,7 @@ export const music = {
   none: 'No music',
 }
 export type Track = keyof typeof music
-export type Sound = { track: Track; effects: boolean }
+export type Sound = { track: Track; effects: boolean; followPace: boolean }
 export const trackUrl = (track: Exclude<Track, 'none'>) =>
   '/replay/' + (track === 'story' ? 'instruments' : track) + '.mp3'
 let loaded: { track: Track; buffer: Promise<AudioBuffer> } | undefined
@@ -39,10 +39,11 @@ export class Score {
   constructor(
     readonly p: Plan,
     readonly music: AudioBuffer | undefined,
-    effects: boolean,
+    sound: Sound,
     private readonly story?: StoryMusic
   ) {
-    if (effects) this.effects = new TradeSounds(tradeCues(p))
+    if (sound.effects)
+      this.effects = new TradeSounds(tradeCues(p, sound.followPace))
   }
   chunk(start: number, n: number) {
     const b = new AudioBuffer({
@@ -83,8 +84,8 @@ export class Score {
 async function score(p: Plan, sound: Sound) {
   const music = await getMusic(sound.track)
   return sound.track === 'story' && music
-    ? new Score(p, undefined, sound.effects, new StoryMusic(p, music))
-    : new Score(p, music, sound.effects)
+    ? new Score(p, undefined, sound, new StoryMusic(p, music))
+    : new Score(p, music, sound)
 }
 // Audition the actual score around this replay's turning point.
 export function listenStory(p: Plan, done: () => void, failed: () => void) {
@@ -92,7 +93,7 @@ export function listenStory(p: Plan, done: () => void, failed: () => void) {
   const src = ctx.createBufferSource()
   src.connect(ctx.destination)
   src.onended = done
-  void score(p, { track: 'story', effects: false })
+  void score(p, { track: 'story', effects: false, followPace: false })
     .then((track) => {
       if (ctx.state === 'closed') return
       const n = Math.min(11, p.length)

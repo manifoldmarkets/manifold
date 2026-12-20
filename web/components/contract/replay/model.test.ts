@@ -1,8 +1,13 @@
 import { test } from 'node:test'
 import { detectStory, StoryMusic } from './story'
 import { bounds } from './crowd'
-import { currentMove, uniformGrid } from './holders'
-import { rate, tradeCues, TradeSounds } from './sound'
+import {
+  crossingOffsets,
+  crossingRadius,
+  currentMove,
+  uniformGrid,
+} from './holders'
+import { rate, tradeCues, tradePreview, TradeSounds } from './sound'
 import assert from 'node:assert/strict'
 import { boardResult, capacity } from './leaderboard'
 import { palette, presets } from './themes'
@@ -22,7 +27,7 @@ import {
   type Market,
   type Bet,
 } from './model'
-import { historyBets, replayView } from './market'
+import { historyBets, portraitRoster, replayView } from './market'
 const m: Market = {
   id: 'a',
   question: 'Will the expedition reach the summit?',
@@ -741,6 +746,61 @@ test('trade accents follow executed direction, distinguish the largest order and
     )
   }
 })
+test('faster taps follow real executions, ease back after bursts, and preserve large accents', () => {
+  const trades = Array.from({ length: 2000 }, (_, i) =>
+    bet(i + 1, { amount: i === 1280 ? 1200 : 2, outcome: i % 2 ? 'YES' : 'NO' })
+  )
+  const p = makePlan(tape(m, trades), 20, false, { showFeed: false })
+  const original = tradeCues(p)
+  const quick = tradeCues(p, true)
+  assert.deepEqual(original, tradeCues(p, false))
+  assert.deepEqual(
+    quick.filter((c) => c.kind !== 'tap'),
+    original.filter((c) => c.kind !== 'tap')
+  )
+  const taps = quick.filter((c) => c.kind === 'tap')
+  assert.ok(taps.length > original.length * 2)
+  assert.ok(taps.some((c) => !p.feed.includes(p.moments.indexOf(c.at))))
+  const accent = p.moments[1280]
+  for (const [j, c] of taps.entries()) {
+    const i = p.moments.indexOf(c.at)
+    assert.ok(i >= 0)
+    assert.equal(c.direction, i % 2 ? 1 : -1)
+    assert.ok(!j || c.at - taps[j - 1].at >= 0.032)
+    assert.ok(c.at < accent - 0.18 || c.at > accent + 0.62)
+  }
+  const slow = makePlan(tape(m, trades.slice(0, 10)), 37)
+  assert.deepEqual(tradeCues(slow, true), tradeCues(slow))
+  const a = tradePreview(p, false),
+    b = tradePreview(p, true)
+  assert.equal(a.start, b.start)
+  assert.deepEqual(a.cues, original)
+  assert.deepEqual(b.cues, quick)
+  assert.ok(a.start >= 0 && a.start + 4 <= p.length)
+  assert.ok(
+    tradePreview(undefined, true).cues.length >
+      tradePreview(undefined, false).cues.length
+  )
+})
+test('fast trade audio is deterministic and bounded across preview seeks and export chunks', () => {
+  const p = makePlan(
+    tape(
+      m,
+      Array.from({ length: 4000 }, (_, i) => bet(i + 1))
+    ),
+    20
+  )
+  const { start, cues } = tradePreview(p, true)
+  const mix = new TradeSounds(cues)
+  const whole = new Float32Array(4 * rate)
+  const split = new Float32Array(whole.length)
+  mix.mix(whole, start, 1)
+  for (const i of [2, 0, 3, 1])
+    mix.mix(split.subarray(rate * i, rate * (i + 1)), start + i, 1)
+  assert.deepEqual(whole, split)
+  assert.ok(whole.some((x) => x !== 0))
+  assert.ok(whole.every((x) => Number.isFinite(x) && Math.abs(x) < 1))
+})
 test('event sound is identical across random seeks, preview chunks and export boundaries', () => {
   const mix = new TradeSounds([
     { at: 1.037, direction: 1, kind: 'largest', gain: 1 },
@@ -900,6 +960,82 @@ test('round trips, closing and reopening, and repeat flips persist outside the r
       assert.equal(currentMove(actor, p.end)?.to?.lane, 'YES')
     }
   }
+})
+test('simultaneous switches get separate paths without moving any trades on the clock', () => {
+  const rows = Array.from({ length: 5 }, (_, i) => bet(i + 1))
+  const p = makePlan(
+    tape(m, [
+      ...rows,
+      ...rows.map((row, i) =>
+        bet(i + 6, { userId: row.userId, outcome: 'NO', shares: 40 })
+      ),
+    ]),
+    20,
+    false,
+    { crowd: 'all' }
+  )
+  const holders = p.holders!
+  const moves = holders.people.flatMap((h) => h.moves.filter((m) => m.crossing))
+  for (const m of moves) m.at = 4
+  const grid = uniformGrid(438, 268, 5, 126)
+  const offsets = crossingOffsets(holders, grid, 268)
+  const centers = moves.map(
+    (m) =>
+      offsets.get(m.trade)! +
+      ((grid.cells[m.from!.slot].y + grid.cells[m.to!.slot].y) *
+        grid.steps[4]) /
+        2
+  )
+  assert.equal(new Set(centers.map((c) => Math.round(c))).size, 5)
+  assert.ok(moves.every((m) => m.at === 4))
+  assert.deepEqual(crossingOffsets(holders, grid, 268), offsets)
+})
+test('faces lift only in flight and fit tighter groups and leaderboard lanes', () => {
+  for (const board of [true, false]) {
+    for (const radius of [2, 8, 30]) {
+      const size = (phase: number, traffic = 1) =>
+        crossingRadius(radius, phase, traffic, board)
+      assert.equal(size(0), radius)
+      assert.equal(size(1), radius)
+      assert.ok(size(0.5) > size(0.15) && size(0.15) > radius)
+      assert.equal(size(0.5), size(0.38))
+      assert.ok(Math.abs(size(0.15) - size(0.85)) < 1e-6)
+      assert.ok(size(0.5, 60) > radius && size(0.5, 60) <= size(0.5))
+    }
+  }
+  assert.ok(crossingRadius(3, 0.5, 1, true) < crossingRadius(3, 0.5, 1, false))
+})
+test('switchers beyond the initial portrait budget get their own bounded photo queue', () => {
+  const history = Array.from({ length: 1200 }, (_, i) => bet(i + 1))
+  const otherSide = history.map((e, i) =>
+    bet(i + 1201, { userId: e.userId, outcome: 'NO', shares: 40 })
+  )
+  const p = makePlan(tape(m, [...history, ...otherSide]), 20, false, {
+    crowd: 'all',
+    showFeed: false,
+  })
+  const off = portraitRoster(p, false, false)
+  const on = portraitRoster(p, false, true)
+  const all = portraitRoster(p, true, true)
+  assert.equal(off.photos.size, 280)
+  assert.equal(on.photos.size, 280 + 512)
+  assert.deepEqual(on.high, off.high)
+  assert.ok([...off.photos].every((id) => on.photos.has(id)))
+  assert.equal(all.photos.size, 1200)
+  assert.equal(all.photos.size, on.total)
+  const smaller = makePlan(
+    tape(m, [...history, ...otherSide.slice(-180)]),
+    37,
+    false,
+    { crowd: 'all', showFeed: true }
+  )
+  const images = portraitRoster(smaller, false, true)
+  assert.ok(otherSide.slice(-180).every((e) => images.photos.has(e.userId)))
+  assert.ok(
+    smaller.feed.every((i) =>
+      images.roster.includes(smaller.tape.trades[i].uid)
+    )
+  )
 })
 test('a dense sequence of side changes gets screen time at both export rates', () => {
   const t = tape(

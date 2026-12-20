@@ -11,6 +11,7 @@ import {
   type Trade,
 } from './model'
 import { bounds } from './crowd'
+import { crossingRadius } from './holders'
 import { HolderPicture } from './holder-picture'
 import { cache } from './market'
 import { MANIFOLD_LOGO_PATH } from 'web/components/icons/logo-icon'
@@ -55,6 +56,7 @@ export type Style = {
   theme: Theme
   title: string
   private: boolean
+  enlargeSwitches: boolean
   showFeed: boolean
 }
 // Shared by the immediate title preview and the full replay. Drawing a
@@ -332,7 +334,12 @@ export class Picture extends ReplayArt {
     this.feedT = p.feed.map((i) => p.moments[i])
     this.snapT = p.snaps.map((s) => s.at)
     if (p.holders)
-      this.holders = new HolderPicture(p.holders, style.showFeed, !!p.board)
+      this.holders = new HolderPicture(
+        p.holders,
+        style.showFeed,
+        !!p.board,
+        style.enlargeSwitches && !style.private
+      )
     this.nameIds = new Map(
       [...new Set(p.tape.trades.map((t) => t.uid))].map((id, i) => [id, i + 1])
     )
@@ -770,6 +777,7 @@ export class Picture extends ReplayArt {
         })
     }
     entries.sort((a, b) => a.h - b.h)
+    const traffic = entries.reduce((n, it) => n + it.h, 0)
     const best = entries.at(-1),
       k = upper(p.moments, t) - 1
     const featured = p.stars.has(k) ? p.tape.trades[k].uid : ''
@@ -786,7 +794,14 @@ export class Picture extends ReplayArt {
       const hero = it === best && it.h > 0.01
       const spotlight = featured === it.id ? hi : 0
       const size =
-        it.r + 24 * spotlight + (hero ? Math.min(23, it.r * 0.78) * it.h : 0)
+        this.style.enlargeSwitches && !this.style.private && it.h
+          ? Math.max(
+              it.r + 24 * spotlight,
+              crossingRadius(it.r, it.w, traffic, false)
+            )
+          : it.r +
+            24 * spotlight +
+            (hero ? Math.min(23, it.r * 0.78) * it.h : 0)
       const rim = spotlight > 0.01 ? 14 : hero ? 5 : 0
       const cy = clamp(
         it.y,

@@ -1,4 +1,5 @@
 import { answerLabel, capacity, type BoardFrame } from './leaderboard'
+import { crossingRadius } from './holders'
 import { clamp, lerp, num, priceLabel } from './model'
 import type { Picture } from './picture'
 
@@ -198,10 +199,13 @@ export function drawBoard(
       const h = switched(uid) ? Math.sin(Math.PI * phase) : 0
       const x = lerp(a.x, b.x, u) - h * 37
       const y = lerp(a.y, b.y, u) - h * 20
-      const r =
+      const base =
         lerp(a.r, b.r, u) *
-          (old ? (next ? 1 : 1 - ease(phase * 2)) : ease(phase * 2 - 1)) +
-        h * 9
+        (old ? (next ? 1 : 1 - ease(phase * 2)) : ease(phase * 2 - 1))
+      const r =
+        pic.style.enlargeSwitches && !pic.style.private && h > 0
+          ? Math.max(base + h * 9, crossingRadius(base, phase, 1, true))
+          : base + h * 9
       if (h > 0.01)
         pic.dot(x, y, r + 4 * h, colors.series[b.color % colors.series.length])
       pic.face(uid, x, y, r)

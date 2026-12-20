@@ -193,6 +193,60 @@ export function currentMove(person: Holder, t: number) {
   return a[lo - 1] as Move | undefined
 }
 
+// Reserve different heights for portraits passing one another. Choose near
+// the natural arc when free, and reuse the oldest slot in a packed burst.
+// Store offsets by trade so a seek follows exactly the same path as playback.
+export function crossingOffsets(
+  holders: Holders,
+  grid: ReturnType<typeof uniformGrid>,
+  height: number
+) {
+  const moves = holders.people.flatMap((h) => h.moves.filter((m) => m.crossing))
+  const mid = (m: Move) => m.at + m.duration / 2
+  moves.sort((a, b) => mid(a) - mid(b))
+  const last = Array<number>(Math.max(2, Math.floor(height / 52))).fill(
+    -Infinity
+  )
+  const offsets = new Map<number, number>()
+  for (const move of moves) {
+    const from = move.from!,
+      to = move.to!
+    const pitch = grid.steps[holders.capacity[move.trade] - 1]
+    const y = ((grid.cells[from.slot].y + grid.cells[to.slot].y) * pitch) / 2
+    const target = y + (from.lane === 'YES' ? height : -height) * 0.12
+    const lane = (i: number) => (i / (last.length - 1) - 0.5) * (height - 70)
+    const at = mid(move)
+    let best = Infinity,
+      chosen = 0
+    for (let i = 0; i < last.length; i++) {
+      const cost =
+        Math.abs(lane(i) - target) +
+        Math.max(0, last[i] + 0.065 - at) * height * 28
+      if (cost < best) {
+        best = cost
+        chosen = i
+      }
+    }
+    last[chosen] = at
+    offsets.set(move.trade, lane(chosen) - y)
+  }
+  return offsets
+}
+
+// Ease out from the resting grid, hold the face legible through the middle
+// of the flight, and ease back to the original size before it lands.
+export function crossingRadius(
+  base: number,
+  phase: number,
+  traffic: number,
+  board: boolean
+) {
+  const v = Math.min(1, Math.max(0, Math.min(phase, 1 - phase) / 0.36))
+  const peak =
+    (board ? 25 : 34) / Math.sqrt(1 + Math.max(0, traffic - 3) * 0.067)
+  return base + Math.max(base * 0.22, peak - base) * v * v * (3 - 2 * v)
+}
+
 // Fill a rounded rectangle from the center out. Every lane uses the same
 // pitch at a given instant, regardless of its number of occupants.
 export function uniformGrid(

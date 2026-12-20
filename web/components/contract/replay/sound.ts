@@ -6,11 +6,12 @@ type Cue = {
   direction: number
   kind: 'tap' | 'large' | 'largest' | 'swing'
   gain: number
+  short?: boolean
 }
 
 // The order's own execution determines direction, including sales. Reserve
 // space before and after big moves rather than playing over them in a burst.
-export function tradeCues(p: Plan) {
+export function tradeCues(p: Plan, followPace = false) {
   const events: Cue[] = []
   const largest = [...p.stars][0]
   for (const i of p.stars) {
@@ -38,16 +39,32 @@ export function tradeCues(p: Plan) {
   }
   const accents = events.map((c) => c.at)
   let last = -1
-  for (const i of p.feed) {
+  // Use actual execution times. Even a compressed highlights edit can have
+  // thousands of trades between two visible rows in the log. A rolling count
+  // controls the spacing and level so a sprint stays audible without clipping.
+  let left = 0
+  const count = followPace ? p.moments.length : p.feed.length
+  for (let j = 0; j < count; j++) {
+    const i = followPace ? j : p.feed[j]
     const at = p.moments[i]
-    if (at - last < 0.28 || accents.some((t) => at > t - 0.19 && at < t + 0.63))
+    if (at - last < 0.032) continue
+    if (followPace) {
+      while (p.moments[left] < at - 0.25) left++
+    }
+    const density = followPace ? i - left : 0
+    const gap = followPace
+      ? Math.max(0.032, 0.204 / Math.pow(1 + density, 0.28))
+      : 0.28
+    if (at - last < gap || accents.some((t) => at > t - 0.19 && at < t + 0.63))
       continue
     const trade = p.tape.trades[i]
+    const level = 0.32 + 0.52 * clamp(Math.log1p(Math.abs(trade.amount)) / 7)
     events.push({
       at,
       direction: Math.sign(signed(trade)),
       kind: 'tap',
-      gain: 0.32 + 0.52 * clamp(Math.log1p(Math.abs(trade.amount)) / 7),
+      gain: level * Math.min(1, Math.sqrt(gap / 0.107)),
+      short: gap < 0.09,
     })
     last = at
   }
@@ -101,8 +118,8 @@ function strike(t: number, kind: Cue['kind'], up: boolean) {
 
 type Sample = { gain: Float32Array; note: Float32Array; lead: number }
 const library = new Map<string, Sample>()
-function sample({ kind, direction }: Cue) {
-  const id = kind + direction
+function sample({ kind, direction, short }: Cue) {
+  const id = kind + direction + (short ? '-short' : '')
   const cached = library.get(id)
   if (cached) return cached
   const tap = kind === 'tap'
@@ -113,7 +130,9 @@ function sample({ kind, direction }: Cue) {
   for (let i = 0; i < length; i++) {
     const t = (i - lead) / rate
     const fade = clamp(Math.min(i, length - 1 - i) / 96)
-    note[i] = strike(t, kind, direction > 0) * fade
+    // Dampen the ringing tail during quick runs, keeping the pitch and attack.
+    note[i] =
+      strike(t, kind, direction > 0) * fade * (short ? 1.18 * exp(-t * 77) : 1)
     const dip = kind === 'largest' ? 0.56 : 0.41
     gain[i] = tap
       ? 1
@@ -154,22 +173,63 @@ export class TradeSounds {
   }
 }
 
-// A short audition of the same sounds used by the movie. This also works
-// before the market arrives and with the music switched off.
-export function auditionTrades(done: () => void) {
-  const mix = new TradeSounds([
+// Compare both settings on the same four seconds of trading. Before the
+// history loads the demo includes a short run of quick trades.
+export function tradePreview(p: Plan | undefined, followPace: boolean) {
+  if (p) {
+    let first = 0,
+      peak = 0,
+      start = 0
+    for (const [i, at] of p.moments.entries()) {
+      while (p.moments[first] < at - 3.5) first++
+      if (i - first + 1 > peak) {
+        peak = i - first + 1
+        start = clamp((at + p.moments[first]) / 2 - 2, 0, p.length - 4)
+      }
+    }
+    return { start, cues: tradeCues(p, followPace) }
+  }
+  const cues: Cue[] = [
     { at: 0.1, direction: 1, kind: 'tap', gain: 0.9 },
     { at: 0.39, direction: -1, kind: 'tap', gain: 0.83 },
     { at: 0.71, direction: 1, kind: 'tap', gain: 0.96 },
     { at: 1.28, direction: -1, kind: 'large', gain: 1 },
     { at: 2.55, direction: 1, kind: 'largest', gain: 1 },
-  ])
+  ]
+  if (followPace) {
+    for (let i = 0; i < 10; i++)
+      cues.push({
+        at: 0.79 + i * 0.048,
+        direction: i % 3 ? 1 : -1,
+        kind: 'tap',
+        gain: 0.49,
+        short: true,
+      })
+    cues.sort((a, b) => a.at - b.at)
+  }
+  return { start: 0, cues }
+}
+
+export function auditionTrades(
+  done: () => void,
+  p: Plan | undefined,
+  followPace: boolean
+) {
+  const { start, cues } = tradePreview(p, followPace)
+  const mix = new TradeSounds(cues)
   const buffer = new AudioBuffer({
     numberOfChannels: 2,
     sampleRate: rate,
     length: 4 * rate,
   })
-  for (let i = 0; i < 2; i++) mix.mix(buffer.getChannelData(i), 0, i)
+  for (let i = 0; i < 2; i++) {
+    const a = buffer.getChannelData(i)
+    mix.mix(a, start, i)
+    for (let j = 0; j < 480; j++) {
+      a[j] *= j / 480
+      a[a.length - 1 - j] *= j / 480
+    }
+  }
   const ctx = new AudioContext()
   const node = ctx.createBufferSource()
   node.buffer = buffer

@@ -1,5 +1,11 @@
 import { bounds, center } from './crowd'
-import { currentMove, uniformGrid, type Holders } from './holders'
+import {
+  crossingOffsets,
+  crossingRadius,
+  currentMove,
+  uniformGrid,
+  type Holders,
+} from './holders'
 import { clamp, lerp, upper } from './model'
 import type { Picture } from './picture'
 import { cache } from './market'
@@ -12,14 +18,20 @@ type Bubble = {
   color: string
   alpha: number
   shade: number
-  trail?: { x: number; y: number; h: number }
+  trail?: { x: number; y: number; h: number; phase: number }
 }
 const ease = (v: number) => v * v * (3 - 2 * v)
 const tau = Math.PI * 2
 
 export class HolderPicture {
   grid: ReturnType<typeof uniformGrid>
-  constructor(private people: Holders, log: boolean, board: boolean) {
+  private offsets?: Map<number, number>
+  constructor(
+    private people: Holders,
+    log: boolean,
+    board: boolean,
+    enlarge: boolean
+  ) {
     const height = board ? (log ? 40 : 66) : bounds(log).height
     this.grid = uniformGrid(
       board ? 264 : 438,
@@ -27,6 +39,52 @@ export class HolderPicture {
       people.capacity.at(-1) ?? 1,
       board ? 52 : log ? 126 : 168
     )
+    if (enlarge && !board)
+      this.offsets = crossingOffsets(people, this.grid, height)
+  }
+  // Prefer a visible photo at the midpoint of a complete crossing. On
+  // two-sided markets, pick a portrait close to the center divider.
+  previewTime(pic: Picture) {
+    const frames = pic.p.board
+    let best = -Infinity,
+      time: number | undefined
+    for (const { id, moves } of this.people.people) {
+      for (const move of moves) {
+        if (!move.crossing) continue
+        const at = move.at + move.duration / 2
+        const from = move.from!,
+          to = move.to!
+        const count = this.people.capacity[move.trade]
+        let distance = 0
+        if (frames) {
+          const index = Math.max(0, upper(pic.boardT, at) - 1)
+          const rows = frames[index].rows
+          if (
+            ![from, to].every((place) =>
+              rows.some((row) => row.answer.id === place.lane)
+            )
+          )
+            continue
+        } else {
+          distance =
+            (Math.abs(
+              this.grid.cells[from.slot].x + this.grid.cells[to.slot].x
+            ) *
+              this.grid.steps[count - 1]) /
+            2
+        }
+        const score =
+          (cache.get(id)?.img ? 2 : 0) +
+          move.duration +
+          Math.min(0.15, count / 2000) -
+          distance / 500
+        if (score > best) {
+          best = score
+          time = at
+        }
+      }
+    }
+    return time
   }
   sides(pic: Picture, t: number) {
     const { y } = bounds(pic.style.showFeed)
@@ -112,7 +170,8 @@ export class HolderPicture {
         const dx = pic.p.board ? -Math.sign(by - ay) * 42 * bend : 0
         const dy = pic.p.board
           ? 0
-          : Math.sign(bx - ax) * bend * (pic.style.showFeed ? 62 : 95)
+          : this.offsets?.get(move.trade) ??
+            Math.sign(bx - ax) * bend * (pic.style.showFeed ? 62 : 95)
         const limitY = (y: number) =>
           pic.p.board
             ? y
@@ -127,6 +186,7 @@ export class HolderPicture {
           x: lerp(ax, bx, ease(prev)) + dx * Math.sin(Math.PI * prev),
           y: limitY(lerp(ay, by, ease(prev)) + dy * Math.sin(Math.PI * prev)),
           h,
+          phase: v,
         }
         moving.push(bubble)
       } else {
@@ -148,8 +208,28 @@ export class HolderPicture {
       pic.face(bubble.id, bubble.x, bubble.y, radius)
     }
     c.globalAlpha = base
+    const enlarge = pic.style.enlargeSwitches && !pic.style.private
+    // Weight concurrent flights by their progress so adding one person
+    // doesn't make every other portrait suddenly jump in size.
+    const traffic = moving.reduce((n, b) => n + (b.trail?.h ?? 0), 0)
+    if (enlarge) moving.sort((a, b) => a.trail!.h - b.trail!.h)
     for (const bubble of moving) {
-      const { x, y, color, trail } = bubble
+      const { color, trail } = bubble
+      const r =
+        enlarge && trail
+          ? crossingRadius(radius, trail.phase, traffic, !!pic.p.board)
+          : radius
+      const x =
+        enlarge && pic.p.board ? clamp(bubble.x, 566 + r, 862 - r) : bubble.x
+      const y = !enlarge
+        ? bubble.y
+        : pic.p.board
+        ? clamp(bubble.y, 367 + r, (pic.style.showFeed ? 842 : 1138) - r)
+        : clamp(
+            bubble.y,
+            (pic.style.showFeed ? 581 : 609) + r,
+            (pic.style.showFeed ? 849 : 1065) - r
+          )
       if (trail)
         pic.with(trail.h * bubble.alpha, () => {
           // A light/dark edge separates the path from the destination field.
@@ -174,20 +254,25 @@ export class HolderPicture {
           c.stroke()
         })
       pic.with(bubble.alpha, () => {
-        if (radius > 1 && (portrait(bubble.id) || labelMix > 0.5))
-          pic.face(bubble.id, x, y, radius)
-        else pic.dot(x, y, radius, color)
+        if (
+          r > 1 &&
+          (portrait(bubble.id) ||
+            labelMix > 0.5 ||
+            (enlarge && r >= 12 && cache.has(bubble.id)))
+        )
+          pic.face(bubble.id, x, y, r)
+        else pic.dot(x, y, r, color)
         if (trail)
           pic.with(Math.min(1, trail.h * 2.3), () => {
-            const w = Math.min(radius * 0.28, 2)
+            const w = Math.min(r * 0.28, enlarge ? 2.7 : 2)
             c.lineWidth = w
             c.beginPath()
-            c.arc(x, y, radius - w / 2, 0, tau)
+            c.arc(x, y, r - w / 2, 0, tau)
             c.strokeStyle = pic.colors.paper
             c.stroke()
             c.beginPath()
-            c.arc(x, y, radius - w * 1.35, 0, tau)
-            c.strokeStyle = pic.colors.ink
+            c.arc(x, y, r - w * 1.35, 0, tau)
+            c.strokeStyle = enlarge ? color : pic.colors.ink
             c.lineWidth = w * 0.72
             c.stroke()
           })

@@ -198,32 +198,50 @@ export async function decode(raw: string, signal: AbortSignal, size = 168) {
   im.close()
   return c
 }
+// Keep the original cover and log budget. When faces are featured in flight,
+// use a separate bounded set of thumbnails for switchers, busiest first.
+export function portraitRoster(
+  plan: Plan,
+  extended: boolean,
+  enlarge: boolean
+) {
+  const log = plan.feed.map((i) => plan.tape.trades[i].uid)
+  const all = [
+    ...new Set([
+      ...plan.selected,
+      ...[...plan.stars].map((i) => plan.tape.trades[i].uid),
+      ...log,
+    ]),
+  ]
+  const high = new Set(all.slice(0, 280))
+  const photos = new Set(extended ? all : high)
+  if (!extended && enlarge && plan.holders) {
+    const switchers = plan.holders.people
+      .filter((h) => !high.has(h.id))
+      .map((h) => ({
+        id: h.id,
+        count: h.moves.filter((move) => move.crossing).length,
+      }))
+      .filter((h) => h.count > 0)
+      .sort((a, b) => b.count - a.count)
+    for (const h of switchers.slice(0, 512)) photos.add(h.id)
+  }
+  const roster = plan.showFeed ? [...new Set([...photos, ...log])] : [...photos]
+  return { high, photos, roster, total: all.length }
+}
 export async function portraits(
   plan: Plan,
   signal: AbortSignal,
   progress: Progress,
   redraw: () => void,
-  extended = false
+  extended: boolean,
+  enlarge: boolean
 ) {
-  const allProfiles = [
-    ...new Set([
-      ...plan.selected,
-      ...[...plan.stars].map((i) => plan.tape.trades[i].uid),
-      ...plan.feed.map((i) => plan.tape.trades[i].uid),
-    ]),
-  ]
-  // A bubble exists for every public position even without a photo.
-  // Don't queue thousands of profile requests just to paint a dense crowd.
-  const roster = extended
-    ? allProfiles
-    : [
-        ...new Set([
-          ...allProfiles.slice(0, 280),
-          ...(plan.showFeed
-            ? plan.feed.map((i) => plan.tape.trades[i].uid)
-            : []),
-        ]),
-      ]
+  const { high, photos, roster, total } = portraitRoster(
+    plan,
+    extended,
+    enlarge
+  )
   const missing = roster.filter((id) => !profiles.has(id) && !prepared.has(id))
   for (let k = 0; k < missing.length; k += 55) {
     const query = new URLSearchParams()
@@ -242,8 +260,7 @@ export async function portraits(
   }
   let cursor = 0,
     complete = 0
-  const high = new Set(roster.slice(0, 280))
-  const ids = (extended ? roster : roster.slice(0, 280)).filter(
+  const ids = [...photos].filter(
     (id) =>
       !prepared.has(id) &&
       !cache.get(id)?.img &&
@@ -273,5 +290,5 @@ export async function portraits(
   }
   await Promise.all(Array.from({ length: 8 }, work))
   const found = roster.filter((id) => cache.get(id)?.img).length
-  return { found, total: allProfiles.length }
+  return { found, total, remaining: total - photos.size }
 }
