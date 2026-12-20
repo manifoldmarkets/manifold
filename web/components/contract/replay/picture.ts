@@ -3,6 +3,7 @@ import {
   lerp,
   num,
   priceLabel,
+  closingFacts,
   readableOdds,
   tradeRaisesYes,
   impactLabel,
@@ -65,6 +66,7 @@ export const amount = (v: number) =>
 export type Style = {
   mode?: ReplayMode
   profit?: number
+  showLastTrade?: boolean
   turns?: Move[]
   markers?: ChartEvent[]
   scores?: ChartEvent[]
@@ -379,7 +381,12 @@ export class Picture extends ReplayArt {
           this.path.push([(e.cursor - p.start) / (p.end - p.start), e.price])
       this.path.sort((a, b) => a[0] - b[0])
     }
-    if (p.crowd === 'none' && p.tape.book)
+    if (
+      (p.crowd === 'none' ||
+        style.mode === 'match' ||
+        style.mode === 'spotlight') &&
+      p.tape.book
+    )
       this.trails = answerTrails(
         p.tape.book,
         p.tape.trades,
@@ -400,7 +407,8 @@ export class Picture extends ReplayArt {
         p.holders,
         style.showFeed,
         !!p.board,
-        style.enlargeSwitches && !style.private
+        style.enlargeSwitches && !style.private,
+        this.feature?.band
       )
     this.nameIds = new Map(
       [...new Set(p.tape.trades.map((t) => t.uid))].map((id, i) => [id, i + 1])
@@ -501,9 +509,89 @@ export class Picture extends ReplayArt {
     }
     return chars.slice(0, a).join('') + '…'
   }
+  private resolved(
+    facts: NonNullable<ReturnType<typeof closingFacts>>,
+    dt: number
+  ) {
+    const { p, colors } = this
+    const { outcome, resolvedAt, lastTrade } = facts
+    const label = p.tape.book ? boardResult(p.tape.market) : outcome
+    const decisive = outcome === 'YES' || outcome === 'NO'
+    const ink =
+      outcome === 'YES' ? colors.yes : outcome === 'NO' ? colors.no : colors.ink
+    const caption = label === 'Canceled' ? 'Market' : 'Resolved'
+    this.cap(
+      caption + (resolvedAt ? '  ·  ' + day(resolvedAt) : ''),
+      540,
+      520,
+      39,
+      colors.slate,
+      'center',
+      906
+    )
+    this.with(1, () => {
+      const size = 0.92 + 0.08 * pop(dt, 160, 20, 1)
+      this.c.translate(540, 676)
+      this.c.scale(size, size)
+      this.c.translate(-540, -676)
+      if (decisive)
+        this.text(
+          outcome,
+          540,
+          793,
+          321,
+          ink,
+          719,
+          'center',
+          912,
+          false,
+          -0.065
+        )
+      else this.title(label ?? 'Market resolved', 674, 133, 2, 921, true)
+    })
+    this.line(125, 866, 955, 866, colors.rule)
+    const y = lastTrade ? 981 : 1024
+    if (!this.feature?.outcomeDetail(y)) {
+      const count = totalTraders(p.tape)
+      const n = p.tape.trades.length
+      this.text(
+        num(n) +
+          (n === 1 ? ' trade' : ' trades') +
+          '   ·   ' +
+          num(count) +
+          (count === 1 ? ' trader' : ' traders'),
+        540,
+        y + 17,
+        56,
+        colors.ink,
+        550,
+        'center',
+        924
+      )
+    }
+    if (lastTrade)
+      this.text(
+        'Last market trade  ·  ' +
+          lastTrade.price +
+          '  ·  ' +
+          day(lastTrade.time) +
+          '  ' +
+          formatTime.format(lastTrade.time) +
+          ' ' +
+          zone(lastTrade.time),
+        540,
+        1151,
+        39,
+        colors.slate,
+        514,
+        'center',
+        938
+      )
+    this.credit()
+  }
   cover(t: number, closing: boolean) {
     const p = this.p,
-      { market: m, answer: a, resolution } = p.tape
+      { market: m, answer: a } = p.tape
     const c = this.c,
       head = this.style.title || m.question
     const swing = closing || this.feature ? undefined : p.swing,
@@ -531,6 +619,11 @@ export class Picture extends ReplayArt {
     const ids = p.selected.slice(0, 23),
       y = a ? 718 : 691
     this.heading(head, a?.text)
+    const facts = closing && closingFacts(p.tape, this.style.showLastTrade)
+    if (facts && this.style.mode !== 'match') {
+      this.resolved(facts, dt)
+      return
+    }
     if (this.feature?.cover(closing, dt)) {
       if (closing) this.credit()
       return
@@ -655,26 +748,11 @@ export class Picture extends ReplayArt {
         'center'
       )
     } else {
-      const outcome = resolution
-        ? ['YES', 'NO'].includes(resolution)
-          ? 'Resolved ' + resolution
-          : resolution === 'Canceled'
-          ? 'Canceled'
-          : 'Result · ' + resolution
-        : p.tape.status === 'Resolved'
-        ? 'Market resolved'
-        : p.tape.status === 'Closed'
-        ? 'Trading closed'
-        : 'Still trading'
+      const outcome =
+        p.tape.status === 'Closed' ? 'Trading closed' : 'Still trading'
       if (result) {
         this.cap(
-          m.resolution === 'CANCEL'
-            ? 'Market status'
-            : m.answers?.some((o) => o.id === m.resolution)
-            ? 'Winning answer'
-            : decided
-            ? 'Final result'
-            : 'Highest odds at last trade',
+          'Highest odds at last trade',
           540,
           1001,
           23,
@@ -688,11 +766,7 @@ export class Picture extends ReplayArt {
           540,
           1099,
           99,
-          resolution === 'YES'
-            ? this.colors.yes
-            : resolution === 'NO'
-            ? this.colors.no
-            : this.colors.ink,
+          this.colors.ink,
           580,
           'center',
           936,
@@ -748,6 +822,7 @@ export class Picture extends ReplayArt {
     if (caption) this.cap(caption, 1013, y - 2, 24, slate, 'right', 553)
   }
   get feedTop() {
+    if (this.feature?.band) return 979
     // Trade focus gains up to three extra rows. Keep every leaderboard legible.
     const n = Math.min(8, this.p.tape.book?.answers.length ?? 0)
     const extra = this.style.tradeFocus
@@ -1230,7 +1305,10 @@ export class Picture extends ReplayArt {
     const opacity = ease((edge - 0.065) / 0.095)
     const caption = this.style.captions[e.id]?.trim() || e.caption
     // With a taller crowd, share the footer between the signature and note.
-    if (!this.style.showFeed && (!this.p.board || this.p.crowd === 'none')) {
+    if (
+      !this.style.showFeed &&
+      (this.feature || !this.p.board || this.p.crowd === 'none')
+    ) {
       this.with(backdrop, () => {
         this.c.fillStyle = paper
         this.c.fillRect(0, 1070, 1080, 180)
@@ -1269,7 +1347,12 @@ export class Picture extends ReplayArt {
         } else {
           this.cap('Chart note', 1011, 963, 25, accent, 'right')
         }
-        this.title(caption, 1106 + offset / 2, offset ? 70 : 57, 3)
+        this.title(
+          caption,
+          1106 + offset / 2,
+          offset > 0 ? 70 : offset < 0 ? 49 : 57,
+          3
+        )
       })
     })
   }

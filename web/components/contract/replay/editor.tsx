@@ -150,23 +150,25 @@ export default function ReplayEditor({
     }
   }, [id, initialAnswer, attempt])
   return (
-    <section className="max-h-[calc(100dvh-5rem)] overflow-y-auto overscroll-contain p-4 sm:p-6">
-      <div className="mb-4 flex items-center gap-2 pr-8">
+    <section className="flex max-h-[calc(100dvh-5rem)] flex-col">
+      <div className="flex shrink-0 items-center gap-2 px-4 pb-3 pt-4 sm:px-6 sm:pt-5">
         <FilmIcon className="text-primary-600 h-6 w-6" aria-hidden />
         <h2 className="text-ink-1000 text-xl font-semibold">Create replay</h2>
       </div>
-      <Studio
-        contract={contract}
-        source={source}
-        notes={notes}
-        username={user?.username}
-        selfId={user?.id}
-        link={link}
-        initialAnswer={initialAnswer}
-        status={status}
-        importError={error}
-        retry={() => retry((n) => n + 1)}
-      />
+      <div className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 pt-1 sm:px-6 sm:pb-6">
+        <Studio
+          contract={contract}
+          source={source}
+          notes={notes}
+          username={user?.username}
+          selfId={user?.id}
+          link={link}
+          initialAnswer={initialAnswer}
+          status={status}
+          importError={error}
+          retry={() => retry((n) => n + 1)}
+        />
+      </div>
     </section>
   )
 }
@@ -485,15 +487,17 @@ function Setting({
   on,
   setOn,
   hint,
+  labelClassName,
 }: {
   label: string
   on: boolean
   setOn: (value: boolean) => void
   hint?: string
+  labelClassName?: string
 }) {
   return (
     <label className="flex min-h-[40px] cursor-pointer items-center justify-between gap-3 py-1.5">
-      <span>{label}</span>
+      <span className={labelClassName}>{label}</span>
       {hint && (
         <span className="text-ink-500 ml-auto text-xs tabular-nums">
           {hint}
@@ -559,8 +563,8 @@ function Studio({
   const [captions, setCaptions] = useState<Record<number, string>>({})
   const [crowd, setCrowd] = useState<Crowd>('all')
   const [tradeFocus, setTradeFocus] = useState(false)
-  const shownCrowd = active === 'history' ? crowd : 'none'
-  const showPeople = shownCrowd !== 'none' || showFeed || active === 'spotlight'
+  const [showLastTrade, setShowLastTrade] = useState(false)
+  const showPeople = crowd !== 'none' || showFeed || active === 'spotlight'
   const [identities, setIdentities] = useState(true)
   const [enlargeSwitches, setEnlargeSwitches] = useState(true)
   const [sound, setSound] = useState<Sound>({
@@ -619,7 +623,8 @@ function Studio({
       data &&
       makePlan(data, all ? 20 : Number(cut), all, {
         linger,
-        crowd: shownCrowd,
+        crowd,
+        story: active !== 'history',
         showFeed,
         turns,
         trader: trader.uid,
@@ -630,7 +635,8 @@ function Studio({
       cut,
       all,
       linger,
-      shownCrowd,
+      crowd,
+      active,
       showFeed,
       turns,
       trader.uid,
@@ -668,17 +674,18 @@ function Studio({
       mode: active,
       turns,
       profit: trader.profit,
+      showLastTrade,
       markers: selectedEvents,
       scores: events,
       tradeFocus:
         active === 'history' && tradeFocus && crowd === 'none' && showFeed,
-      noBubbles: shownCrowd === 'none',
+      noBubbles: crowd === 'none',
       theme,
       smooth: smooth && hasPercent(market),
       captions,
       private: !identities,
       credit: identities && credit ? username : undefined,
-      enlargeSwitches: shownCrowd !== 'none' && identities && enlargeSwitches,
+      enlargeSwitches: crowd !== 'none' && identities && enlargeSwitches,
       showFeed,
       title: title.trim().replace(/\s+/g, ' '),
     }),
@@ -686,7 +693,7 @@ function Studio({
       flags,
       active,
       turns,
-      shownCrowd,
+      showLastTrade,
       trader.profit,
       selectedEvents,
       events,
@@ -715,6 +722,11 @@ function Studio({
     play,
     seek,
   } = usePreview(plan, style, sound, setError)
+  const previewAt = (time: number) => {
+    stopSample()
+    seek(time)
+    canvas.current?.scrollIntoView({ block: 'nearest' })
+  }
   const [switchAt, setSwitchAt] = useState<number>()
   const updateSwitch = useCallback(() => {
     const pic = picture.current
@@ -1158,7 +1170,15 @@ function Studio({
               </select>
             </label>
             {active === 'spotlight' && (
-              <TraderChooser trader={trader} username={username} />
+              <TraderChooser
+                trader={trader}
+                username={username}
+                viewSwitch={
+                  crowd !== 'none' && switchAt != null && plan
+                    ? () => previewAt(filmTime(plan, switchAt))
+                    : undefined
+                }
+              />
             )}
             {active === 'turns' && (
               <p className="text-ink-600 text-xs">
@@ -1214,49 +1234,47 @@ function Studio({
                 stay on screen while the other ranks rotate.
               </p>
             )}
-            {active === 'history' && (
-              <>
-                <div>
-                  <ReplayChoices<Crowd>
-                    label="Trader bubbles"
-                    value={crowd}
-                    change={setCrowd}
-                    options={[
-                      ['none', 'None'],
-                      ['representative', 'Representative'],
-                      ['all', 'All'],
-                    ]}
-                  />
-                  <p className="text-ink-600 mt-1 text-xs">
-                    {crowd === 'none'
-                      ? showFeed
-                        ? 'Show profiles only in the bet log.'
-                        : board && !answer
-                        ? 'Full-height rankings with price history.'
-                        : 'Full-height chart with holder totals.'
-                      : crowd === 'all'
-                      ? board && !answer
-                        ? 'Bubbles follow holders between visible answers.'
-                        : 'One bubble per holder. Every side change is animated.'
-                      : board && !answer
-                      ? 'A sample of profiles for each answer.'
-                      : 'Up to ' +
-                        portraitLimit(showFeed) +
-                        ' profiles. Everyone counts toward the totals.'}
-                  </p>
-                </div>
-                {crowd === 'none' && showFeed && (
-                  <ReplayChoices<'odds' | 'trades'>
-                    label="Focus"
-                    value={tradeFocus ? 'trades' : 'odds'}
-                    change={(v) => setTradeFocus(v === 'trades')}
-                    options={[
-                      ['odds', board && !answer ? 'Rankings' : 'Chart'],
-                      ['trades', 'Bet log'],
-                    ]}
-                  />
-                )}
-              </>
+            <div>
+              <ReplayChoices<Crowd>
+                label="Trader bubbles"
+                value={crowd}
+                change={setCrowd}
+                options={[
+                  ['none', 'None'],
+                  ['representative', 'Representative'],
+                  ['all', 'All'],
+                ]}
+              />
+              <p className="text-ink-600 mt-1 text-xs">
+                {crowd === 'none'
+                  ? active === 'history' && board && !answer && !showFeed
+                    ? 'Full-height rankings with price history.'
+                    : 'More room for the chart.'
+                  : active === 'spotlight'
+                  ? 'The highlighted portrait follows the selected trader.'
+                  : crowd === 'all'
+                  ? active === 'match'
+                    ? 'Bubbles follow each trader’s leading team or draw.'
+                    : board && !answer
+                    ? 'Bubbles follow holders between visible answers.'
+                    : 'One bubble per holder. Every side change is animated.'
+                  : board && !answer
+                  ? 'A sample of profiles for each answer.'
+                  : 'Up to ' +
+                    portraitLimit(showFeed) +
+                    ' profiles. Everyone counts toward the totals.'}
+              </p>
+            </div>
+            {active === 'history' && crowd === 'none' && showFeed && (
+              <ReplayChoices<'odds' | 'trades'>
+                label="Focus"
+                value={tradeFocus ? 'trades' : 'odds'}
+                change={(v) => setTradeFocus(v === 'trades')}
+                options={[
+                  ['odds', board && !answer ? 'Rankings' : 'Chart'],
+                  ['trades', 'Bet log'],
+                ]}
+              />
             )}
           </div>
           <ThemePicker theme={theme} onChange={setTheme} />
@@ -1312,6 +1330,23 @@ function Studio({
               setOn={setLinger}
             />
             <Setting label="Animated bet log" on={showFeed} setOn={setFeed} />
+            {data?.status === 'Resolved' && !data.book && plan && (
+              <div className="relative">
+                <Setting
+                  label="Show last traded price"
+                  labelClassName="pr-20"
+                  on={showLastTrade}
+                  setOn={setShowLastTrade}
+                />
+                <button
+                  type="button"
+                  className="text-primary-600 absolute inset-y-0 right-12 text-xs font-medium"
+                  onClick={() => previewAt(plan.length - 1.5)}
+                >
+                  View result
+                </button>
+              </div>
+            )}
             {!!events.length && (
               <Setting
                 label="Pause for chart events"
@@ -1491,7 +1526,7 @@ function Studio({
                       )}
                     </div>
                   )}
-                {shownCrowd !== 'none' && (
+                {crowd !== 'none' && (
                   <div className={row}>
                     <label
                       className={
@@ -1508,18 +1543,19 @@ function Studio({
                         onChange={(e) => setEnlargeSwitches(e.target.checked)}
                       />
                     </label>
-                    {identities && switchAt !== undefined && (
-                      <button
-                        type="button"
-                        className="text-primary-600 hover:bg-canvas-100 h-7 shrink-0 rounded-md px-2 text-xs font-medium"
-                        onClick={() => {
-                          stopSample()
-                          if (plan) seek(filmTime(plan, switchAt))
-                        }}
-                      >
-                        View switch
-                      </button>
-                    )}
+                    {active !== 'spotlight' &&
+                      identities &&
+                      switchAt !== undefined && (
+                        <button
+                          type="button"
+                          className="text-primary-600 hover:bg-canvas-100 h-7 shrink-0 rounded-md px-2 text-xs font-medium"
+                          onClick={() => {
+                            if (plan) previewAt(filmTime(plan, switchAt))
+                          }}
+                        >
+                          View switch
+                        </button>
+                      )}
                   </div>
                 )}
 

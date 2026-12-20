@@ -51,9 +51,11 @@ export function useTrader(tape: Tape | undefined, self?: string) {
 export function TraderChooser({
   trader,
   username,
+  viewSwitch,
 }: {
   trader: ReturnType<typeof useTrader>
   username?: string
+  viewSwitch?: () => void
 }) {
   const { uid, counts, self, contract, setPicked } = trader
   const [term, setTerm] = useState('')
@@ -206,10 +208,19 @@ export function TraderChooser({
         </div>
       )}
       {!open && (
-        <div className="text-ink-600 text-xs">
+        <div className="text-ink-600 flex items-center justify-between gap-2 text-xs">
           {!trader.pending && trader.profit == null
             ? 'Market profit unavailable. The replay still shows positions.'
-            : 'Follows this trader across the full market.'}
+            : 'Follows trades across the full market.'}
+          {viewSwitch && (
+            <button
+              type="button"
+              className="text-primary-600 shrink-0 font-medium"
+              onClick={viewSwitch}
+            >
+              View switch
+            </button>
+          )}
         </div>
       )}
     </div>

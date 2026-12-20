@@ -15,6 +15,20 @@ export type Holders = {
   previous: Int32Array
   capacity: number[]
   switches: number
+  // These counts include traders outside a representative sample.
+  counts: Map<string, { trade: number; size: number }[]>
+}
+export function holdersAt(h: Holders, lane: string, trade: number) {
+  const points = h.counts.get(lane)
+  if (!points) return 0
+  let lo = 0,
+    hi = points.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (points[mid].trade <= trade) lo = mid + 1
+    else hi = mid
+  }
+  return points[lo - 1]?.size ?? 0
 }
 
 // Keep one compact slot per active account. Removing someone vacates a slot
@@ -22,8 +36,16 @@ export type Holders = {
 // Remember the last non-flat position across selling out and buying back in.
 export function holderTracks(
   trades: Trade[],
-  lanes: (string | undefined)[]
+  lanes: (string | undefined)[],
+  options?: { sample?: Set<string>; perAnswer?: boolean }
 ): Holders {
+  const counts: Holders['counts'] = new Map()
+  const active = new Map<string, string>()
+  const count = (lane: string, trade: number, delta: number) => {
+    const points = counts.get(lane) ?? []
+    points.push({ trade, size: (points.at(-1)?.size ?? 0) + delta })
+    counts.set(lane, points)
+  }
   const groups = new Map<string, Holder[]>()
   const byId = new Map<string, Holder>()
   const previous = new Int32Array(trades.length).fill(-1)
@@ -33,17 +55,32 @@ export function holderTracks(
     switches = 0
   for (const [i, trade] of trades.entries()) {
     const id = trade.uid
-    let person = byId.get(id)
+    const key = options?.perAnswer ? trade.answerId + '/' + id : id
+    const next = lanes[i]
+    if (options) {
+      const prev = active.get(key)
+      if (next !== prev) {
+        if (prev) count(prev, i, -1)
+        if (next) {
+          count(next, i, 1)
+          active.set(key, next)
+        } else active.delete(key)
+      }
+      if (options.sample && !options.sample.has(id)) {
+        capacity.push(largest)
+        continue
+      }
+    }
+    let person = byId.get(key)
     if (!person) {
       const hash = [...id].reduce(
         (n, c) => Math.imul(n, 31) + c.charCodeAt(0),
         0
       )
       person = { id, moves: [], shade: (hash >>> 0) % 7 }
-      byId.set(id, person)
+      byId.set(key, person)
     }
     const old = person.moves.at(-1)?.to
-    const next = lanes[i]
     if (old?.lane !== next) {
       if (old) {
         const source = groups.get(old.lane)!
@@ -60,7 +97,7 @@ export function holderTracks(
           })
         }
       }
-      const prior = last.get(id)
+      const prior = last.get(key)
       const crossing = !!next && !!prior && prior.place.lane !== next
       let to: Place | undefined
       if (next) {
@@ -73,7 +110,7 @@ export function holderTracks(
           previous[i] = prior.trade
           switches++
         }
-        if (!prior || crossing) last.set(id, { place: to, trade: i })
+        if (!prior || crossing) last.set(key, { place: to, trade: i })
       }
       if (old && prior) prior.place = old
       person.moves.push({
@@ -87,7 +124,7 @@ export function holderTracks(
     }
     capacity.push(largest)
   }
-  return { people: [...byId.values()], previous, capacity, switches }
+  return { people: [...byId.values()], previous, capacity, switches, counts }
 }
 
 // Reserve at least two 30fps frames between successive flips by the SAME
@@ -99,7 +136,8 @@ export function timeCrossings(
   start: number,
   end: number,
   fixed: number,
-  holds: (i: number) => number
+  holds: (i: number) => number,
+  spotlight?: string
 ) {
   // A short overlap in the flights of different traders is fine. Let one
   // trader's repeat reversals queue for up to 160 ms before slowing the
@@ -107,6 +145,18 @@ export function timeCrossings(
   const lag = 0.16
   const minimum = 0.07
   const flight = new Float64Array(moments.length)
+  // Give the featured trader room to cross without extending a short film
+  // for accounts with hundreds of switches.
+  const featured = new Set<number>()
+  if (spotlight)
+    for (const person of h.people)
+      if (person.id === spotlight)
+        for (const move of person.moves)
+          if (move.crossing) featured.add(move.trade)
+  const focusTime = Math.min(
+    0.52,
+    ((end - start) * 0.32) / Math.max(1, featured.size)
+  )
   let extra = 0
   if (h.switches) {
     const target = end - 0.73 - holds(moments.length - 1)
@@ -120,8 +170,15 @@ export function timeCrossings(
       for (let i = 0; i < trial.length; i++) {
         at += floor[i] + speed * gaps[i]
         const prior = h.previous[i]
-        flight[i] = prior < 0 ? at : Math.max(at, flight[prior] + gap)
-        at = Math.max(at, flight[i] - lag)
+        const focus = featured.has(i)
+        flight[i] =
+          prior < 0
+            ? at
+            : Math.max(
+                at,
+                flight[prior] + (focus ? Math.max(gap, focusTime) : gap)
+              )
+        at = Math.max(at, flight[i] - (focus ? 0 : lag))
         trial[i] = at
       }
       return at
@@ -155,10 +212,14 @@ export function timeCrossings(
         lockedUntil,
         event.crossing ? flight[event.trade] : moments[event.trade]
       )
-      if (event.crossing) lockedUntil = event.at + minimum
+      const duration = person.id === spotlight ? 0.52 : 0.38
+      if (event.crossing)
+        lockedUntil =
+          event.at +
+          (person.id === spotlight ? Math.max(minimum, focusTime) : minimum)
       if (
         prev?.crossing &&
-        event.at - prev.at < 0.38 &&
+        event.at - prev.at < duration &&
         event.to &&
         !event.crossing &&
         event.from
@@ -169,7 +230,11 @@ export function timeCrossings(
       path.push(event)
     }
     for (const [i, event] of path.entries()) {
-      const maxTime = event.crossing ? 0.38 : 0.16
+      const maxTime = event.crossing
+        ? person.id === spotlight
+          ? 0.52
+          : 0.38
+        : 0.16
       event.duration = Math.max(
         0,
         Math.min(maxTime, (path[i + 1]?.at ?? Infinity) - event.at)

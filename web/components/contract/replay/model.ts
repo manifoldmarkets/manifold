@@ -464,7 +464,26 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     loaded: Date.now(),
   }
 }
+// A historical price and a resolution are different facts. Never infer an
+// outcome from a final quote, even when it rounds to 0% or 100%.
+export function closingFacts(t: Tape, showLastTrade = false) {
+  if (t.status !== 'Resolved') return
+  const resolvedAt = t.answer?.resolutionTime ?? t.market.resolutionTime
+  const last = t.trades.at(-1)
+  return {
+    outcome: t.book ? undefined : t.resolution,
+    resolvedAt:
+      valid(resolvedAt) && resolvedAt > 0 && resolvedAt <= 8.64e15
+        ? resolvedAt
+        : undefined,
+    lastTrade:
+      showLastTrade && !t.book && last && valid(last.price)
+        ? { time: last.time, price: priceLabel(t.market, last.price) }
+        : undefined,
+  }
+}
 export type ReplayOptions = {
+  story?: boolean
   turns?: Move[]
   trader?: string
   matchStart?: number
@@ -623,6 +642,7 @@ export function makePlan(
   {
     linger = true,
     turns = [],
+    story = false,
     trader,
     matchStart,
     crowd = 'representative',
@@ -733,20 +753,38 @@ export function makePlan(
   const net = new Map<string, number>()
   let yes = 0,
     no = 0
-  const lanes = t.book
-    ? crowd === 'none'
-      ? []
-      : favoriteLanes(t.book, ts)
-    : ts.map((e) => {
-        const before = net.get(e.uid) ?? 0
-        const after = before + signed(e)
-        net.set(e.uid, after)
-        yes += Number(after > 0.01) - Number(before > 0.01)
-        no += Number(after < -0.01) - Number(before < -0.01)
-        counts.push({ yes, no })
-        return after > 0.01 ? 'YES' : after < -0.01 ? 'NO' : undefined
-      })
-  const holders = crowd === 'all' ? holderTracks(ts, lanes) : undefined
+  // A spotlight on a multi-answer market follows the position on the
+  // displayed answer. Only fixed head-to-head outcomes share exposure.
+  const perAnswer = !!(trader && t.book && !t.book.matchup)
+  const lanes =
+    t.book && !perAnswer
+      ? crowd === 'none'
+        ? []
+        : favoriteLanes(t.book, ts)
+      : ts.map((e) => {
+          const key = perAnswer ? e.answerId + '/' + e.uid : e.uid
+          const before = net.get(key) ?? 0
+          const after = before + signed(e)
+          net.set(key, after)
+          const side = after > 0.01 ? 'YES' : after < -0.01 ? 'NO' : undefined
+          if (perAnswer) return side ? e.answerId + '/' + side : undefined
+          yes += Number(after > 0.01) - Number(before > 0.01)
+          no += Number(after < -0.01) - Number(before < -0.01)
+          counts.push({ yes, no })
+          return side
+        })
+  const compact = story || !!trader || matchStart != null || !!turns.length
+  let sample: Set<string> | undefined
+  if (compact && crowd === 'representative') {
+    const limit = portraitLimit(showFeed)
+    const ids = selection(t, limit)
+    if (trader && !ids.includes(trader)) ids[limit - 1] = trader
+    sample = new Set(ids)
+  }
+  const holders =
+    crowd === 'all' || sample
+      ? holderTracks(ts, lanes, compact ? { sample, perAnswer } : undefined)
+      : undefined
   if (holders) {
     const extra = timeCrossings(
       holders,
@@ -756,7 +794,9 @@ export function makePlan(
       fixed,
       (i) =>
         (stars.has(i) ? hold : 0) +
-        (swing && (i === swing.from || i === swing.to) ? pause : 0)
+        (swing && (i === swing.from || i === swing.to) ? pause : 0) +
+        (finish.has(i) ? holdMove : 0),
+      trader
     )
     length += extra
     end += extra
@@ -805,6 +845,8 @@ export function makePlan(
   const cast =
     crowd === 'none'
       ? []
+      : sample
+      ? [...sample]
       : holders
       ? [
           ...new Set([
@@ -832,7 +874,7 @@ export function makePlan(
       stars,
       start,
       end,
-      crowd,
+      compact ? 'none' : crowd,
       showFeed,
       lanes
     )

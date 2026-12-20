@@ -19,7 +19,7 @@ export function eventLines(
   const { colors, c, p } = pic
   const height = bottom - top
   const size = height >= 210 ? 26 : height >= 100 ? 21 : 17
-  const lanes = height >= 200 ? 2 : 1
+  const lanes = height >= 170 ? 2 : 1
   const used: { left: number; right: number }[][] = Array.from(
     { length: lanes },
     () => []

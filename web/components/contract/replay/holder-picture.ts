@@ -30,25 +30,28 @@ export class HolderPicture {
     private people: Holders,
     log: boolean,
     board: boolean,
-    enlarge: boolean
+    enlarge: boolean,
+    private band?: { width: number; height: number; y: number }
   ) {
-    const height = board ? (log ? 40 : 66) : bounds(log).height
+    const height =
+      band?.height ?? (board ? (log ? 40 : 66) : bounds(log).height)
     this.grid = uniformGrid(
-      board ? 264 : 438,
+      band?.width ?? (board ? 264 : 438),
       height,
       people.capacity.at(-1) ?? 1,
-      board ? 52 : log ? 126 : 168
+      band ? (log ? 63 : 82) : board ? 52 : log ? 126 : 168
     )
-    if (enlarge && !board)
+    if (enlarge && (!board || band))
       this.offsets = crossingOffsets(people, this.grid, height)
   }
   // Prefer a visible photo at the midpoint of a complete crossing. On
   // two-sided markets, pick a portrait close to the center divider.
   previewTime(pic: Picture) {
-    const frames = pic.p.board
+    const frames = this.band ? undefined : pic.p.board
     let best = -Infinity,
       time: number | undefined
     for (const { id, moves } of this.people.people) {
+      if (pic.p.trader && id !== pic.p.trader) continue
       for (const move of moves) {
         if (!move.crossing) continue
         const at = move.at + move.duration / 2
@@ -109,6 +112,15 @@ export class HolderPicture {
     }
     const radius = pitch * 0.452
     const c = pic.c
+    const board = !!pic.p.board && !this.band
+    const limitBand = (y: number, r: number) =>
+      this.band
+        ? clamp(
+            y,
+            this.band.y - this.band.height / 2 + r,
+            this.band.y + this.band.height / 2 - r
+          )
+        : y
     const batches = new Map<string, Path2D>()
     const photos: Bubble[] = []
     const moving: Bubble[] = []
@@ -167,13 +179,15 @@ export class HolderPicture {
         const bend = 0.34 + person.shade * 0.095
         // Opposing flows take different arcs. The short trail identifies a
         // change even when the profile is just a few pixels in the export.
-        const dx = pic.p.board ? -Math.sign(by - ay) * 42 * bend : 0
-        const dy = pic.p.board
+        const dx = board ? -Math.sign(by - ay) * 42 * bend : 0
+        const dy = board
           ? 0
           : this.offsets?.get(move.trade) ??
             Math.sign(bx - ax) * bend * (pic.style.showFeed ? 62 : 95)
         const limitY = (y: number) =>
-          pic.p.board
+          this.band
+            ? limitBand(y, radius)
+            : board
             ? y
             : clamp(
                 y,
@@ -188,6 +202,9 @@ export class HolderPicture {
           h,
           phase: v,
         }
+        moving.push(bubble)
+      } else if (person.id === pic.p.trader) {
+        // Always paint the chosen holder last, even in a field of tiny dots.
         moving.push(bubble)
       } else {
         const mix = portrait(person.id) ? photoMix : labelMix
@@ -212,18 +229,26 @@ export class HolderPicture {
     // Weight concurrent flights by their progress so adding one person
     // doesn't make every other portrait suddenly jump in size.
     const traffic = moving.reduce((n, b) => n + (b.trail?.h ?? 0), 0)
-    if (enlarge) moving.sort((a, b) => a.trail!.h - b.trail!.h)
+    if (enlarge || pic.p.trader)
+      moving.sort(
+        (a, b) =>
+          Number(a.id === pic.p.trader) - Number(b.id === pic.p.trader) ||
+          (a.trail?.h ?? 0) - (b.trail?.h ?? 0)
+      )
     for (const bubble of moving) {
       const { color, trail } = bubble
-      const r =
-        enlarge && trail
-          ? crossingRadius(radius, trail.phase, traffic, !!pic.p.board)
-          : radius
-      const x =
-        enlarge && pic.p.board ? clamp(bubble.x, 566 + r, 862 - r) : bubble.x
-      const y = !enlarge
+      const featured = bubble.id === pic.p.trader
+      const r = featured
+        ? Math.max(radius * 1.25, 34) + (enlarge ? 13 * (trail?.h ?? 0) : 0)
+        : enlarge && trail
+        ? crossingRadius(radius, trail.phase, traffic, board)
+        : radius
+      const x = enlarge && board ? clamp(bubble.x, 566 + r, 862 - r) : bubble.x
+      const y = this.band
+        ? limitBand(bubble.y, r + (featured ? 9 : 0))
+        : !enlarge
         ? bubble.y
-        : pic.p.board
+        : board
         ? clamp(bubble.y, 367 + r, (pic.style.showFeed ? 842 : 1138) - r)
         : clamp(
             bubble.y,
@@ -254,6 +279,13 @@ export class HolderPicture {
           c.stroke()
         })
       pic.with(bubble.alpha, () => {
+        if (featured) {
+          pic.dot(x, y, r + 10, pic.colors.paper)
+          pic.dot(x, y, r + 7, pic.colors.ink)
+          pic.dot(x, y, r + 4, color)
+          pic.face(bubble.id, x, y, r)
+          return
+        }
         if (
           r > 1 &&
           (portrait(bubble.id) ||

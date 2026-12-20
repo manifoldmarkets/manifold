@@ -22,6 +22,7 @@ import {
 import { eventLines } from './event-lines'
 import { answerLabel, boardResult } from './leaderboard'
 import { plainLabel } from './replay-flags'
+import { holdersAt } from './holders'
 
 type Line = [number, number][]
 const ease = (v: number) => clamp(v) ** 2 * (3 - 2 * clamp(v))
@@ -91,8 +92,74 @@ export class StoryPicture {
   private x = (at: number) =>
     163 + (834 * (at - this.range[0])) / (this.range[1] - this.range[0])
   private top = 541
+  // Keep the event labels above the crowd. With the log enabled the
+  // third log row makes room for the traders.
+  get band() {
+    const { p, style } = this.pic
+    if (!p.holders) return
+    const three = style.mode === 'match' && p.tape.book?.answers.length === 3
+    const top = this.bottom + (three ? 119 : 76)
+    const end = style.showFeed ? 959 : 1064
+    return { y: (top + end) / 2, height: end - top, width: three ? 271 : 310 }
+  }
   private get bottom() {
+    if (this.pic.p.holders) return this.pic.style.showFeed ? 718 : 776
     return this.pic.style.showFeed ? 813 : 973
+  }
+  private crowd(t: number, i: number, option?: string) {
+    const pic = this.pic,
+      { p, style, colors } = pic
+    const band = this.band
+    if (!band || !pic.holders || !p.holders) return
+    const { book } = p.tape
+    const teams =
+      book && (style.mode === 'match' || book.matchup)
+        ? book.answers
+        : undefined
+    const prefix = book && !teams ? option + '/' : ''
+    const sides = teams
+      ? teams.map((a, j) => ({
+          id: a.id,
+          name: plainLabel(answerLabel(a)),
+          color: colors.series[j],
+        }))
+      : [
+          { id: prefix + 'YES', name: 'YES', color: colors.yes },
+          { id: prefix + 'NO', name: 'NO', color: colors.no },
+        ]
+    const lanes = new Map<
+      string,
+      { x: number; y: number; color: string; alpha: number }
+    >()
+    const { y, height } = band
+    const three = sides.length === 3
+    for (const [j, { id, name, color }] of sides.entries()) {
+      const count = num(holdersAt(p.holders, id, i))
+      const x = three ? 220 + j * 320 : j === 0 ? 344 : 736
+      lanes.set(id, { x, y, color, alpha: 1 })
+      if (three) {
+        pic.text(
+          name + '  ' + count,
+          x,
+          y - height / 2 - 12,
+          32,
+          color,
+          657,
+          'center',
+          293
+        )
+      } else {
+        const align = j === 0 ? 'left' : 'right'
+        const edge = j === 0 ? 66 : 1014
+        pic.text(name, edge, y - 6, 34, color, 670, align, 114)
+        pic.text(count, edge, y + 38, 36, colors.ink, 593, align, 114)
+      }
+      if (j > 0) {
+        const mid = three ? x - 160 : 540
+        pic.line(mid, y - height * 0.42, mid, y + height * 0.42, colors.rule, 2)
+      }
+    }
+    pic.holders.draw(pic, t, lanes)
   }
   private y(q: number) {
     return this.bottom - (this.bottom - this.top) * q
@@ -313,7 +380,7 @@ export class StoryPicture {
         pic.text(
           labels[2] + ' ' + percent(odds[2]),
           1012,
-          this.bottom + 62,
+          this.bottom + (this.band ? 49 : 62),
           34,
           series[2],
           625,
@@ -369,9 +436,9 @@ export class StoryPicture {
         ? event?.board?.rows.find((r) => r.answer.id === option)?.price ??
           latest(base, at)
         : shown
-      const metric = hasPercent(m) ? 'YES chance ' : 'Market price '
+      const metric = hasPercent(m) ? 'YES now ' : 'Price now '
       footer = trade
-        ? (trade.amount < 0 ? 'Sold ' : 'Bought ') +
+        ? (trade.amount < 0 ? 'Last trade · sold ' : 'Last trade · bought ') +
           (trade.side > 0 ? 'YES' : 'NO') +
           ' · ' +
           mana(trade.amount) +
@@ -414,10 +481,12 @@ export class StoryPicture {
       footer =
         people == null
           ? 'No open positions'
-          : num(count.yes) +
-            ' YES    ·    ' +
-            num(count.no) +
-            ' NO    /    ' +
+          : (this.band
+              ? 'Share on YES    /    '
+              : num(count.yes) +
+                ' YES    ·    ' +
+                num(count.no) +
+                ' NO    /    ') +
             pts(
               event
                 ? (Math.round(people * 10000) - Math.round(raw * 10000)) / 10000
@@ -501,19 +570,86 @@ export class StoryPicture {
     pic.text(
       footer,
       65,
-      this.bottom + 62,
-      36,
+      this.bottom + (this.band ? 49 : 62),
+      this.band ? 34 : 36,
       ink,
       550,
       'left',
       selected === 'match' && book?.answers.length === 3 ? 627 : 943
     )
+    this.crowd(t, i, option)
     if (style.showFeed) pic.feed(t, i)
     else {
       pic.line(65, 1099, 1014, 1099, colors.rule)
       pic.signature(1192, num(i + 1) + ' of ' + num(ts.length) + ' trades')
     }
     pic.ticks(t, 1301)
+  }
+  outcomeDetail(y: number) {
+    const pic = this.pic,
+      { p, style, colors } = pic
+    if (style.mode === 'conviction') {
+      const count = p.counts.at(-1)
+      if (!count) return false
+      const people = shareYes(count)
+      pic.text(
+        people == null
+          ? 'No open positions'
+          : percent(people) + ' of holders on YES',
+        540,
+        y,
+        64,
+        colors.ink,
+        621,
+        'center',
+        937
+      )
+      pic.text(
+        num(count.yes) +
+          ' YES   ·   ' +
+          num(count.no) +
+          ' NO   at the last trade',
+        540,
+        y + 68,
+        39,
+        colors.slate,
+        497,
+        'center',
+        918
+      )
+      return true
+    }
+    if (p.trader) {
+      const value = style.profit
+      pic.face(p.trader, 156, y + 9, 65)
+      pic.text(pic.handle(p.trader), 250, y, 51, colors.ink, 637, 'left', 423)
+      pic.text(
+        num(this.steps.length) +
+          (this.steps.length === 1 ? ' trade' : ' trades'),
+        250,
+        y + 56,
+        37,
+        colors.slate,
+        525,
+        'left',
+        423
+      )
+      if (value != null) {
+        pic.text(
+          signedMana(value),
+          1001,
+          y,
+          65,
+          value < 0 ? colors.no : colors.yes,
+          661,
+          'right',
+          316
+        )
+        pic.cap('Final profit', 1001, y + 56, 28, colors.slate, 'right', 312)
+      }
+      return true
+    }
+    return false
   }
   cover(closing: boolean, dt: number) {
     const pic = this.pic,
@@ -609,22 +745,7 @@ export class StoryPicture {
       pic.text('Market odds', 289, 791, 44, accent, 545, 'center', 420)
       pic.text('Holders on YES', 791, 791, 44, amber, 545, 'center', 420)
       pic.line(540, 603, 540, 807, colors.rule, 3)
-      const outcome = p.tape.resolution
-      pic.text(
-        outcome
-          ? outcome === 'Canceled'
-            ? outcome
-            : 'Resolved ' + outcome
-          : p.tape.status,
-        540,
-        1072,
-        97,
-        ink,
-        613,
-        'center',
-        930,
-        true
-      )
+      pic.text(p.tape.status, 540, 1072, 97, ink, 613, 'center', 930, true)
       pic.text(
         num(count.yes) + ' YES     ·     ' + num(count.no) + ' NO',
         540,

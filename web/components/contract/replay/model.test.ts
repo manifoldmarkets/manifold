@@ -28,6 +28,7 @@ import {
   crossingOffsets,
   crossingRadius,
   currentMove,
+  holdersAt,
   uniformGrid,
 } from './holders'
 import { rate, tradeCues, tradePreview, TradeSounds } from './sound'
@@ -46,6 +47,7 @@ import {
   impactOdds,
   choices,
   makePlan,
+  closingFacts,
   priceLabel,
   tape,
   totalTraders,
@@ -1521,6 +1523,113 @@ test('a numeric spotlight spans traders across buckets even when history follows
     tape(market, bets, answers[0]).trades.some((t) => t.uid === 'u7'),
     false
   )
+})
+test('resolved cards default to the outcome, and opt in to a separately dated trade', () => {
+  for (const resolution of ['YES', 'NO']) {
+    const data = tape(
+      { ...m, resolution, isResolved: true, resolutionTime: 86400000 },
+      [bet(1, { probAfter: 0.97 })]
+    )
+    assert.deepEqual(closingFacts(data), {
+      outcome: resolution,
+      resolvedAt: 86400000,
+      lastTrade: undefined,
+    })
+    assert.deepEqual(closingFacts(data, true)?.lastTrade, {
+      price: '97%',
+      time: 1000,
+    })
+  }
+  assert.equal(
+    closingFacts(tape({ ...m, closeTime: 1001 }, [bet(1)]), true),
+    undefined
+  )
+  assert.equal(
+    closingFacts(tape({ ...m, resolution: 'CANCEL' }, [bet(1)]))?.outcome,
+    'Canceled'
+  )
+  assert.equal(
+    closingFacts(
+      tape({ ...m, resolution: 'MKT', resolutionProbability: 0.65 }, [bet(1)])
+    )?.outcome,
+    '65%'
+  )
+  const board = tape({ ...multi, resolution: 'y' }, records)
+  assert.equal(closingFacts(board, true)?.lastTrade, undefined)
+  const answer = tape({ ...multi, resolution: 'y' }, records, answers[0])
+  assert.equal(closingFacts(answer)?.outcome, 'NO')
+})
+test('representative spotlight reserves a place and counts everyone in the strip', () => {
+  const bets = Array.from({ length: 300 }, (_, i) =>
+    bet(i + 1, { amount: 300 + i })
+  )
+  bets.push(
+    bet(301, { userId: 'focus', shares: 2, amount: 0.5 }),
+    bet(302, { userId: 'focus', outcome: 'NO', shares: 5 }),
+    bet(303, { userId: 'focus', shares: 9 })
+  )
+  const data = tape(m, bets)
+  for (const crowd of ['representative', 'all'] as const) {
+    const p = makePlan(data, 37, false, { story: true, trader: 'focus', crowd })
+    const h = p.holders!
+    const who = h.people.filter((a) => a.id === 'focus')
+    assert.equal(who.length, 1)
+    assert.equal(h.people.length, crowd === 'all' ? 301 : 72)
+    assert.ok(p.selected.includes('focus'))
+    assert.equal(holdersAt(h, 'YES', -1), 0)
+    assert.equal(holdersAt(h, 'YES', 300), 301)
+    assert.equal(holdersAt(h, 'NO', 301), 1)
+    assert.equal(holdersAt(h, 'YES', 301), 300)
+    assert.equal(holdersAt(h, 'NO', 302), 0)
+    const moves = who[0].moves.filter((v) => v.crossing)
+    assert.equal(moves.length, 2)
+    assert.deepEqual(
+      moves.map((v) => v.to?.lane),
+      ['NO', 'YES']
+    )
+    for (const move of moves) {
+      assert.ok(move.duration >= 0.5)
+      assert.equal(currentMove(who[0], move.at + move.duration * 0.5), move)
+    }
+    assert.ok(p.moments.at(-1)! < p.end)
+  }
+  assert.equal(
+    makePlan(data, 37, false, { story: true, trader: 'focus', crowd: 'none' })
+      .holders,
+    undefined
+  )
+})
+test('story bubbles use separate YES and NO positions on each independent answer', () => {
+  const t = tape({ ...multi, shouldAnswersSumToOne: false }, [
+    bet(1, { answerId: 'x' }),
+    bet(2, { userId: 'u1', answerId: 'y', outcome: 'NO' }),
+    bet(3, { userId: 'u1', answerId: 'x', outcome: 'NO', shares: 55 }),
+  ])
+  const p = makePlan(t, 20, false, { story: true, crowd: 'all', trader: 'u1' })
+  const h = p.holders!
+  assert.equal(holdersAt(h, 'x/YES', 1), 1)
+  assert.equal(holdersAt(h, 'y/NO', 1), 1)
+  assert.equal(holdersAt(h, 'x/NO', 2), 1)
+  assert.equal(holdersAt(h, 'y/NO', 2), 1)
+  assert.equal(h.switches, 1)
+})
+test('a match tracks complementary teams without counting a hedge twice', () => {
+  const t = tape(
+    { ...multi, addAnswersMode: 'DISABLED', answers: answers.slice(0, 2) },
+    records
+  )
+  const p = makePlan(t, 20, false, {
+    story: true,
+    matchStart: 1200,
+    crowd: 'representative',
+  })
+  const h = p.holders!
+  assert.equal(holdersAt(h, 'x', 0), 1)
+  assert.equal(holdersAt(h, 'x', 1), 0)
+  assert.equal(holdersAt(h, 'y', 1), 1)
+  assert.equal(holdersAt(h, 'x', 2), 1)
+  assert.equal(holdersAt(h, 'y', 2), 0)
+  assert.equal(h.switches, 2)
 })
 test('single-answer stories fall back to a traded answer after loading', () => {
   assert.deepEqual(replayView([answers[0]], true, 'z', undefined, true), {
