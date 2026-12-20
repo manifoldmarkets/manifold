@@ -254,6 +254,7 @@ const getActionDisplayName = (action: string): string => {
     addTopic: 'adding topics',
     pollVote: 'voting in polls',
     claimTrophy: 'claiming trophies',
+    bonus: 'receiving bonuses',
     setShowcasePins: 'pinning trophies',
   }
   return actionNames[action] || action

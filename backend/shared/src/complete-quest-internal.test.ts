@@ -82,6 +82,8 @@ let lockOwner: string | null
 let lockWaiters: (() => void)[]
 let failNextPayout: boolean
 let txCount: number
+// Whether the user has an active bonus ban (ban_type 'bonus').
+let bonusBanned: boolean
 
 const acquireRowLock = async (owner: string) => {
   while (lockOwner !== null && lockOwner !== owner)
@@ -123,6 +125,8 @@ const query = (owner: string | undefined) => async (sql: string) => {
     events.push(`${owner} locked user`)
     return { '?column?': 1 }
   }
+  if (sql.includes('from user_bans') && sql.includes(`'bonus'`))
+    return bonusBanned ? { '?column?': 1 } : null
   throw new Error(`unexpected query: ${sql}`)
 }
 
@@ -227,6 +231,7 @@ beforeEach(() => {
   lockOwner = null
   lockWaiters = []
   failNextPayout = false
+  bonusBanned = false
   txCount = 0
   jest.clearAllMocks()
   jest
@@ -426,6 +431,14 @@ describe('completeSharingQuest', () => {
       bonusEligibility: 'requires_verification',
     } as User
     await expect(completeSharingQuest(flagged)).resolves.toEqual({ count: 1 })
+    expect(paid).toEqual([])
+    expect(createQuestPayoutNotification).not.toHaveBeenCalled()
+  })
+
+  it('pays nothing, without failing, to an account banned from bonuses', async () => {
+    setShares(1)
+    bonusBanned = true
+    await expect(completeSharingQuest(USER)).resolves.toEqual({ count: 1 })
     expect(paid).toEqual([])
     expect(createQuestPayoutNotification).not.toHaveBeenCalled()
   })

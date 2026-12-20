@@ -51,6 +51,7 @@ import {
   getContractMetrics,
 } from 'shared/helpers/user-contract-metrics'
 import { partialAnswerToRow } from 'shared/supabase/answers'
+import { isBannedFromBonuses } from 'shared/supabase/user-bans'
 import {
   bulkInsertBetsQuery,
   cancelLimitOrdersQuery,
@@ -504,10 +505,15 @@ export const executeNewBetResult = async (
       newBet,
       creator
     )
-    if (balanceUpdate) {
+    // Check only the actual payee (which can be the answer author), and
+    // always apply or skip the balance and ledger writes together.
+    if (
+      balanceUpdate &&
+      !(await isBannedFromBonuses(pgTrans, balanceUpdate.id))
+    ) {
       userBalanceUpdates.push(balanceUpdate)
+      bonusTxnQuery = txnQuery
     }
-    bonusTxnQuery = txnQuery
   }
 
   if (otherBetResults) {

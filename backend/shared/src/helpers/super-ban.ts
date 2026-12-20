@@ -27,6 +27,8 @@ const SUPER_BAN_TYPES: BanType[] = [
   'marketControl',
   'trading',
   'purchase',
+  // Other ban types no longer stop trophy claims, so a super ban adds this.
+  'bonus',
 ]
 
 async function endBansByType(

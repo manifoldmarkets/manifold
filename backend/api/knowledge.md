@@ -198,16 +198,24 @@ The ban system controls what actions users can perform. Bans and mod alerts are 
 
 ### Ban Types
 
-There are four ban types defined in `common/src/user.ts`:
+The ban types are defined in `common/src/user.ts`:
 
-| Ban Type        | What It Blocks                                                                                          |
-| --------------- | ------------------------------------------------------------------------------------------------------- |
-| `posting`       | Commenting, messaging, creating posts, adding answers, poll voting, sending managrams                   |
-| `marketControl` | Creating/editing/resolving markets, hiding comments, adding/editing answers, poll voting, adding topics |
-| `trading`       | Betting, managrams, liquidity changes, adding answers, poll voting                                      |
-| `modAlert`      | **Does NOT block any actions** - used for warning messages to users with full audit history             |
+| Ban Type        | What It Blocks                                                                                             |
+| --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `posting`       | Commenting, messaging, creating posts, adding answers, poll voting, sending managrams                      |
+| `marketControl` | Creating/editing/resolving markets, hiding comments, adding/editing answers, poll voting, adding topics    |
+| `trading`       | Betting, managrams, liquidity changes, adding answers, poll voting                                         |
+| `purchase`      | Buying mana                                                                                                |
+| `bonus`         | Claiming trophies and their rewards; quest, betting streak, referral and unique-trader bonuses (paid as 0) |
+| `modAlert`      | **Does NOT block any actions** - used for warning messages to users with full audit history                |
 
 Some actions are blocked by multiple ban types (e.g., `pollVote` is blocked by all three blocking types).
+
+A super ban includes a `bonus` ban. Posting and trading bans alone allow claims. A bonus ban leaves unpaid rankings, streak progress and job alerts intact. Pending membership days wait for the ban to end, then retry on the next claim or scheduled retry. Days already granted stay in place.
+
+Apply `2026121911_backfill_bonus_bans.sql` before rolling out the new claim check so existing super bans keep blocking claims. Rerun it immediately after the last old API and scheduler workers drain to pick up super bans issued during deployment. The second pass preserves manual removals. Enable the web control after both passes.
+
+Bonus payouts check the recipient with `isBannedFromBonuses` from `shared/supabase/user-bans` inside the payout transaction.
 
 ### How to Add Ban Checks to an Endpoint
 
@@ -313,7 +321,7 @@ create table
   user_bans (
     id serial primary key,
     user_id text not null references users (id),
-    ban_type text not null, -- 'posting', 'marketControl', or 'trading'
+    ban_type text not null, -- see BanType in common/src/user.ts
     reason text,
     created_at timestamptz not null default now (),
     created_by text references users (id),

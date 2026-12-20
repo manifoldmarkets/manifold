@@ -9,7 +9,6 @@ import {
 import { User, UserBan, BanType } from 'common/user'
 import {
   formatBanTimeRemaining,
-  getActiveBans,
   getActiveBan,
   getBanTimeRemaining,
   getActiveBanRecords,
@@ -32,6 +31,13 @@ import { getUserById } from 'web/lib/supabase/users'
 import { useAdmin } from 'web/hooks/use-admin'
 import { ModActionTag } from './mod-action'
 
+// Only a blank field means permanent. Never truncate a fraction to zero.
+const validBanDays = (days: number | undefined) =>
+  days === undefined ||
+  (Number.isSafeInteger(days) &&
+    days > 0 &&
+    Number.isFinite(new Date(Date.now() + days * DAY_MS).getTime()))
+
 export function BanModal({
   user,
   bans,
@@ -49,14 +55,12 @@ export function BanModal({
     marketControl: false,
     trading: false,
     purchase: false,
+    bonus: false,
   })
 
-  const [tempBanDays, setTempBanDays] = useState<{
-    posting?: number
-    marketControl?: number
-    trading?: number
-    purchase?: number
-  }>({})
+  const [tempBanDays, setTempBanDays] = useState<
+    Record<string, number | undefined>
+  >({})
 
   const [reason, setReason] = useState('')
   const [modAlertOnly, setModAlertOnly] = useState(false)
@@ -121,43 +125,35 @@ export function BanModal({
     }
   }, [bans])
 
+  const selectedBans = Object.entries(banTypes).flatMap(([type, selected]) =>
+    selected ? [type] : []
+  )
+  const invalidDuration =
+    !modAlertOnly &&
+    selectedBans.some((type) => !validBanDays(tempBanDays[type]))
+
+  const canSubmit =
+    !!reason.trim() &&
+    (modAlertOnly || selectedBans.length > 0) &&
+    !invalidDuration
+
   const handleSubmit = async () => {
-    if (!reason.trim()) {
-      toast.error('Please provide a reason')
-      return
-    }
+    if (!canSubmit) return
 
     setIsSubmitting(true)
     try {
-      const unbanTimes: Record<string, number | undefined> = {}
-      if (tempBanDays.posting) {
-        unbanTimes.posting = Date.now() + tempBanDays.posting * DAY_MS
-      }
-      if (tempBanDays.marketControl) {
-        unbanTimes.marketControl =
-          Date.now() + tempBanDays.marketControl * DAY_MS
-      }
-      if (tempBanDays.trading) {
-        unbanTimes.trading = Date.now() + tempBanDays.trading * DAY_MS
-      }
-      if (tempBanDays.purchase) {
-        unbanTimes.purchase = Date.now() + tempBanDays.purchase * DAY_MS
-      }
-
-      // Only send ban types that are being added (true)
+      const unbanTimes: Record<string, number> = {}
       const bansToSend: Record<string, boolean> = {}
-      if (banTypes.posting) bansToSend.posting = true
-      if (banTypes.marketControl) bansToSend.marketControl = true
-      if (banTypes.trading) bansToSend.trading = true
-      if (banTypes.purchase) bansToSend.purchase = true
+      const now = Date.now()
+      for (const type of selectedBans) {
+        bansToSend[type] = true
+        const days = tempBanDays[type]
+        if (days !== undefined) unbanTimes[type] = now + days * DAY_MS
+      }
 
       await api('ban-user', {
         userId: user.id,
-        bans: modAlertOnly
-          ? undefined
-          : Object.keys(bansToSend).length > 0
-          ? bansToSend
-          : undefined,
+        bans: modAlertOnly ? undefined : bansToSend,
         unbanTimes: modAlertOnly ? undefined : unbanTimes,
         reason: reason.trim(),
         modAlert: modAlertOnly ? { message: reason.trim() } : undefined,
@@ -273,7 +269,7 @@ export function BanModal({
     }
   }
 
-  const anyBanSelected = Object.values(banTypes).some((v) => v)
+  const anyBanSelected = selectedBans.length > 0
 
   return (
     <Modal
@@ -531,6 +527,19 @@ export function BanModal({
                   setTempBanDays({ ...tempBanDays, purchase: days })
                 }
               />
+
+              <BanTypeToggle
+                label="Bonus Ban"
+                description="No trophy claims or rewards, and no quest, streak, referral or unique trader bonuses"
+                checked={banTypes.bonus}
+                onChange={(checked) =>
+                  setBanTypes({ ...banTypes, bonus: checked })
+                }
+                tempDays={tempBanDays.bonus}
+                onTempDaysChange={(days) =>
+                  setTempBanDays({ ...tempBanDays, bonus: days })
+                }
+              />
             </div>
 
             {/* Username Change Restriction Notice */}
@@ -581,7 +590,7 @@ export function BanModal({
         </Col>
 
         {/* Preview */}
-        {(anyBanSelected || modAlertOnly) && reason.trim() && (
+        {canSubmit && (
           <Col className="gap-2">
             <h4 className="text-ink-700 font-semibold">
               Preview (User will see):
@@ -635,7 +644,7 @@ export function BanModal({
         <Row className="gap-2">
           <Button
             color="red"
-            disabled={!reason.trim() || (!anyBanSelected && !modAlertOnly)}
+            disabled={!canSubmit}
             loading={isSubmitting}
             onClick={handleSubmit}
           >
@@ -654,13 +663,7 @@ export function BanModal({
           <p className="text-ink-700">
             Remove the{' '}
             <strong>
-              {unbanBanType === 'posting'
-                ? 'Posting'
-                : unbanBanType === 'marketControl'
-                ? 'Market Control'
-                : unbanBanType === 'trading'
-                ? 'Trading'
-                : 'Purchase'}
+              {unbanBanType ? getBanTypeDisplayName(unbanBanType) : ''}
             </strong>{' '}
             ban from {user.name}?
           </p>
@@ -731,6 +734,7 @@ function BanTypeToggle({
       <Row className="mb-1 items-center gap-2">
         <input
           type="checkbox"
+          aria-label={label}
           checked={checked}
           onChange={(e) => onChange(e.target.checked)}
           className="h-4 w-4"
@@ -743,18 +747,28 @@ function BanTypeToggle({
           <span className="text-sm">Temporary ban (days):</span>
           <Input
             type="number"
-            min="0"
+            min="1"
+            aria-label={`${label} duration in days`}
+            aria-invalid={!validBanDays(tempDays)}
             placeholder="Permanent"
-            value={tempDays || ''}
+            value={tempDays ?? ''}
             onChange={(e) =>
               onTempDaysChange(
-                e.target.value ? parseInt(e.target.value) : undefined
+                e.target.validity.badInput
+                  ? 0
+                  : e.target.value
+                  ? e.target.valueAsNumber
+                  : undefined
               )
             }
             className="w-24"
           />
           <span className="text-ink-500 text-sm">
-            {tempDays ? `Expires in ${tempDays} days` : 'Permanent ban'}
+            {!validBanDays(tempDays)
+              ? 'Enter a positive whole number of days or leave blank.'
+              : tempDays === undefined
+              ? 'Permanent ban'
+              : `Expires in ${tempDays} days`}
           </span>
         </Row>
       )}

@@ -8,6 +8,7 @@ import { User } from 'common/user'
 import { removeUndefinedProps } from 'common/util/object'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
 import { SupabaseTransaction } from 'shared/supabase/init'
+import { isBannedFromBonuses } from 'shared/supabase/user-bans'
 import { runTxnFromBank } from 'shared/txn/run-txn'
 import { log } from 'shared/utils'
 
@@ -65,10 +66,10 @@ export async function payReferralBonus(
     entitlements,
     bonusEligibility: referrer.bonusEligibility,
   })
-  const referralMultiplier = getEffectiveBonusMultiplier(
-    referrerTier,
-    'referral'
-  )
+  // A bonus ban pays nothing, as a flag does.
+  const referralMultiplier = (await isBannedFromBonuses(tx, referrer.id))
+    ? 0
+    : getEffectiveBonusMultiplier(referrerTier, 'referral')
   const amount = roundTierBonus(baseAmount * referralMultiplier)
   if (amount <= 0) {
     log(
