@@ -23,6 +23,7 @@ import { eventLines } from './event-lines'
 import { answerLabel, boardResult } from './leaderboard'
 import { plainLabel } from './replay-flags'
 import { holdersAt } from './holders'
+import { spotlightProfit } from './spotlight-profit'
 
 type Line = [number, number][]
 const ease = (v: number) => clamp(v) ** 2 * (3 - 2 * clamp(v))
@@ -37,7 +38,8 @@ const pts = (delta: number, precision = 1) => {
 }
 const mana = (v: number) =>
   'M' + (Math.abs(v) < 1 ? Number(Math.abs(v).toFixed(2)) : num(Math.abs(v)))
-const signedMana = (v: number) => (v > 0 ? '+' : v < 0 ? '−' : '') + mana(v)
+const signedMana = (v: number) =>
+  (v >= 0.005 ? '+' : v <= -0.005 ? '−' : '') + mana(v)
 
 function latest(line: Line, t: number) {
   let a = 0,
@@ -55,6 +57,7 @@ export class StoryPicture {
   private conviction: Line = []
   private steps: ReturnType<typeof traderSteps>
   private stepTimes: number[]
+  private profit?: ReturnType<typeof spotlightProfit>
   private scores: ChartEvent[]
   private pins: number[]
   private range: [number, number]
@@ -87,6 +90,7 @@ export class StoryPicture {
       p.moments[p.moments.length - 1],
     ].sort((a, b) => a - b)
     this.stepTimes = this.steps.map((s) => p.moments[s.i])
+    if (p.trader) this.profit = spotlightProfit(p, p.trader, pic.trails)
     this.scores = (style.scores ?? []).filter((e) => goal(e.caption))
   }
   private x = (at: number) =>
@@ -253,6 +257,61 @@ export class StoryPicture {
       this.pic.dot(this.x(t), this.y(last), 10, color)
     }
   }
+  private drawProfit(at: number) {
+    const pic = this.pic,
+      { colors, c, p } = pic
+    const current = this.profit?.at(at)
+    const start = this.stepTimes[0]
+    const profit = at >= start ? current?.profit : undefined
+    const v = profit != null && Math.abs(profit) < 0.005 ? 0 : profit
+    const color =
+      v == null || v === 0 ? colors.slate : v > 0 ? colors.yes : colors.no
+    // Expand the history since entry to fill the available width. Give the
+    // first few seconds room to build before scrolling the trace.
+    const span = Math.max(at - start, Math.min(3, p.end - p.start))
+    const x = (t: number) => 538 + (184 * (t - start)) / span
+    const y = (amount: number) => 436 - (50 * amount) / (current?.peak ?? 1)
+    c.save()
+    c.setLineDash([6, 6])
+    pic.line(538, 436, 722, 436, colors.slate + 'aa', 2)
+    c.setLineDash([])
+    if (this.profit && current && v != null) {
+      c.beginPath()
+      let pen = false
+      for (const point of this.profit.points) {
+        if (point.at > at) break
+        if (point.at < start) continue
+        if (point.profit == null) {
+          pen = false
+          continue
+        }
+        if (pen) c.lineTo(x(point.at), y(point.profit))
+        else c.moveTo(x(point.at), y(point.profit))
+        pen = true
+      }
+      if (pen) {
+        c.lineTo(x(current.at), y(v))
+        c.lineTo(x(at), y(v))
+      }
+      c.strokeStyle = color
+      c.lineWidth = 5
+      c.lineJoin = 'round'
+      c.stroke()
+      pic.dot(x(at), y(v), 8, color)
+    }
+    c.restore()
+    pic.text(
+      v == null ? '—' : signedMana(v),
+      1012,
+      438,
+      66,
+      color,
+      686,
+      'right',
+      274
+    )
+    pic.cap('Est. P&L', 1012, 487, 30, colors.slate, 'right', 278)
+  }
   private descriptor(text: string, color: string, x: number, max = 435) {
     const pic = this.pic
     pic.dot(x + 8, 483, 8, color)
@@ -391,33 +450,29 @@ export class StoryPicture {
     } else if (selected === 'spotlight' && p.trader) {
       const n = upper(this.stepTimes, t)
       const pulse = last ? 1 - ease((t - p.moments[last.i]) / 0.5) : 0
-      pic.face(p.trader, 126, 432, 53 + 7 * pulse)
-      pic.text(pic.handle(p.trader), 202, 429, 54, ink, 670, 'left', 456)
-      pic.text(
-        num(n) + ' / ' + num(this.steps.length) + ' trades',
-        203,
-        487,
-        35,
-        slate,
-        555,
-        'left',
-        380
-      )
+      pic.face(p.trader, 122, 432, 51 + 7 * pulse)
+      pic.text(pic.handle(p.trader), 194, 424, 52, ink, 670, 'left', 335)
       const net = last?.shares ?? 0
-      const side = net > 0 ? 'YES' : net < 0 ? 'NO' : 'Flat'
       const exposure =
         Math.abs(net) < 1 && net !== 0 ? '<1' : num(Math.abs(net))
+      const position = net
+        ? exposure +
+          (net > 0 ? ' YES' : ' NO') +
+          (Math.abs(net) === 1 ? ' share' : ' shares')
+        : last
+        ? 'Flat'
+        : 'No position'
       pic.text(
-        net ? exposure + ' ' + side : side,
-        1012,
-        428,
-        58,
+        position,
+        195,
+        484,
+        36,
         net > 0 ? yes : net < 0 ? no : slate,
-        665,
-        'right',
-        339
+        591,
+        'left',
+        334
       )
-      pic.cap('Net shares', 1013, 484, 25, slate, 'right', 280)
+      this.drawProfit(at)
       this.trace(base, t, quote, accent, true)
       let x0 = -Infinity
       for (let k = 0; k < n; k++) {
@@ -435,7 +490,9 @@ export class StoryPicture {
       const readout = book
         ? event?.board?.rows.find((r) => r.answer.id === option)?.price ??
           latest(base, at)
-        : shown
+        : event
+        ? raw
+        : ts[upper(p.moments, at) - 1]?.price ?? p.tape.open
       const metric = hasPercent(m) ? 'YES now ' : 'Price now '
       footer = trade
         ? (trade.amount < 0 ? 'Last trade · sold ' : 'Last trade · bought ') +
@@ -581,7 +638,15 @@ export class StoryPicture {
     if (style.showFeed) pic.feed(t, i)
     else {
       pic.line(65, 1099, 1014, 1099, colors.rule)
-      pic.signature(1192, num(i + 1) + ' of ' + num(ts.length) + ' trades')
+      pic.signature(
+        1192,
+        p.trader
+          ? num(upper(this.stepTimes, t)) +
+              ' of ' +
+              num(this.steps.length) +
+              ' trader fills'
+          : num(i + 1) + ' of ' + num(ts.length) + ' trades'
+      )
     }
     pic.ticks(t, 1301)
   }
@@ -640,12 +705,12 @@ export class StoryPicture {
           1001,
           y,
           65,
-          value < 0 ? colors.no : colors.yes,
+          value < 0 ? colors.no : value > 0 ? colors.yes : colors.slate,
           661,
           'right',
           316
         )
-        pic.cap('Final profit', 1001, y + 56, 28, colors.slate, 'right', 312)
+        pic.cap('Final P&L', 1001, y + 56, 30, colors.slate, 'right', 312)
       }
       return true
     }
@@ -797,7 +862,13 @@ export class StoryPicture {
       540,
       937,
       139,
-      value == null ? colors.accent : value < 0 ? colors.no : colors.yes,
+      value == null
+        ? colors.accent
+        : value < 0
+        ? colors.no
+        : value > 0
+        ? colors.yes
+        : colors.slate,
       695,
       'center',
       932
@@ -806,8 +877,8 @@ export class StoryPicture {
       value == null
         ? 'Trades'
         : p.tape.market.isResolved
-        ? 'Final market profit'
-        : 'Current market profit',
+        ? 'Final market P&L'
+        : 'Current market P&L',
       540,
       1009,
       32,

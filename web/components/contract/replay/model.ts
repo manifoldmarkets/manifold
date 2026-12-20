@@ -85,7 +85,14 @@ export type Trade = {
   amount: number
   price: number
 }
+// Non-trading share conversions affect a trader's book but must not
+// appear as orders in the trade feed.
+export type Adjustment = Pick<
+  Trade,
+  'time' | 'uid' | 'answerId' | 'side' | 'shares' | 'amount'
+>
 export type Tape = {
+  adjustments?: Adjustment[]
   market: Market
   answer?: Answer
   book?: Book
@@ -309,12 +316,32 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     .sort((x, y) => x.createdTime - y.createdTime)
   const seen = new Set<string>(),
     ts: Trade[] = [],
+    adjustments: Adjustment[] = [],
     prices: { t: number; p: number }[] = []
   let start: number | undefined
   for (const b of rows) {
     if (!b.id || seen.has(b.id)) continue
     seen.add(b.id)
     if (book && (!b.answerId || !known.has(b.answerId))) continue
+    if (
+      book &&
+      (b.isAutoRedemption || b.isRebalance) &&
+      (b.outcome === 'YES' || b.outcome === 'NO') &&
+      (!b.visibility || b.visibility === 'public') &&
+      valid(b.createdTime) &&
+      valid(b.shares) &&
+      valid(b.amount) &&
+      (b.shares !== 0 || b.amount !== 0)
+    ) {
+      adjustments.push({
+        uid: b.userId,
+        answerId: b.answerId,
+        time: b.createdTime,
+        side: b.outcome === 'YES' ? 1 : -1,
+        amount: b.amount,
+        shares: b.shares,
+      })
+    }
     const moved = prob(b.probAfter) && b.probBefore !== b.probAfter
     // The chart includes zero-share redemptions for other answers affected
     // by this trade. They change the quote but are never public executions.
@@ -322,7 +349,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
       b.answerId &&
       moved &&
       valid(b.createdTime) &&
-      (b.isRedemption || b.isRebalance) &&
+      (b.isRedemption || b.isRebalance || b.isAutoRedemption) &&
       (!b.visibility || b.visibility === 'public')
     if (!printable(b) && !linkedMove) continue
     if (book && b.answerId) {
@@ -450,6 +477,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     answer: a,
     book,
     trades: ts,
+    adjustments,
     quotes: book ? undefined : prices,
     open: start,
     last: price,

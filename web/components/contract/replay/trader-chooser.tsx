@@ -1,4 +1,5 @@
-import { useEffect, useState, useMemo } from 'react'
+import { SearchIcon } from '@heroicons/react/outline'
+import { useEffect, useState, useMemo, useId, useRef } from 'react'
 import { get, lookupProfiles, searchTraders, type Profile } from './market'
 import {
   chooseTrader,
@@ -58,6 +59,8 @@ export function TraderChooser({
   viewSwitch?: () => void
 }) {
   const { uid, counts, self, contract, setPicked } = trader
+  const description = useId()
+  const search = useRef<HTMLInputElement>(null)
   const [term, setTerm] = useState('')
   const [choices, setChoices] = useState<Profile[]>([])
   const [current, setCurrent] = useState<Profile>()
@@ -123,59 +126,68 @@ export function TraderChooser({
   const pick = (id: string, user?: Profile) => {
     if (user) setCurrent(user)
     setPicked(id)
+    search.current?.blur()
     setTerm('')
     setOpen(false)
   }
   if (!uid) return <div className="text-ink-600 text-xs">Finding traders…</div>
+  const chosen =
+    (name ? '@' + name : pending ? 'Loading trader…' : 'Trader') +
+    (uid === self ? ' · You' : '')
+  const count =
+    num(counts.get(uid)!) + (counts.get(uid) === 1 ? ' trade' : ' trades')
   return (
     <div
-      className="border-ink-200 space-y-2 rounded-lg border p-3"
+      className="space-y-1.5"
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false)
+        if (!e.currentTarget.contains(e.relatedTarget)) {
+          setOpen(false)
+          setTerm('')
+        }
       }}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate font-semibold">
-          {name ? '@' + name : pending ? 'Loading trader…' : 'Trader'}
-          {uid === self ? ' · You' : ''}
+        <span className="shrink-0 font-medium">Trader</span>
+        <span id={description} className="sr-only">
+          {chosen}. {count}. P&L is estimated from public trades at historical
+          odds.
         </span>
-        <span className="text-ink-600 shrink-0 text-xs">
-          {num(counts.get(uid)!)} {counts.get(uid) === 1 ? 'trade' : 'trades'}
-        </span>
-        {self && counts.has(self) && uid !== self && (
-          <button
-            type="button"
-            className="text-primary-600 text-xs"
-            onClick={() => pick(self)}
-          >
-            Use my trades
-          </button>
-        )}
+        <div className="relative w-[65%] min-w-0">
+          <SearchIcon
+            className="text-ink-500 pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2"
+            aria-hidden
+          />
+          <input
+            ref={search}
+            type="search"
+            value={term}
+            onFocus={() => setOpen(true)}
+            onClick={() => setOpen(true)}
+            onChange={(e) => {
+              setTerm(e.target.value)
+              setOpen(true)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && open && !pending && choices.length) {
+                e.preventDefault()
+                pick(choices[0].id, choices[0])
+              }
+              if (e.key === 'Escape' && open) {
+                e.stopPropagation()
+                setOpen(false)
+                setTerm('')
+              }
+            }}
+            placeholder={open ? 'Search traders' : chosen}
+            aria-label="Search traders on this market"
+            aria-describedby={description}
+            className={
+              'border-ink-300 bg-canvas-0 h-10 w-full truncate rounded-lg border py-2 pl-8 pr-2 text-base md:text-sm ' +
+              (open ? 'placeholder:text-ink-500' : 'placeholder:text-ink-900')
+            }
+          />
+        </div>
       </div>
-      <input
-        type="search"
-        value={term}
-        onFocus={() => setOpen(true)}
-        onClick={() => setOpen(true)}
-        onChange={(e) => {
-          setTerm(e.target.value)
-          setOpen(true)
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && open && !pending && choices.length) {
-            e.preventDefault()
-            pick(choices[0].id, choices[0])
-          }
-          if (e.key === 'Escape' && open) {
-            e.stopPropagation()
-            setOpen(false)
-            setTerm('')
-          }
-        }}
-        placeholder="Search traders on this market"
-        aria-label="Search traders on this market"
-        className="border-ink-300 bg-canvas-0 w-full rounded-md border px-3 py-2 text-sm"
-      />
       {open && (
         <div className="space-y-1">
           {pending || error || !choices.length ? (
@@ -191,7 +203,10 @@ export function TraderChooser({
               <button
                 type="button"
                 key={u.id}
-                className="hover:bg-canvas-100 flex w-full items-center justify-between gap-2 rounded-md p-1.5 text-left"
+                className="hover:bg-canvas-100 flex min-h-[40px] w-full items-center justify-between gap-2 rounded-md p-1.5 text-left"
+                // WebKit blurs the search field before click without focusing
+                // the button, which otherwise unmounts the list mid-tap.
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(u.id, u)}
               >
                 <span className="truncate">
@@ -208,14 +223,36 @@ export function TraderChooser({
         </div>
       )}
       {!open && (
-        <div className="text-ink-600 flex items-center justify-between gap-2 text-xs">
-          {!trader.pending && trader.profit == null
-            ? 'Market profit unavailable. The replay still shows positions.'
-            : 'Follows trades across the full market.'}
+        <div className="text-ink-600 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <span
+            className="mr-auto"
+            title="Estimated from public trades at historical odds"
+          >
+            {count} ·{' '}
+            {trader.pending || trader.profit != null ? (
+              <>
+                <span className="hidden min-[390px]:inline">
+                  P&L estimated from public trades
+                </span>
+                <span className="min-[390px]:hidden">Estimated P&L</span>
+              </>
+            ) : (
+              'Estimated P&L only'
+            )}
+          </span>
+          {self && counts.has(self) && uid !== self && (
+            <button
+              type="button"
+              className="text-primary-600 shrink-0 py-2 font-medium md:py-1"
+              onClick={() => pick(self)}
+            >
+              Use my trades
+            </button>
+          )}
           {viewSwitch && (
             <button
               type="button"
-              className="text-primary-600 shrink-0 font-medium"
+              className="text-primary-600 shrink-0 py-2 font-medium md:py-1"
               onClick={viewSwitch}
             >
               View switch

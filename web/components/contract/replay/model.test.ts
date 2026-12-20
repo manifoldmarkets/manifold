@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { spotlightProfit } from './spotlight-profit'
 import {
   chooseTrader,
   traderCounts,
@@ -425,12 +426,14 @@ test('linked market paging explicitly requests the price-only redemption rows', 
       assert.equal(params.get('includeZeroShareRedemptions'), 'true')
       return Response.json(records)
     }
-    const rows = await historyBets(
-      multi,
-      new AbortController().signal,
-      () => {}
-    )
-    assert.equal(rows.length, records.length)
+    for (const outcomeType of ['MULTIPLE_CHOICE', 'NUMBER', 'DATE']) {
+      const rows = await historyBets(
+        { ...multi, outcomeType },
+        new AbortController().signal,
+        () => {}
+      )
+      assert.equal(rows.length, records.length)
+    }
   } finally {
     globalThis.fetch = saved
   }
@@ -1377,6 +1380,145 @@ test('sports flag codes cover full and abbreviated teams and never double up the
   assert.equal(plainLabel('⚽ Egypt 0–2'), '⚽ Egypt 0–2')
 })
 
+function profitAtTrades(market: Market, bets: Bet[], uid = 'u1') {
+  const plan = makePlan(tape(market, bets), 37, false, {
+    trader: uid,
+    crowd: 'none',
+  })
+  const track = spotlightProfit(plan, uid)
+  const read = (at: number) => {
+    const v = track.at(at)?.profit
+    return v == null ? undefined : Number(v.toFixed(4))
+  }
+  return { plan, track, read, marks: plan.moments.map(read) }
+}
+test('spotlight reprices on other traders’ fills, locks in sale proceeds and seeks without lookahead', () => {
+  const { marks, read, plan, track } = profitAtTrades(
+    { ...m, resolution: 'YES' },
+    [
+      bet(1, { probAfter: 0.5 }),
+      bet(2, { probAfter: 0.8 }),
+      bet(3, { userId: 'u1', shares: -10, amount: -7, probAfter: 0.6 }),
+      bet(4, { probAfter: 0.4 }),
+      bet(5, { userId: 'u1', shares: -10, amount: -4, probAfter: 0.39 }),
+      bet(6, { probAfter: 0.87 }),
+    ]
+  )
+  assert.deepEqual(marks, [0, 6, 3, 1, 1, 1])
+  assert.equal(read(plan.moments[0] - 0.01), undefined)
+  assert.equal(read(plan.moments[1] - 0.001), 0)
+  assert.equal(track.at(plan.moments[0])?.peak, 1)
+  assert.equal(read(plan.moments[1]), 6)
+})
+test('spotlight values NO at the complement and a hedged position at its guaranteed payout', () => {
+  const { marks } = profitAtTrades(m, [
+    bet(1, { outcome: 'NO', probAfter: 0.5 }),
+    bet(2, { probAfter: 0.8 }),
+    bet(3, { probAfter: 0.25 }),
+    bet(4, { userId: 'u1', amount: 6, probAfter: 0.36 }),
+    bet(5, { probAfter: 0.95 }),
+  ])
+  assert.deepEqual(marks, [0, -6, 5, 4, 4])
+})
+test('spotlight uses a single price for a one-answer replay and limits drawing work on long histories', () => {
+  const rows = Array.from({ length: 1600 }, (_, i) =>
+    bet(i + 1, { answerId: 'x', probAfter: ((i % 99) + 1) / 100 })
+  )
+  const plan = makePlan(tape(multi, rows, answers[0]), 20, false, {
+    trader: 'u1',
+    crowd: 'none',
+  })
+  const track = spotlightProfit(plan, 'u1')
+  assert.ok(track.points.length <= 241)
+  for (const i of [1599, 265, 1, 799, 19]) {
+    assert.equal(track.at(plan.moments[i])?.profit, 20 * rows[i].probAfter - 10)
+  }
+})
+test('spotlight enters a resting order only as each partial fill executes', () => {
+  const { marks } = profitAtTrades(m, [
+    bet(1, {
+      probAfter: 0.5,
+      fills: [
+        { timestamp: 1000, amount: 4, shares: 8 },
+        { timestamp: 3000, amount: 6, shares: 12 },
+      ],
+    }),
+    bet(2, { probAfter: 0.75 }),
+    bet(4, { probAfter: 0.3 }),
+  ])
+  assert.deepEqual(marks, [0, 2, 5, -4])
+})
+test('spotlight includes all held answers and linked quote changes in its market P&L', () => {
+  assert.deepEqual(profitAtTrades(multi, records).marks, [2, 3.15, 0])
+})
+test('spotlight applies early independent settlements on their effective date only', () => {
+  for (const [resolution, expected] of [
+    ['YES', 10],
+    ['NO', -10],
+    ['CANCEL', 0],
+    ['MKT', -4],
+  ] as const) {
+    const { marks, read, plan } = profitAtTrades(
+      {
+        ...multi,
+        shouldAnswersSumToOne: false,
+        answers: [
+          {
+            ...answers[0],
+            resolution,
+            resolutionTime: 2000,
+            resolutionProbability: 0.3,
+          },
+          answers[1],
+          answers[2],
+        ],
+      },
+      [
+        bet(1, { answerId: 'x', probAfter: 0.55 }),
+        bet(3, { answerId: 'y', probAfter: 0.8 }),
+      ]
+    )
+    assert.deepEqual(marks, [1, expected])
+    const middle = (plan.moments[0] + plan.moments[1]) / 2
+    assert.equal(read(middle - 0.001), 1)
+    assert.equal(read(middle + 0.001), expected)
+  }
+})
+test('spotlight includes share conversions in P&L without adding synthetic trades to the log', () => {
+  const { plan, marks } = profitAtTrades(multi, [
+    bet(1, { answerId: 'x', probAfter: 0.5 }),
+    bet(2, {
+      userId: 'u1',
+      answerId: 'x',
+      amount: -6,
+      shares: -10,
+      probBefore: 0.5,
+      probAfter: 0.5,
+      isAutoRedemption: true,
+    }),
+    bet(3, {
+      userId: 'u1',
+      answerId: 'y',
+      amount: 2,
+      shares: 10,
+      probBefore: 0.2,
+      probAfter: 0.2,
+      isRebalance: true,
+    }),
+    bet(4, { answerId: 'y', probBefore: 0.2, probAfter: 0.3 }),
+    bet(5, { answerId: 'x', probAfter: 0.25 }),
+  ])
+  assert.equal(plan.tape.trades.length, 3)
+  assert.deepEqual(marks, [0, 2, -0.5])
+})
+test('spotlight never backfills an unpriced position from the final answer probability', () => {
+  const { marks } = profitAtTrades(multi, [
+    bet(1, { answerId: 'z', probBefore: NaN, probAfter: NaN }),
+    bet(2, { answerId: 'x', probAfter: 0.4 }),
+    bet(3, { answerId: 'z', probBefore: NaN, probAfter: 0.6 }),
+  ])
+  assert.deepEqual(marks, [undefined, undefined, 2])
+})
 test('spotlight starts on your trades, remembers a valid override and ignores nonparticipants', () => {
   const counts = traderCounts(
     tape(m, [

@@ -96,7 +96,8 @@ export async function historyBets(
   const seen = new Map<string, Bet>()
   let before = Infinity
   while (true) {
-    const linked = hasBoard(m) && m.shouldAnswersSumToOne
+    // Spotlight values every linked bucket, including number and date markets.
+    const linked = (m.answers?.length ?? 0) > 1 && m.shouldAnswersSumToOne
     const limit = linked ? 3000 : 1000
     const query = new URLSearchParams({
       contractId: m.id,

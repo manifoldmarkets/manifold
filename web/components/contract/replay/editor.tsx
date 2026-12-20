@@ -108,6 +108,9 @@ export default function ReplayEditor({
   contract: Contract
   initialAnswer?: string
 }) {
+  const scroller = useRef<HTMLDivElement>(null)
+  const controls = useRef<HTMLFieldSetElement>(null)
+  const [showPreviewLink, setShowPreviewLink] = useState(false)
   const [source, setSource] = useState<Source>()
   const [notes, setNotes] = useState<ChartNote[] | null>([])
   const [status, setStatus] = useState('Reading trades…')
@@ -154,9 +157,28 @@ export default function ReplayEditor({
       <div className="flex shrink-0 items-center gap-2 px-4 pb-3 pt-4 sm:px-6 sm:pt-5">
         <FilmIcon className="text-primary-600 h-6 w-6" aria-hidden />
         <h2 className="text-ink-1000 text-xl font-semibold">Create replay</h2>
+        <button
+          type="button"
+          className="text-primary-600 -my-2 ml-auto mr-8 min-h-[44px] px-1 text-sm font-medium md:hidden"
+          onClick={() => {
+            if (showPreviewLink) scroller.current?.scrollTo({ top: 0 })
+            else controls.current?.scrollIntoView({ block: 'start' })
+          }}
+        >
+          {showPreviewLink ? 'Preview' : 'Controls'}
+        </button>
       </div>
-      <div className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 pt-1 sm:px-6 sm:pb-6">
+      <div
+        ref={scroller}
+        onScroll={(e) =>
+          setShowPreviewLink(
+            e.currentTarget.scrollTop > e.currentTarget.clientHeight * 0.25
+          )
+        }
+        className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 pt-1 sm:px-6 sm:pb-6"
+      >
         <Studio
+          controls={controls}
           contract={contract}
           source={source}
           notes={notes}
@@ -175,22 +197,37 @@ export default function ReplayEditor({
 
 function ReplayChoices<T extends string>({
   label,
+  hint,
   options,
   value,
   change,
 }: {
   label: string
+  hint?: string
   options: readonly (readonly [T, string])[]
   value: T
   change: (next: T) => void
 }) {
+  const columns =
+    options.length === 4
+      ? 'grid-cols-[1fr_1fr_1fr_1.55fr]'
+      : options.length === 3
+      ? 'grid-cols-[1fr_minmax(max-content,1.65fr)_1fr]'
+      : 'grid-cols-2'
   return (
-    <div className={row + ' flex-wrap'}>
-      <span>{label}</span>
+    <div>
+      <div className={row + ' mb-1.5'}>
+        <span className="shrink-0 font-medium">{label}</span>
+        {hint && (
+          <span className="text-ink-600 text-right text-xs tabular-nums">
+            {hint}
+          </span>
+        )}
+      </div>
       <div
         role="group"
         aria-label={label}
-        className="bg-canvas-100 flex gap-0.5 rounded-lg p-0.5"
+        className={'bg-canvas-100 grid gap-1 rounded-xl p-1 ' + columns}
       >
         {options.map(([mode, text]) => (
           <button
@@ -199,10 +236,10 @@ function ReplayChoices<T extends string>({
             aria-pressed={mode === value}
             onClick={() => change(mode)}
             className={
-              'rounded-md px-2 py-1.5 text-xs font-medium ' +
+              'min-h-[36px] whitespace-nowrap rounded-lg px-1 text-xs font-medium tabular-nums transition-colors motion-reduce:transition-none min-[365px]:text-sm ' +
               (mode === value
                 ? 'bg-canvas-0 text-primary-600 shadow-sm'
-                : 'text-ink-600 hover:text-ink-900')
+                : 'text-ink-600 hover:text-ink-1000 hover:bg-canvas-50')
             }
           >
             {text}
@@ -487,28 +524,60 @@ function Setting({
   on,
   setOn,
   hint,
-  labelClassName,
+  disabled,
+  action,
 }: {
   label: string
   on: boolean
   setOn: (value: boolean) => void
   hint?: string
-  labelClassName?: string
+  disabled?: boolean
+  action?: { text: string; onClick: () => void; ariaLabel?: string }
 }) {
   return (
-    <label className="flex min-h-[40px] cursor-pointer items-center justify-between gap-3 py-1.5">
-      <span className={labelClassName}>{label}</span>
-      {hint && (
-        <span className="text-ink-500 ml-auto text-xs tabular-nums">
-          {hint}
+    <div className="relative">
+      <label
+        className={
+          'flex min-h-[44px] items-center justify-between gap-3 py-1.5 md:min-h-[40px] ' +
+          (disabled ? 'text-ink-500 cursor-not-allowed' : 'cursor-pointer')
+        }
+      >
+        <span
+          className={
+            action ? 'min-w-0 break-words pr-20' : 'min-w-0 break-words'
+          }
+        >
+          {label}
         </span>
+        {hint && (
+          <span className="text-ink-500 ml-auto text-xs tabular-nums">
+            {hint}
+          </span>
+        )}
+        <ShortToggle
+          ariaLabel={label}
+          disabled={disabled}
+          on={on}
+          setOn={setOn}
+          size="sm"
+        />
+      </label>
+      {action && (
+        <button
+          type="button"
+          className="text-primary-600 absolute inset-y-0 right-12 text-xs font-medium hover:underline"
+          aria-label={action.ariaLabel}
+          onClick={action.onClick}
+        >
+          {action.text}
+        </button>
       )}
-      <ShortToggle ariaLabel={label} on={on} setOn={setOn} size="sm" />
-    </label>
+    </div>
   )
 }
 
 function Studio({
+  controls,
   username,
   selfId,
   source,
@@ -520,6 +589,7 @@ function Studio({
   importError,
   retry,
 }: {
+  controls: React.Ref<HTMLFieldSetElement>
   source?: Source
   username?: string
   selfId?: string
@@ -853,7 +923,10 @@ function Studio({
     return () => URL.revokeObjectURL(src)
   }, [file])
   useEffect(() => {
-    setSwitchAt(undefined)
+    // In spotlight the choice of crossing is fixed to one trader. It can
+    // be previewed even while the rest of the portraits are loading.
+    if (base?.trader && identities) updateSwitch()
+    else setSwitchAt(undefined)
     setSkipped(false)
     if (!base || !identities || !showPeople) {
       setLoading(false)
@@ -996,8 +1069,8 @@ function Studio({
   }
   const canShare = !!file && !!navigator.canShare?.({ files: [file] })
   return (
-    <div className="grid min-w-0 items-start gap-4 md:grid-cols-2 md:gap-7">
-      <div className="min-w-0 md:sticky md:top-0">
+    <div className="grid min-w-0 items-start gap-4 md:grid-cols-2 md:grid-rows-[auto_1fr] md:gap-x-7">
+      <div className="min-w-0">
         <div className="bg-canvas-100 flex justify-center rounded-xl p-3 sm:p-4">
           <canvas
             width={1080}
@@ -1010,7 +1083,7 @@ function Studio({
             role="img"
             onClick={rendering || !plan ? undefined : playVideo}
             className={
-              'aspect-[4/5] w-full max-w-[min(100%,34dvh)] shadow-lg md:max-w-[min(100%,49dvh)]' +
+              'aspect-[4/5] w-full max-w-[min(100%,34dvh)] shadow-lg md:max-w-[clamp(12rem,calc(80dvh-18rem),100%)]' +
               (plan ? ' cursor-pointer' : '')
             }
           />
@@ -1079,8 +1152,12 @@ function Studio({
           </>
         )}
       </div>
-      <div className="min-w-0 text-sm">
-        <fieldset disabled={rendering} className="min-w-0 space-y-3">
+      <div className="min-w-0 text-sm md:col-start-2 md:row-span-2 md:row-start-1 md:-mx-1 md:max-h-[max(14rem,calc(100dvh-11rem))] md:overflow-y-auto md:px-1 md:pt-0.5">
+        <fieldset
+          ref={controls}
+          disabled={rendering}
+          className="min-w-0 scroll-mt-1 space-y-4 md:space-y-3"
+        >
           <div>
             <label className="hover:bg-canvas-100 focus-within:ring-primary-400 group relative -mx-1 grid cursor-text rounded-lg px-1 py-1 pr-7 text-lg font-semibold leading-snug tracking-tight focus-within:ring-2">
               <span
@@ -1148,7 +1225,9 @@ function Studio({
               <select
                 aria-label="Replay mode"
                 value={active}
-                className={field + ' !mt-0 max-w-[65%]'}
+                className={
+                  field + ' !mt-0 min-h-[40px] max-w-[65%] truncate !pr-8'
+                }
                 onChange={(e) => {
                   setMode(e.target.value as ReplayMode)
                   setExtra(false)
@@ -1209,7 +1288,9 @@ function Studio({
                     setAnswer(e.target.value)
                     setExtra(false)
                   }}
-                  className={field + ' !mt-0 max-w-[65%]'}
+                  className={
+                    field + ' !mt-0 min-h-[40px] max-w-[65%] truncate !pr-8'
+                  }
                 >
                   {board && !single && (
                     <option value="">All answers · Leaderboard</option>
@@ -1234,92 +1315,64 @@ function Studio({
                 stay on screen while the other ranks rotate.
               </p>
             )}
-            <div>
-              <ReplayChoices<Crowd>
-                label="Trader bubbles"
-                value={crowd}
-                change={setCrowd}
-                options={[
-                  ['none', 'None'],
-                  ['representative', 'Representative'],
-                  ['all', 'All'],
-                ]}
-              />
-              <p className="text-ink-600 mt-1 text-xs">
-                {crowd === 'none'
-                  ? active === 'history' && board && !answer && !showFeed
-                    ? 'Full-height rankings with price history.'
-                    : 'More room for the chart.'
-                  : active === 'spotlight'
-                  ? 'The highlighted portrait follows the selected trader.'
-                  : crowd === 'all'
-                  ? active === 'match'
-                    ? 'Bubbles follow each trader’s leading team or draw.'
-                    : board && !answer
-                    ? 'Bubbles follow holders between visible answers.'
-                    : 'One bubble per holder. Every side change is animated.'
-                  : board && !answer
-                  ? 'A sample of profiles for each answer.'
-                  : 'Up to ' +
-                    portraitLimit(showFeed) +
-                    ' profiles. Everyone counts toward the totals.'}
-              </p>
-            </div>
-            {active === 'history' && crowd === 'none' && showFeed && (
-              <ReplayChoices<'odds' | 'trades'>
-                label="Focus"
-                value={tradeFocus ? 'trades' : 'odds'}
-                change={(v) => setTradeFocus(v === 'trades')}
-                options={[
-                  ['odds', board && !answer ? 'Rankings' : 'Chart'],
-                  ['trades', 'Bet log'],
-                ]}
-              />
-            )}
           </div>
           <ThemePicker theme={theme} onChange={setTheme} />
-          <div>
-            <div className={row + ' mb-1.5'}>
-              <span className="font-medium">Length</span>
-              {plan && (
-                <span className="text-ink-500 text-xs tabular-nums">
-                  {clock(plan.length)} total
-                </span>
-              )}
-            </div>
-            <div
-              role="group"
-              aria-label="Length"
-              className="bg-canvas-100 grid grid-cols-[1fr_1fr_1fr_1.55fr] gap-1 rounded-xl p-1"
-            >
-              {['20', '37', '60', 'all'].map((v) => (
-                <button
-                  type="button"
-                  key={v}
-                  aria-pressed={cut === v}
-                  onClick={() => {
-                    if (cut !== v) {
-                      setExtra(false)
-                      setCut(v)
-                    }
-                  }}
-                  className={
-                    'h-9 whitespace-nowrap rounded-lg px-1 text-sm font-medium tabular-nums transition-colors motion-reduce:transition-none ' +
-                    (cut === v
-                      ? 'bg-canvas-0 text-primary-600 shadow-sm'
-                      : 'text-ink-600 hover:text-ink-1000 hover:bg-canvas-50')
-                  }
-                >
-                  {v === 'all' ? 'Every trade' : v + 's'}
-                </button>
-              ))}
-            </div>
-            {plan && plan.length > 150 && (
-              <p className="text-ink-600 mt-1 text-xs">
-                This replay saves directly to disk.
-              </p>
-            )}
-          </div>
+          <ReplayChoices
+            label="Length"
+            hint={plan ? clock(plan.length) + ' total' : undefined}
+            value={cut}
+            change={(v) => {
+              if (cut !== v) {
+                setExtra(false)
+                setCut(v)
+              }
+            }}
+            options={[
+              ['20', '20s'],
+              ['37', '37s'],
+              ['60', '60s'],
+              ['all', 'Every trade'],
+            ]}
+          />
+          {plan && plan.length > 150 && (
+            <p className="text-ink-600 text-xs">
+              This replay saves directly to disk.
+            </p>
+          )}
+          <ReplayChoices<Crowd>
+            label="Trader bubbles"
+            hint={
+              crowd === 'none'
+                ? active === 'history' && showFeed && tradeFocus
+                  ? 'Larger bet log'
+                  : board && !answer && active === 'history'
+                  ? 'Larger rankings'
+                  : 'Larger chart'
+                : crowd === 'all'
+                ? 'One per holder'
+                : board && !answer
+                ? 'Sample per answer'
+                : 'Up to ' + portraitLimit(showFeed) + ' profiles'
+            }
+            value={crowd}
+            change={setCrowd}
+            options={[
+              ['none', 'None'],
+              ['representative', 'Representative'],
+              ['all', 'All'],
+            ]}
+          />
+          {active === 'history' && crowd === 'none' && showFeed && (
+            <ReplayChoices<'odds' | 'trades'>
+              label="Focus"
+              value={tradeFocus ? 'trades' : 'odds'}
+              change={(v) => setTradeFocus(v === 'trades')}
+              options={[
+                ['odds', board && !answer ? 'Rankings' : 'Chart'],
+                ['trades', 'Bet log'],
+              ]}
+            />
+          )}
           <div className="border-ink-200 divide-ink-100 divide-y border-y py-0.5">
             {hasPercent(market) && (
               <Setting label="% smoothing" on={smooth} setOn={setSmooth} />
@@ -1331,21 +1384,15 @@ function Studio({
             />
             <Setting label="Animated bet log" on={showFeed} setOn={setFeed} />
             {data?.status === 'Resolved' && !data.book && plan && (
-              <div className="relative">
-                <Setting
-                  label="Show last traded price"
-                  labelClassName="pr-20"
-                  on={showLastTrade}
-                  setOn={setShowLastTrade}
-                />
-                <button
-                  type="button"
-                  className="text-primary-600 absolute inset-y-0 right-12 text-xs font-medium"
-                  onClick={() => previewAt(plan.length - 1.5)}
-                >
-                  View result
-                </button>
-              </div>
+              <Setting
+                label="Show last traded price"
+                on={showLastTrade}
+                setOn={setShowLastTrade}
+                action={{
+                  text: 'View result',
+                  onClick: () => previewAt(plan.length - 1.5),
+                }}
+              />
             )}
             {!!events.length && (
               <Setting
@@ -1374,7 +1421,7 @@ function Studio({
               if (!e.currentTarget.open) stopSample()
             }}
           >
-            <summary className="bg-canvas-0 text-ink-700 hover:text-primary-600 sticky top-0 z-10 flex cursor-pointer list-none items-center gap-2 py-1.5 font-medium [&::-webkit-details-marker]:hidden">
+            <summary className="bg-canvas-0 text-ink-700 hover:text-primary-600 sticky top-0 z-10 flex min-h-[40px] cursor-pointer list-none items-center gap-2 py-1.5 font-medium [&::-webkit-details-marker]:hidden">
               <AdjustmentsIcon className="h-4 w-4" /> Advanced
               <ChevronDownIcon className="ml-auto h-4 w-4 transition-transform group-open/advanced:rotate-180 motion-reduce:transition-none" />
             </summary>
@@ -1480,98 +1527,76 @@ function Studio({
                   </div>
                 </details>
               )}
-              <div className="border-ink-200 space-y-3 border-t pt-3">
-                {showPeople && (
-                  <label className={row}>
-                    Public names and avatars
-                    <input
-                      type="checkbox"
-                      className={toggle}
-                      checked={identities}
-                      onChange={(e) => setIdentities(e.target.checked)}
-                    />
-                  </label>
-                )}
-                {showPeople &&
-                  identities &&
-                  (loading || skipped || (!extra && stats.remaining > 0)) && (
-                    <div className={row + ' text-xs'}>
-                      {loading ? (
-                        <>
-                          <span className="text-ink-600">{note}</span>
+              {showPeople && (
+                <div className="border-ink-200 border-t pt-1">
+                  <Setting
+                    label="Public names and avatars"
+                    on={identities}
+                    setOn={setIdentities}
+                  />
+                  {identities &&
+                    (loading || skipped || (!extra && stats.remaining > 0)) && (
+                      <div className={row + ' mb-1 text-xs'}>
+                        {loading ? (
+                          <>
+                            <span className="text-ink-600">{note}</span>
+                            <button
+                              type="button"
+                              className="text-primary-600 shrink-0 font-medium"
+                              onClick={skipImages}
+                            >
+                              Use loaded
+                            </button>
+                          </>
+                        ) : (
                           <button
                             type="button"
-                            className="text-primary-600 shrink-0 font-medium"
-                            onClick={skipImages}
+                            className="text-primary-600 bg-canvas-50 border-ink-200 hover:bg-canvas-100 flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 font-medium"
+                            onClick={() => {
+                              if (skipped) setResume((v) => v + 1)
+                              else setExtra(true)
+                            }}
                           >
-                            Use loaded
+                            <span>Load more portraits</span>
+                            <span className="text-ink-600 font-normal">
+                              {skipped
+                                ? 'Resume'
+                                : 'Up to ' + num(stats.remaining)}
+                            </span>
                           </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className="text-primary-600 bg-canvas-50 border-ink-200 hover:bg-canvas-100 flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 font-medium"
-                          onClick={() => {
-                            if (skipped) setResume((v) => v + 1)
-                            else setExtra(true)
-                          }}
-                        >
-                          <span>Load more portraits</span>
-                          <span className="text-ink-600 font-normal">
-                            {skipped
-                              ? 'Resume'
-                              : 'Up to ' + num(stats.remaining)}
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                {crowd !== 'none' && (
-                  <div className={row}>
-                    <label
-                      className={
-                        'flex flex-1 items-center gap-2' +
-                        (identities ? '' : ' text-ink-500')
+                        )}
+                      </div>
+                    )}
+                  {crowd !== 'none' && (
+                    <Setting
+                      label="Enlarge avatars on switches"
+                      on={style.enlargeSwitches}
+                      setOn={setEnlargeSwitches}
+                      disabled={!identities}
+                      action={
+                        active !== 'spotlight' &&
+                        identities &&
+                        switchAt !== undefined &&
+                        plan
+                          ? {
+                              text: 'View switch',
+                              onClick: () =>
+                                previewAt(filmTime(plan, switchAt)),
+                            }
+                          : undefined
                       }
-                    >
-                      Enlarge avatars on switches
-                      <input
-                        type="checkbox"
-                        className={toggle}
-                        checked={style.enlargeSwitches}
-                        disabled={!identities}
-                        onChange={(e) => setEnlargeSwitches(e.target.checked)}
-                      />
-                    </label>
-                    {active !== 'spotlight' &&
-                      identities &&
-                      switchAt !== undefined && (
-                        <button
-                          type="button"
-                          className="text-primary-600 hover:bg-canvas-100 h-7 shrink-0 rounded-md px-2 text-xs font-medium"
-                          onClick={() => {
-                            if (plan) previewAt(filmTime(plan, switchAt))
-                          }}
-                        >
-                          View switch
-                        </button>
-                      )}
-                  </div>
-                )}
-
-                {username && identities && (
-                  <label className={row}>
-                    Credit @{username} at the end
-                    <input
-                      className={toggle}
-                      type="checkbox"
-                      checked={credit}
-                      onChange={(e) => setCredit(e.target.checked)}
                     />
-                  </label>
-                )}
-              </div>
-              <div className="border-ink-200 space-y-3 border-t pt-3">
+                  )}
+                </div>
+              )}
+              {username && identities && (
+                <Setting
+                  label={'Credit @' + username + ' at the end'}
+                  on={credit}
+                  setOn={setCredit}
+                />
+              )}
+              <div className="border-ink-200 border-t pt-3">
                 <div className="flex items-end gap-2">
                   <label className="min-w-0 flex-1 font-medium">
                     Soundtrack
@@ -1616,7 +1641,7 @@ function Studio({
                   </button>
                 </div>
                 {sound.track === 'story' && (
-                  <p className="text-ink-600 text-xs">
+                  <p className="text-ink-600 mt-2 text-xs">
                     {!story
                       ? 'Your score will be ready to preview once the trades load.'
                       : story.kind === 'Comeback'
@@ -1635,52 +1660,33 @@ function Studio({
                         '.'}
                   </p>
                 )}
-                <div className={row}>
-                  <label className="flex flex-1 items-center gap-2">
-                    Trade sounds
-                    <input
-                      type="checkbox"
-                      className={toggle}
-                      checked={sound.effects}
-                      onChange={(e) => {
-                        pause()
-                        if (preview === 'effects') stopSample()
-                        setSound({ ...sound, effects: e.target.checked })
-                      }}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={listenEffects}
-                    className="text-primary-600 hover:bg-canvas-100 flex h-7 w-24 items-center justify-center gap-1 rounded-md text-xs font-medium"
-                    aria-label={
+                <Setting
+                  label="Trade sounds"
+                  on={sound.effects}
+                  setOn={(effects) => {
+                    pause()
+                    if (preview === 'effects') stopSample()
+                    setSound({ ...sound, effects })
+                  }}
+                  action={{
+                    text: preview === 'effects' ? 'Stop' : 'Preview',
+                    ariaLabel:
                       preview === 'effects'
                         ? 'Stop trade sound preview'
-                        : 'Preview trade sounds'
-                    }
-                  >
-                    {preview === 'effects' ? (
-                      <PauseIcon className="h-4 w-4" />
-                    ) : (
-                      <PlayIcon className="h-4 w-4" />
-                    )}
-                    {preview === 'effects' ? 'Stop' : 'Preview'}
-                  </button>
-                </div>
-                <label className={row + (sound.effects ? '' : ' text-ink-500')}>
-                  Match sounds to trade pace
-                  <input
-                    type="checkbox"
-                    className={toggle}
-                    disabled={!sound.effects}
-                    checked={sound.effects && sound.followPace}
-                    onChange={(e) => {
-                      pause()
-                      if (preview === 'effects') stopSample()
-                      setSound({ ...sound, followPace: e.target.checked })
-                    }}
-                  />
-                </label>
+                        : 'Preview trade sounds',
+                    onClick: listenEffects,
+                  }}
+                />
+                <Setting
+                  label="Match sounds to trade pace"
+                  on={sound.effects && sound.followPace}
+                  disabled={!sound.effects}
+                  setOn={(followPace) => {
+                    pause()
+                    if (preview === 'effects') stopSample()
+                    setSound({ ...sound, followPace })
+                  }}
+                />
               </div>
               {plan && (marks.length > 0 || plan.swing) && (
                 <details className="border-ink-200 border-t pt-3">
@@ -1827,6 +1833,8 @@ function Studio({
             </div>
           </details>
         </fieldset>
+      </div>
+      <div className="min-w-0 space-y-2 text-sm md:col-start-1 md:row-start-2">
         {error && (
           <div className="text-scarlet-600 mt-3" role="alert">
             {error}
@@ -1850,7 +1858,7 @@ function Studio({
             </button>
           </div>
         )}
-        <div className="mt-4">
+        <div>
           {rendering ? (
             <div className="flex flex-col gap-2" role="status">
               <div className={row}>
@@ -1870,7 +1878,7 @@ function Studio({
             </div>
           ) : (
             <Button
-              className="w-full gap-2"
+              className="min-h-[44px] w-full gap-2"
               disabled={!plan || loading || flagsLoading || trader.pending}
               color="indigo"
               onClick={download}
