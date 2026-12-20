@@ -1,34 +1,48 @@
-import {
-  AudioBufferSource,
-  BufferTarget,
-  CanvasSource,
-  Mp4OutputFormat,
-  Output,
-  StreamTarget,
-  type StreamTargetChunk,
-} from 'mediabunny'
+import type { StreamTargetChunk } from 'mediabunny'
 import type { Plan } from './model'
 import { clamp, upper } from './model'
 import { Picture, type Style } from './picture'
 
 const rate = 48000
-let sound: Promise<AudioBuffer> | undefined
-async function getMusic() {
-  sound ??= fetch('/replay/score.mp3')
+export const music = {
+  score: 'Original · Chamber',
+  afterhours: 'After Hours · Lo-fi',
+  momentum: 'Momentum · House',
+  horizon: 'Horizon · Ambient',
+  none: 'No music',
+}
+export type Track = keyof typeof music
+export type Sound = { track: Track; effects: boolean }
+export const trackUrl = (track: Exclude<Track, 'none'>) =>
+  '/replay/' + track + '.mp3'
+let loaded: { track: Track; buffer: Promise<AudioBuffer> } | undefined
+function getMusic(track: Track) {
+  if (track === 'none') return undefined
+  if (loaded?.track === track) return loaded.buffer
+  const buffer = fetch(trackUrl(track))
     .then((r) => r.arrayBuffer())
     .then((b) => new OfflineAudioContext(2, rate, rate).decodeAudioData(b))
     .catch((error: unknown) => {
-      sound = undefined
+      if (loaded?.buffer === buffer) loaded = undefined
       throw error
     })
-  return sound
+  loaded = { track, buffer }
+  return buffer
 }
 // Compose the preview and export from the same sample clock. A bounded buffer
 // keeps the full bet log playable even when it runs for many minutes.
 export class Score {
   private readonly times: number[]
   private readonly cues: { at: number; side: number; accent: boolean }[] = []
-  constructor(readonly p: Plan, readonly music: AudioBuffer) {
+  constructor(
+    readonly p: Plan,
+    readonly music: AudioBuffer | undefined,
+    effects: boolean
+  ) {
+    if (!effects) {
+      this.times = []
+      return
+    }
     let last = -1
     for (const i of p.feed) {
       const accent = p.stars.has(i),
@@ -61,21 +75,22 @@ export class Score {
       cut = len - 5
     for (let j = 0; j < 2; j++) {
       const a = b.getChannelData(j),
-        src = this.music.getChannelData(j)
-      for (let i = 0; i < a.length; i++) {
-        const k = i + Math.round(start * rate),
-          t = k / rate
-        const pos = k % (32 * rate),
-          sec = pos / rate
-        const blend = clamp((t - cut + 0.18) / 0.23)
-        const tail = src[k + (37 - len) * rate] || 0
-        const v =
-          (src[pos] || 0) *
-            Math.min(1, (32 - sec) * 7, sec * 19) *
-            (1 - blend) +
-          tail * blend
-        a[i] = v * 0.865 * Math.min(1, (len - t) * 4)
-      }
+        src = this.music?.getChannelData(j)
+      if (src)
+        for (let i = 0; i < a.length; i++) {
+          const k = i + Math.round(start * rate),
+            t = k / rate
+          const pos = k % (32 * rate),
+            sec = pos / rate
+          const blend = clamp((t - cut + 0.18) / 0.23)
+          const tail = src[k + (37 - len) * rate] || 0
+          const v =
+            (src[pos] || 0) *
+              Math.min(1, (32 - sec) * 7, sec * 19) *
+              (1 - blend) +
+            tail * blend
+          a[i] = v * 0.865 * Math.min(1, (len - t) * 4)
+        }
       for (
         let c = upper(this.times, start - 1.5);
         c < this.cues.length && this.times[c] < start + n;
@@ -113,8 +128,8 @@ export class Score {
     return b
   }
 }
-export async function score(p: Plan) {
-  return new Score(p, await getMusic())
+async function score(p: Plan, sound: Sound) {
+  return new Score(p, await getMusic(sound.track), sound.effects)
 }
 export class Player {
   ctx?: AudioContext
@@ -132,13 +147,13 @@ export class Player {
     void this.ctx?.close()
     this.ctx = undefined
   }
-  async begin(p: Plan, at: () => number, playing: () => boolean) {
+  async begin(p: Plan, sound: Sound, at: () => number, playing: () => boolean) {
     this.stop()
     const ticket = this.token
     this.ctx ??= new AudioContext({ sampleRate: rate })
     const ctx = this.ctx
     await ctx.resume()
-    const track = await score(p)
+    const track = await score(p, sound)
     if (ticket !== this.token || !playing()) return
     const offset = at(),
       anchor = ctx.currentTime
@@ -175,11 +190,12 @@ export async function encode(
   p: Plan,
   style: Style,
   fps: number,
-  audible: boolean,
+  sound: Sound,
   name: string,
   signal: AbortSignal,
   progress: (pct: number, c: HTMLCanvasElement) => void
 ) {
+  const audible = sound.track !== 'none' || sound.effects
   if (typeof VideoEncoder === 'undefined')
     throw Error(
       'MP4 export needs WebCodecs. Open this market in a recent desktop version of Chrome or Edge.'
@@ -232,9 +248,21 @@ export async function encode(
       ).supported)
   )
     throw Error(
-      'This browser cannot encode AAC. Turn off the soundtrack or try Chrome on Windows or macOS.'
+      'This browser cannot encode AAC. Disable music and trade sounds or try Chrome on Windows or macOS.'
     )
-  const mix = audible ? await score(p) : null
+  // Keep the encoder out of the editor's initial download. The file picker
+  // above still runs within the user's original click.
+  const {
+    AudioBufferSource,
+    BufferTarget,
+    CanvasSource,
+    Mp4OutputFormat,
+    Output,
+    StreamTarget,
+  } = await import('mediabunny')
+  signal.throwIfAborted()
+  const mix = audible ? await score(p, sound) : null
+  signal.throwIfAborted()
   const file = await handle?.createWritable()
   const target = file
     ? new StreamTarget(

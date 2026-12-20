@@ -6,6 +6,7 @@ import {
   tape,
   num,
   valid,
+  type Answer,
   type Market,
   type Bet,
   type Tape,
@@ -16,6 +17,19 @@ export type Source = {
   bets: Bet[]
   data: Tape
   options: ReturnType<typeof choices>
+}
+// Before history arrives, the editor can offer the answers on the market
+// page. Only answers with public executions can have an individual replay.
+export function replayView(
+  answers: Pick<Answer, 'id' | 'text'>[],
+  board: boolean,
+  requested: string | undefined,
+  initialAnswer?: string
+) {
+  const id = requested ?? (board ? '' : initialAnswer)
+  const match = answers.find((a) => a.id === id)
+  const answer = match ?? (board ? undefined : answers[0])
+  return { answer, unavailable: !!requested && !match }
 }
 type Progress = (v: string) => void
 const api = getApiUrl('v0/')

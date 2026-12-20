@@ -5,6 +5,8 @@ import { palette, presets } from './themes'
 import { canCreateReplay } from './eligible'
 import {
   assertMarket,
+  impactLabel,
+  impactOdds,
   choices,
   makePlan,
   priceLabel,
@@ -14,7 +16,7 @@ import {
   type Market,
   type Bet,
 } from './model'
-import { historyBets } from './market'
+import { historyBets, replayView } from './market'
 const m: Market = {
   id: 'a',
   question: 'Will the expedition reach the summit?',
@@ -465,7 +467,7 @@ test('theme settings are independent and never change the side colors', () => {
     const initial = palette(preset)
     const changed = palette({
       ...preset,
-      accent: 'Rose',
+      accent: preset.accent === 'Indigo' ? 'Amber' : 'Indigo',
       backdrop: 'Plain',
       type: 'Modern',
     })
@@ -515,4 +517,75 @@ test('a returning trader has a slot at both ends of their move even in a crowded
     ['x', 'y']
   )
   assert.ok(rows.every((f) => f.rows.every((r) => r.people.length <= 7)))
+})
+
+test('studio preserves the chosen answer when the fetched list changes order', () => {
+  const reversed = [...answers].reverse()
+  assert.equal(replayView(answers, true, undefined, 'x').answer, undefined)
+  assert.equal(replayView(answers, true, 'y').answer?.id, 'y')
+  assert.equal(replayView(reversed, true, 'y').answer?.id, 'y')
+  assert.deepEqual(replayView([answers[0]], true, 'y'), {
+    answer: undefined,
+    unavailable: true,
+  })
+  assert.equal(replayView(answers, false, undefined, 'x').answer?.id, 'x')
+  assert.equal(replayView(answers, false, 'z', 'x').answer?.id, 'z')
+})
+test('impact uses the individual order even when a larger opposite trade follows in the same millisecond', () => {
+  const t = tape(m, [
+    bet(1, { probBefore: 0.32, probAfter: 0.4 }),
+    bet(2, {
+      createdTime: 1000,
+      outcome: 'NO',
+      probBefore: 0.4,
+      probAfter: 0.29,
+    }),
+  ])
+  assert.equal(t.trades[0].price, 0.29)
+  assert.equal(impactLabel(t.trades[0].impact!), '↑ 8 pts')
+  assert.equal(impactLabel(t.trades[1].impact!), '↓ 11 pts')
+  assert.equal(impactLabel({ before: 0.35, after: 0.25 }), '↓ 10 pts')
+  assert.equal(impactLabel({ before: 0.12, after: 0.120005 }), '↑ <0.01 pts')
+})
+test('only unambiguous initial fills get a quote move, including sales', () => {
+  const t = tape(m, [
+    bet(1, {
+      fills: [
+        { timestamp: 1000, amount: 4, shares: 8 },
+        { timestamp: 5500, amount: 6, shares: 12 },
+      ],
+    }),
+    bet(2, { shares: -40, amount: -20, probBefore: 0.6, probAfter: 0.585 }),
+    bet(3, { probBefore: 0.4, probAfter: 0.4 }),
+    bet(4, { outcome: 'NO', probBefore: 0.4, probAfter: 0.5 }),
+    bet(6, { probBefore: NaN }),
+  ])
+  assert.deepEqual(
+    t.trades.map((e) => e.impact && impactLabel(e.impact)),
+    ['↑ 4 pts', '↓ 1.5 pts', undefined, undefined, undefined, undefined]
+  )
+  assert.equal(
+    tape({ ...m, outcomeType: 'STONK' }, [bet(1)]).trades[0].impact,
+    undefined
+  )
+})
+
+test('taker legs timestamped before order creation share exactly one impact', () => {
+  const t = tape(m, [
+    bet(1, {
+      fills: [
+        { timestamp: 998, amount: 4, shares: 8 },
+        { timestamp: 999, amount: 6, shares: 12 },
+      ],
+      probBefore: 0.703,
+      probAfter: 0.779,
+    }),
+  ])
+  assert.equal(t.trades.length, 1)
+  const trade = t.trades[0]
+  assert.equal(trade.time, 1000)
+  assert.equal(trade.price, 0.779)
+  assert.equal(impactOdds(trade.impact!), '70.3% → 77.9%')
+  assert.equal(impactLabel(trade.impact!), '↑ 7.6 pts')
+  assert.equal(impactOdds({ before: 0.8003, after: 0.80031 }), 'YES chance')
 })

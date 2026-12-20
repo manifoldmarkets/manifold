@@ -3,6 +3,8 @@ import {
   lerp,
   num,
   priceLabel,
+  impactLabel,
+  impactOdds,
   upper,
   totalTraders,
   type Plan,
@@ -53,34 +55,44 @@ export type Style = {
   private: boolean
   showFeed: boolean
 }
-export class Picture {
-  p: Plan
+// Shared by the immediate title preview and the full replay. Drawing a
+// preview never requires simulated trades or an incomplete playback plan.
+export class ReplayArt {
   c: CanvasRenderingContext2D
-  style: Style
   colors: ReturnType<typeof palette>
-  boardT: number[]
-  labels = new Map<string, string>()
-  feedT: number[]
-  snapT: number[]
-  nameIds: Map<string, number>
-  discs = new Map<
-    string,
-    { im: HTMLCanvasElement | undefined; canvas: HTMLCanvasElement }
-  >()
   layout = new Map<string, { sz: number; lines: string[] }>()
-  constructor(canvas: HTMLCanvasElement, p: Plan, style: Style) {
+  constructor(canvas: HTMLCanvasElement, readonly style: Style) {
     this.c = canvas.getContext('2d', { alpha: false })!
-    this.p = p
-    this.style = style
     this.colors = palette(style.theme)
-    this.boardT = p.board?.map((s) => s.at) ?? []
-    for (const a of p.tape.market.answers ?? [])
-      this.labels.set(a.id, answerLabel(a))
-    this.feedT = p.feed.map((i) => p.moments[i])
-    this.snapT = p.snaps.map((s) => s.at)
-    this.nameIds = new Map(
-      [...new Set(p.tape.trades.map((t) => t.uid))].map((id, i) => [id, i + 1])
-    )
+  }
+  background() {
+    const c = this.c
+    c.scale(c.canvas.width / 1080, c.canvas.height / 1350)
+    c.lineCap = 'round'
+    c.lineJoin = 'round'
+    c.fillStyle = this.colors.paper
+    c.fillRect(0, 0, 1080, 1350)
+    const { backdrop } = this.style.theme
+    if (backdrop === 'Glow') {
+      const g = c.createRadialGradient(1110, -70, 0, 1110, -70, 1090)
+      g.addColorStop(0, this.colors.accent + '20')
+      g.addColorStop(1, this.colors.accent + '00')
+      c.fillStyle = g
+      c.fillRect(0, 0, 1080, 1350)
+    } else if (backdrop === 'Grid') {
+      this.with(0.055, () => {
+        c.strokeStyle = this.colors.slate
+        c.lineWidth = 1
+        c.beginPath()
+        for (let i = 0; i < 1350; i += 60) {
+          c.moveTo(i, 0)
+          c.lineTo(i, 1350)
+          c.moveTo(0, i)
+          c.lineTo(1080, i)
+        }
+        c.stroke()
+      })
+    }
   }
   set(sz: number, w: number, serif = false, tracking = -0.036) {
     const classic = serif && this.style.theme.type === 'Serif'
@@ -211,6 +223,115 @@ export class Picture {
     this.line(64, 119, 1016, 119, rule, 2)
     this.line(64, 119, 141, 119, accent, 4)
   }
+  dial(dt: number) {
+    const c = this.c
+    c.shadowColor = '#25328f29'
+    c.shadowBlur = 39
+    c.shadowOffsetY = 23
+    this.dot(0, 0, 187, this.colors.dial)
+    c.shadowColor = 'transparent'
+    c.lineWidth = 3
+    c.strokeStyle = this.colors.rule
+    c.beginPath()
+    c.arc(0, 0, 173, 0, tau)
+    c.stroke()
+    for (let i = 0; i < 72; i++) {
+      const h = tau * (i / 72) + 0.065 * dt,
+        s = i % 6 === 0 ? 144 : 155
+      this.line(
+        s * Math.cos(h),
+        s * Math.sin(h),
+        161 * Math.cos(h),
+        161 * Math.sin(h),
+        this.colors.rule,
+        i % 6 ? 1.6 : 3
+      )
+    }
+  }
+  heading(head: string, a?: string) {
+    this.title(head, a ? 247 : 272, a ? 69 : 82, 3, 931, true)
+    if (a) this.text(a, 540, 407, 39, this.colors.accent, 624, 'center', 916)
+  }
+  draft(
+    question: string,
+    createdTime: number,
+    traders: number,
+    answer?: string
+  ) {
+    const { c, colors } = this
+    c.save()
+    this.background()
+    this.header('Market replay')
+    this.heading(this.style.title || question, answer)
+    c.save()
+    c.translate(540, answer ? 718 : 691)
+    c.beginPath()
+    c.ellipse(0, 0, 422, 192, -0.24, 0, tau)
+    c.lineWidth = 2
+    c.strokeStyle = colors.rule
+    c.stroke()
+    for (let i = 0; i < 18; i++) {
+      const angle = (tau * i) / 18 + 0.29
+      const x = 422 * Math.cos(angle),
+        y = 192 * Math.sin(angle)
+      this.dot(
+        x * Math.cos(-0.24) - y * Math.sin(-0.24),
+        y * Math.cos(-0.24) + x * Math.sin(-0.24),
+        9 + 6 * (1 + Math.sin(angle)),
+        i % 3 === 0 ? colors.accent : colors.rule
+      )
+    }
+    this.dial(0)
+    this.mark(0, 0, 209, colors.accent)
+    c.restore()
+    this.text(
+      num(traders) + (traders === 1 ? ' trader' : ' traders'),
+      540,
+      1094,
+      80,
+      colors.ink,
+      592,
+      'center',
+      940
+    )
+    this.text(
+      'Opened ' + day(createdTime),
+      540,
+      1182,
+      47,
+      colors.slate,
+      470,
+      'center',
+      927
+    )
+    this.cap('Theme preview', 540, 1280, 26, colors.accent, 'center')
+    c.restore()
+  }
+}
+
+export class Picture extends ReplayArt {
+  p: Plan
+  boardT: number[]
+  labels = new Map<string, string>()
+  feedT: number[]
+  snapT: number[]
+  nameIds: Map<string, number>
+  discs = new Map<
+    string,
+    { im: HTMLCanvasElement | undefined; canvas: HTMLCanvasElement }
+  >()
+  constructor(canvas: HTMLCanvasElement, p: Plan, style: Style) {
+    super(canvas, style)
+    this.p = p
+    this.boardT = p.board?.map((s) => s.at) ?? []
+    for (const a of p.tape.market.answers ?? [])
+      this.labels.set(a.id, answerLabel(a))
+    this.feedT = p.feed.map((i) => p.moments[i])
+    this.snapT = p.snaps.map((s) => s.at)
+    this.nameIds = new Map(
+      [...new Set(p.tape.trades.map((t) => t.uid))].map((id, i) => [id, i + 1])
+    )
+  }
   handle(id: string) {
     return this.style.private
       ? 'Trader ' + num(this.nameIds.get(id) ?? 0)
@@ -319,9 +440,7 @@ export class Picture {
     const ids = p.selected.slice(0, 23),
       y = a ? 718 : 691
     const mt = closing ? p.tape.trades.at(-1)!.time : p.tape.trades[0].time
-    this.title(head, a ? 247 : 272, a ? 69 : 82, 3, 931, true)
-    if (a)
-      this.text(a.text, 540, 407, 39, this.colors.accent, 624, 'center', 916)
+    this.heading(head, a?.text)
     const orbit = (front: boolean) => {
       ids.forEach((id, i) => {
         const angle = (i / ids.length) * tau + 0.37 * dt + 0.31
@@ -341,28 +460,7 @@ export class Picture {
     c.translate(540, y)
     const b = 0.995 + 0.017 * Math.cos(dt * 2.8)
     c.scale(b, b)
-    c.shadowColor = '#25328f29'
-    c.shadowBlur = 39
-    c.shadowOffsetY = 23
-    this.dot(0, 0, 187, this.colors.dial)
-    c.shadowColor = 'transparent'
-    c.lineWidth = 3
-    c.strokeStyle = this.colors.rule
-    c.beginPath()
-    c.arc(0, 0, 173, 0, tau)
-    c.stroke()
-    for (let i = 0; i < 72; i++) {
-      const h = tau * (i / 72) + 0.065 * dt,
-        s = i % 6 === 0 ? 144 : 155
-      this.line(
-        s * Math.cos(h),
-        s * Math.sin(h),
-        161 * Math.cos(h),
-        161 * Math.sin(h),
-        this.colors.rule,
-        i % 6 ? 1.6 : 3
-      )
-    }
+    this.dial(dt)
     c.beginPath()
     c.arc(
       0,
@@ -528,6 +626,12 @@ export class Picture {
       )
     }
   }
+  signature(y: number, caption?: string) {
+    const { accent, slate } = this.colors
+    this.mark(89, y - 10, 47, accent)
+    this.text('manifold.markets', 122, y, 35, accent, 660, 'left', 277)
+    if (caption) this.cap(caption, 1013, y - 2, 21, slate, 'right', 522)
+  }
   graph(t: number, idx: number, quote: number, y: number) {
     const c = this.c,
       p = this.p
@@ -554,6 +658,9 @@ export class Picture {
       if (idx >= p.swing.to)
         this.line(last, y0 - 108, last, y0, this.colors.accent + '54', 1.2)
     }
+    this.with(0.12, () =>
+      this.mark((x0 + x1) / 2, y0 - 55, 122, this.colors.accent)
+    )
     const path = new Path2D()
     path.moveTo(x0, y0 - p.tape.open * 108)
     for (const [u, q] of p.path) {
@@ -662,7 +769,7 @@ export class Picture {
       const size =
         it.r + 24 * spotlight + (hero ? Math.min(23, it.r * 0.78) * it.h : 0)
       const rim = spotlight > 0.01 ? 14 : hero ? 5 : 0
-      const cy = clamp(it.y, 578 + size + rim, 862 - size - rim)
+      const cy = clamp(it.y, 578 + size + rim, 850 - size - rim)
       if (hero) {
         const col = it.sign === 1 ? this.colors.yes : this.colors.no
         let x = it.ox,
@@ -806,28 +913,45 @@ export class Picture {
     const j = upper(this.feedT, t) - 1
     const strike = j >= 0 && p.stars.has(p.feed[j])
     this.line(64, 905, 1016, 905, this.colors.rule, 2)
-    if (strike) {
-      const e = ts[p.feed[j]]
-      this.cap(
-        (e.amount < 0 ? 'Large sale' : 'Large bet') + '   ·   Play money',
-        65,
-        961,
-        26,
-        this.colors.accent
-      )
+    this.signature(961)
+    const impact = strike ? ts[p.feed[j]].impact : undefined
+    if (impact) {
+      const up = impact.after > impact.before
+      const enter = clamp(pop(t - this.feedT[j], 190, 22, 1))
+      this.with(enter, () => {
+        this.text(
+          impactOdds(impact),
+          412,
+          961,
+          32,
+          this.colors.ink,
+          576,
+          'left',
+          192
+        )
+        this.text(
+          impactLabel(impact),
+          617,
+          961 + (up ? 10 : -10) * (1 - enter),
+          35,
+          up ? this.colors.yes : this.colors.no,
+          705,
+          'left',
+          160
+        )
+      })
     } else
       this.cap(
-        (p.feed.length < ts.length ? 'Selected trades' : 'Bet log') +
-          '   ·   Play money',
-        65,
-        961,
-        24,
+        p.feed.length < ts.length ? 'Selected trades' : 'Bet log',
+        589,
+        958,
+        23,
         this.colors.slate,
-        'left',
-        594
+        'center',
+        315
       )
     const count = num(idx + 1) + ' / ' + num(ts.length)
-    this.text(count, 1012, 961, 33, this.colors.ink, 565, 'right', 510)
+    this.text(count, 1012, 961, 33, this.colors.ink, 565, 'right', 217)
     c.save()
     c.beginPath()
     c.rect(45, 982, 982, 270)
@@ -842,9 +966,11 @@ export class Picture {
       for (let back = 3; back >= 0; back--) {
         if (j < back) continue
         const e = ts[p.feed[j - back]]
-        const y = 1187 - 74 * back + 74 * (1 - f) - (back > 0 ? L * 17 : 0)
+        // Each new order enters below the header, pushing older trades
+        // down through the fade at the bottom of the log.
+        const y = 1045 + 74 * back - 74 * (1 - f) + (back > 0 ? L * 17 : 0)
         const alpha =
-          clamp((y - 967) / 142) *
+          clamp((1265 - y) / 142) *
           (back === 0 ? clamp(f * 1.3) : 1) *
           (back > 0 ? 0.77 - 0.15 * L : 1)
         this.tapeRow(e, y, back === 0 ? L : 0, alpha)
@@ -901,6 +1027,9 @@ export class Picture {
         155
       )
       this.cap('UTC', 662, 341, 27, this.colors.slate, 'right', 69)
+      this.with(0.061, () =>
+        this.mark(514, this.style.showFeed ? 602 : 755, 336, this.colors.accent)
+      )
       drawBoard(this, p.board, t, upper(this.boardT, t) - 1, ease)
       if (this.style.showFeed) this.feed(t, idx)
       else
@@ -1002,7 +1131,7 @@ export class Picture {
           ? 'All holders counted · Selected profiles'
           : 'Trader positions',
         540,
-        889,
+        888,
         20,
         this.colors.slate,
         'center'
@@ -1018,15 +1147,11 @@ export class Picture {
         590,
         'center'
       )
-      this.cap(
+      this.signature(
+        1230,
         p.tape.count > p.selected.length
           ? 'All holders counted · Selected profiles'
-          : 'Trader positions',
-        540,
-        1230,
-        26,
-        this.colors.slate,
-        'center'
+          : 'Trader positions'
       )
     }
     this.ticks(t, 1301)
@@ -1035,38 +1160,15 @@ export class Picture {
     const p = this.p,
       c = this.c
     c.save()
-    c.scale(c.canvas.width / 1080, c.canvas.height / 1350)
-    c.lineCap = 'round'
-    c.lineJoin = 'round'
-    c.fillStyle = this.colors.paper
-    c.fillRect(0, 0, 1080, 1350)
-    const { backdrop } = this.style.theme
-    if (backdrop === 'Glow') {
-      const g = c.createRadialGradient(1110, -70, 0, 1110, -70, 1090)
-      g.addColorStop(0, this.colors.accent + '20')
-      g.addColorStop(1, this.colors.accent + '00')
-      c.fillStyle = g
-      c.fillRect(0, 0, 1080, 1350)
-    } else if (backdrop === 'Grid') {
-      this.with(0.055, () => {
-        c.strokeStyle = this.colors.slate
-        c.lineWidth = 1
-        c.beginPath()
-        for (let i = 0; i < 1350; i += 60) {
-          c.moveTo(i, 0)
-          c.lineTo(i, 1350)
-          c.moveTo(0, i)
-          c.lineTo(1080, i)
-        }
-        c.stroke()
-      })
-    }
+    this.background()
     const i = upper(p.moments, t) - 1
     const start = ease((t - p.start + 0.6) / 0.52),
       end = ease((t - p.end) / 0.54)
     const turn = p.swing && i >= p.swing.from && i <= p.swing.to
     this.header(
-      start < 0.52 || end > 0.44
+      start < 0.52
+        ? 'Play-money market'
+        : end > 0.44
         ? 'Market replay'
         : turn
         ? p.swing!.duration + '  /  Price swing'

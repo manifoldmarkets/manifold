@@ -60,6 +60,7 @@ export type Bet = Pick<
 export type Trade = {
   answerId?: string
   movement?: number
+  impact?: { before: number; after: number }
   time: number
   uid: string
   side: number
@@ -239,6 +240,44 @@ export function choices(m: Market, bets: Bet[]) {
     .filter((o) => o.n > 0)
     .sort((a, b) => b.n - a.n)
 }
+// A limit order can fill hours after it was placed. Its stored probability
+// pair belongs to the initial execution only. A later fill (or a trade
+// sharing its timestamp) must never inherit that move.
+function initialImpact(m: Market, b: Bet, time: number, shares: number) {
+  if (
+    m.outcomeType === 'PSEUDO_NUMERIC' ||
+    m.outcomeType === 'STONK' ||
+    b.createdTime !== time ||
+    !prob(b.probBefore) ||
+    !prob(b.probAfter)
+  )
+    return
+  const delta = b.probAfter - b.probBefore
+  if (
+    Math.abs(delta) < 1e-10 ||
+    Math.sign(delta) !== Math.sign(shares) * (b.outcome === 'YES' ? 1 : -1)
+  )
+    return
+  return { before: b.probBefore, after: b.probAfter }
+}
+
+// Use extra digits for small moves to avoid displaying two identical odds.
+export function impactOdds({ before, after }: NonNullable<Trade['impact']>) {
+  const decimals = Math.abs(after - before) < 0.01 ? 2 : 1
+  const fmt = (p: number) => Number((100 * p).toFixed(decimals)) + '%'
+  const a = fmt(before),
+    b = fmt(after)
+  return a === b ? 'YES chance' : a + ' → ' + b
+}
+export function impactLabel({ before, after }: NonNullable<Trade['impact']>) {
+  const pts = Math.abs(after - before) * 100
+  const value =
+    pts < 0.01 ? '<0.01' : pts.toFixed(pts < 1 ? 2 : 1).replace(/\.?0+$/, '')
+  return (
+    (after > before ? '↑ ' : '↓ ') + value + (value === '1' ? ' pt' : ' pts')
+  )
+}
+
 export function hasBoard(m: Market) {
   return m.outcomeType === 'MULTIPLE_CHOICE' && (m.answers?.length ?? 0) > 1
 }
@@ -304,10 +343,13 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     for (const f of ok
       ? fills
       : [{ timestamp: b.createdTime, amount: b.amount, shares: b.shares }]) {
-      const e = group.get(f.timestamp) ?? { shares: 0, amount: 0 }
+      // computeFill timestamps taker legs before new-bet stamps the order.
+      // Treat those legs as one execution, preserving later maker fills.
+      const at = Math.max(b.createdTime, f.timestamp)
+      const e = group.get(at) ?? { shares: 0, amount: 0 }
       e.shares += f.shares
       e.amount += f.amount
-      group.set(f.timestamp, e)
+      group.set(at, e)
     }
     for (const [time, f] of group)
       if (Math.abs(f.shares) > 1e-8 && Math.abs(f.amount) > 1e-8)
@@ -316,6 +358,10 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
           ...f,
           uid: b.userId,
           answerId: b.answerId,
+          impact:
+            fills.length && !ok
+              ? undefined
+              : initialImpact(m, b, time, f.shares),
           side: b.outcome === 'YES' ? 1 : -1,
           price: 0,
         })

@@ -6,18 +6,32 @@ import {
   ShareIcon,
 } from '@heroicons/react/outline'
 import { PauseIcon, PlayIcon } from '@heroicons/react/solid'
-import type { Contract } from 'common/contract'
+import { isMultiCpmm, type Contract } from 'common/contract'
 import { getShareUrl } from 'common/util/share'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Button } from 'web/components/buttons/button'
 import { useUser } from 'web/hooks/use-user'
 import { copyToClipboard } from 'web/lib/util/copy'
 import { palette, presets, type Theme } from './themes'
 import { answerLabel, capacity } from './leaderboard'
-import { encode, Player } from './film'
-import { clearPortraits, loadMarket, portraits, type Source } from './market'
+import { encode, Player, music, trackUrl, type Sound, type Track } from './film'
+import {
+  replayView,
+  clearPortraits,
+  loadMarket,
+  portraits,
+  type Source,
+} from './market'
 import { clamp, makePlan, num, priceLabel, tape, type Plan } from './model'
-import { amount, day, formatTime, Picture, type Style } from './picture'
+import {
+  amount,
+  day,
+  formatTime,
+  Picture,
+  ReplayArt,
+  type Style,
+} from './picture'
 
 const clock = (n: number) =>
   Math.floor(n / 60) + ':' + String(Math.floor(n) % 60).padStart(2, '0')
@@ -83,27 +97,15 @@ export default function ReplayEditor({
         <FilmIcon className="text-primary-600 h-6 w-6" aria-hidden />
         <h2 className="text-ink-1000 text-xl font-semibold">Create replay</h2>
       </div>
-      {source ? (
-        <Studio source={source} link={link} />
-      ) : (
-        <div className="flex min-h-[18rem] flex-col items-center justify-center gap-3 px-4 text-center">
-          <h3 className="max-w-md font-medium">{contract.question}</h3>
-          {error ? (
-            <>
-              <p role="alert" className="text-scarlet-600 text-sm">
-                {error}
-              </p>
-              <Button onClick={() => retry((n) => n + 1)} size="sm">
-                Try again
-              </Button>
-            </>
-          ) : (
-            <p role="status" className="text-ink-600 text-sm">
-              {status}
-            </p>
-          )}
-        </div>
-      )}
+      <Studio
+        contract={contract}
+        source={source}
+        link={link}
+        initialAnswer={initialAnswer}
+        status={status}
+        importError={error}
+        retry={() => retry((n) => n + 1)}
+      />
     </section>
   )
 }
@@ -121,9 +123,9 @@ function poster(p: Plan) {
 }
 
 function usePreview(
-  plan: Plan,
+  plan: Plan | undefined,
   style: Style,
-  sound: boolean,
+  sound: Sound,
   onError: (msg: string) => void
 ) {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -151,7 +153,12 @@ function usePreview(
     setPlaying(false)
   }, [])
   useEffect(() => {
-    if (!canvas.current) return
+    if (!plan || !canvas.current) {
+      pause()
+      previous.current = undefined
+      picture.current = undefined
+      return
+    }
     if (previous.current !== plan) {
       pause()
       initial.current = true
@@ -171,12 +178,14 @@ function usePreview(
   )
   useEffect(() => () => audio.current?.close(), [])
   const seek = (t: number) => {
+    if (!plan) return
     pause()
     initial.current = false
     at.current = clamp(t, 0, plan.length)
     redraw()
   }
   const play = () => {
+    if (!plan) return
     if (playing) {
       pause()
       return
@@ -185,11 +194,12 @@ function usePreview(
     initial.current = false
     const start = performance.now() - at.current * 1000
     setPlaying(true)
-    if (sound) {
+    if (sound.track !== 'none' || sound.effects) {
       const player = (audio.current ??= new Player())
       void player
         .begin(
           plan,
+          sound,
           () => at.current,
           () => !!picture.current
         )
@@ -227,18 +237,7 @@ function ThemePicker({
 }) {
   return (
     <div>
-      <div className="mb-1.5 flex items-center justify-between">
-        <span className="font-medium">Theme</span>
-        <button
-          type="button"
-          className="text-primary-600 text-xs hover:underline"
-          onClick={() =>
-            onChange(presets.find((v) => v.palette === theme.palette)!)
-          }
-        >
-          Reset theme
-        </button>
-      </div>
+      <div className="mb-1.5 font-medium">Theme</div>
       <div
         className="grid grid-cols-4 gap-2"
         role="group"
@@ -300,73 +299,43 @@ function ThemePicker({
           )
         })}
       </div>
-      <details className="text-ink-700 mt-2 text-xs">
-        <summary className="cursor-pointer font-medium">
-          Customize theme
-        </summary>
-        <div className="mt-2 grid grid-cols-3 gap-2">
-          <label>
-            Accent
-            <select
-              value={theme.accent}
-              className={field}
-              onChange={(e) =>
-                onChange({
-                  ...theme,
-                  accent: e.target.value as Theme['accent'],
-                })
-              }
-            >
-              {['Indigo', 'Ocean', 'Amber', 'Rose'].map((v) => (
-                <option key={v}>{v}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Title style
-            <select
-              value={theme.type}
-              className={field}
-              onChange={(e) =>
-                onChange({ ...theme, type: e.target.value as Theme['type'] })
-              }
-            >
-              {['Modern', 'Serif'].map((v) => (
-                <option key={v}>{v}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Backdrop
-            <select
-              value={theme.backdrop}
-              className={field}
-              onChange={(e) =>
-                onChange({
-                  ...theme,
-                  backdrop: e.target.value as Theme['backdrop'],
-                })
-              }
-            >
-              {['Plain', 'Glow', 'Grid'].map((v) => (
-                <option key={v}>{v}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-      </details>
     </div>
   )
 }
 
-function Studio({ source, link }: { source: Source; link: string }) {
-  const [answer, setAnswer] = useState(source.data.answer?.id ?? '')
+function Studio({
+  source,
+  contract,
+  link,
+  initialAnswer,
+  status,
+  importError,
+  retry,
+}: {
+  source?: Source
+  contract: Contract
+  link: string
+  initialAnswer?: string
+  status: string
+  importError: string
+  retry: () => void
+}) {
+  const [requested, setAnswer] = useState<string>()
+  const pendingAnswers = isMultiCpmm(contract) ? contract.answers : []
+  const options = source ? source.options.map((o) => o.a) : pendingAnswers
+  const board = source
+    ? !!source.data.book
+    : contract.outcomeType === 'MULTIPLE_CHOICE' && options.length > 1
+  const view = replayView(options, board, requested, initialAnswer)
+  const answer = view.answer?.id ?? ''
   const [cut, setCut] = useState('37')
   const [theme, setTheme] = useState<Theme>(presets[0])
   const [fps, setFps] = useState(60)
   const [showFeed, setFeed] = useState(true)
   const [identities, setIdentities] = useState(true)
-  const [sound, setSound] = useState(true)
+  const [sound, setSound] = useState<Sound>({ track: 'score', effects: true })
+  const sample = useRef<HTMLAudioElement>()
+  const [listening, setListening] = useState(false)
   const [title, setTitle] = useState('')
   const [extra, setExtra] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -384,7 +353,9 @@ function Studio({ source, link }: { source: Source; link: string }) {
   const all = cut === 'all'
   const data = useMemo(
     () =>
-      source.data.answer?.id === answer || !answer
+      !source
+        ? undefined
+        : source.data.answer?.id === answer || !answer
         ? source.data
         : tape(
             source.market,
@@ -394,10 +365,11 @@ function Studio({ source, link }: { source: Source; link: string }) {
     [source, answer]
   )
   const plan = useMemo(
-    () => makePlan(data, all ? 20 : Number(cut), all),
+    () => data && makePlan(data, all ? 20 : Number(cut), all),
     [data, cut, all]
   )
-  const { market, trades } = data
+  const market = source?.market ?? contract
+  const trades = data?.trades ?? []
   const style = useMemo(
     () => ({
       theme,
@@ -418,7 +390,71 @@ function Studio({ source, link }: { source: Source; link: string }) {
     play,
     seek,
   } = usePreview(plan, style, sound, setError)
-  const marks = [...plan.stars].slice(0, 4).sort((a, b) => a - b)
+  const marks = plan ? [...plan.stars].slice(0, 4).sort((a, b) => a - b) : []
+  const { question, createdTime, uniqueBettorCount } = contract
+  const answerText = view.answer?.text
+  useEffect(() => {
+    if (plan) return
+    let current = true
+    const paint = () => {
+      if (!current || !canvas.current) return
+      new ReplayArt(canvas.current, style).draft(
+        question,
+        createdTime,
+        uniqueBettorCount,
+        answerText
+      )
+    }
+    paint()
+    void loadTypeface().then(paint, () => undefined)
+    return () => {
+      current = false
+    }
+  }, [
+    plan,
+    style,
+    canvas,
+    question,
+    createdTime,
+    uniqueBettorCount,
+    answerText,
+  ])
+  const stopSample = () => {
+    sample.current?.pause()
+    sample.current = undefined
+    setListening(false)
+  }
+  useEffect(
+    () => () => {
+      sample.current?.pause()
+      sample.current = undefined
+    },
+    []
+  )
+  const listen = () => {
+    if (sample.current) {
+      stopSample()
+      return
+    }
+    if (sound.track === 'none') return
+    pause()
+    const el = new Audio(trackUrl(sound.track))
+    sample.current = el
+    setListening(true)
+    el.onended = () => {
+      if (sample.current === el) stopSample()
+    }
+    void el.play().catch(() => {
+      if (sample.current === el) {
+        stopSample()
+        setError('Could not play this soundtrack. Please try again.')
+      }
+    })
+  }
+  const playVideo = () => {
+    stopSample()
+    play()
+  }
   useEffect(() => {
     setFile(undefined)
     setSaved(false)
@@ -439,7 +475,7 @@ function Studio({ source, link }: { source: Source; link: string }) {
     return () => URL.revokeObjectURL(src)
   }, [file])
   useEffect(() => {
-    if (!identities) {
+    if (!plan || !identities) {
       setLoading(false)
       setNote('')
       return
@@ -482,7 +518,8 @@ function Studio({ source, link }: { source: Source; link: string }) {
     redraw()
   }
   const download = async () => {
-    if (job.current || loading) return
+    if (job.current || loading || !plan) return
+    stopSample()
     pause()
     const task = new AbortController()
     job.current = task
@@ -525,11 +562,12 @@ function Studio({ source, link }: { source: Source; link: string }) {
     }
   }
   const copyCaption = () => {
+    if (!plan) return
     const s = plan.swing
     const move = s
-      ? priceLabel(market, trades[s.from].price) +
+      ? priceLabel(plan.tape.market, trades[s.from].price) +
         ' to ' +
-        priceLabel(market, trades[s.to].price) +
+        priceLabel(plan.tape.market, trades[s.to].price) +
         ' in ' +
         s.duration +
         '.'
@@ -539,7 +577,7 @@ function Studio({ source, link }: { source: Source; link: string }) {
     copyToClipboard(
       [
         market.question,
-        data.answer?.text,
+        plan.tape.answer?.text,
         move,
         num(trades.length) +
           (trades.length === 1 ? ' trade' : ' trades') +
@@ -569,73 +607,105 @@ function Studio({ source, link }: { source: Source; link: string }) {
             width={1080}
             height={1350}
             ref={canvas}
-            aria-label={'Market replay of ' + market.question}
+            aria-label={
+              (plan ? 'Market replay of ' : 'Theme preview of ') +
+              (style.title || market.question)
+            }
             role="img"
-            onClick={rendering ? undefined : play}
-            className="aspect-[4/5] w-full max-w-[min(100%,34dvh)] cursor-pointer shadow-lg md:max-w-[min(100%,49dvh)]"
+            onClick={rendering || !plan ? undefined : playVideo}
+            className={
+              'aspect-[4/5] w-full max-w-[min(100%,34dvh)] shadow-lg md:max-w-[min(100%,49dvh)]' +
+              (plan ? ' cursor-pointer' : '')
+            }
           />
         </div>
-        <div className={row + ' mt-3 text-sm'}>
-          <button
-            className="bg-primary-600 hover:bg-primary-700 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white"
-            onClick={play}
-            disabled={rendering}
-            aria-label={playing ? 'Pause replay' : 'Play replay'}
-          >
-            {playing ? (
-              <PauseIcon className="h-5 w-5" />
-            ) : (
-              <PlayIcon className="h-5 w-5" />
-            )}
-          </button>
-          <button
-            onClick={() => seek(0)}
-            disabled={rendering}
-            aria-label="Back to start"
-            className="text-ink-600 hover:text-primary-600 p-1"
-          >
-            <RefreshIcon className="h-4 w-4" />
-          </button>
-          <input
-            className="accent-primary-600 min-w-0 flex-1 cursor-pointer"
-            ref={slider}
-            aria-label="Replay position"
-            type="range"
-            min="0"
-            max={plan.length}
-            step=".01"
-            onChange={(e) => seek(Number(e.target.value))}
-            disabled={rendering}
-          />
-          <span
-            className="text-ink-700 whitespace-nowrap text-xs tabular-nums"
-            ref={counter}
-          />
-        </div>
-        {(marks.length > 0 || plan.swing) && (
-          <div className="text-ink-500 mt-3 flex flex-wrap items-center gap-1.5 text-xs md:hidden">
-            Jump to
-            {marks.map((i) => (
+        {!plan ? (
+          importError ? (
+            <div className="mt-3 flex flex-col items-center gap-2 text-sm">
+              <p role="alert" className="text-scarlet-600">
+                {importError}
+              </p>
+              <Button onClick={retry} size="sm">
+                Try again
+              </Button>
+            </div>
+          ) : (
+            <div
+              className="text-ink-700 min-h-9 mt-3 flex items-center justify-center gap-2 text-sm tabular-nums"
+              role="status"
+            >
+              <LoadingIndicator
+                size="sm"
+                spinnerClassName="motion-reduce:animate-none"
+              />
+              {status}
+            </div>
+          )
+        ) : (
+          <>
+            <div className={row + ' mt-3 text-sm'}>
               <button
-                className="bg-canvas-100 text-ink-800 hover:bg-canvas-200 rounded px-2 py-1"
-                key={i}
+                className="bg-primary-600 hover:bg-primary-700 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white"
+                onClick={playVideo}
                 disabled={rendering}
-                title={day(trades[i].time)}
-                onClick={() => seek(plan.moments[i] + 0.45)}
+                aria-label={playing ? 'Pause replay' : 'Play replay'}
               >
-                {amount(trades[i].amount)}
+                {playing ? (
+                  <PauseIcon className="h-5 w-5" />
+                ) : (
+                  <PlayIcon className="h-5 w-5" />
+                )}
               </button>
-            ))}
-            {plan.swing && (
               <button
-                className="bg-primary-50 text-primary-700 hover:bg-primary-100 rounded px-2 py-1"
+                onClick={() => seek(0)}
                 disabled={rendering}
-                onClick={() => seek(plan.moments[plan.swing!.from] + 0.1)}
+                aria-label="Back to start"
+                className="text-ink-600 hover:text-primary-600 p-1"
               >
-                Price swing
+                <RefreshIcon className="h-4 w-4" />
               </button>
+              <input
+                className="accent-primary-600 min-w-0 flex-1 cursor-pointer"
+                ref={slider}
+                aria-label="Replay position"
+                type="range"
+                min="0"
+                max={plan.length}
+                step=".01"
+                onChange={(e) => seek(Number(e.target.value))}
+                disabled={rendering}
+              />
+              <span
+                className="text-ink-700 whitespace-nowrap text-xs tabular-nums"
+                ref={counter}
+              />
+            </div>
+            {(marks.length > 0 || plan.swing) && (
+              <div className="text-ink-500 mt-3 flex flex-wrap items-center gap-1.5 text-xs md:hidden">
+                Jump to
+                {marks.map((i) => (
+                  <button
+                    className="bg-canvas-100 text-ink-800 hover:bg-canvas-200 rounded px-2 py-1"
+                    key={i}
+                    disabled={rendering}
+                    title={day(trades[i].time)}
+                    onClick={() => seek(plan.moments[i] + 0.45)}
+                  >
+                    {amount(trades[i].amount)}
+                  </button>
+                ))}
+                {plan.swing && (
+                  <button
+                    className="bg-primary-50 text-primary-700 hover:bg-primary-100 rounded px-2 py-1"
+                    disabled={rendering}
+                    onClick={() => seek(plan.moments[plan.swing!.from] + 0.1)}
+                  >
+                    Price swing
+                  </button>
+                )}
+              </div>
             )}
-          </div>
+          </>
         )}
       </div>
       <div className="min-w-0 text-sm">
@@ -643,17 +713,23 @@ function Studio({ source, link }: { source: Source; link: string }) {
           {market.question}
         </h3>
         <div className="text-ink-600 hidden text-xs md:block">
-          {day(trades[0].time)}
-          {day(trades[0].time) !== day(trades.at(-1)!.time)
-            ? ' – ' + day(trades.at(-1)!.time)
-            : ''}{' '}
-          · {num(trades.length)} {trades.length === 1 ? 'trade' : 'trades'}
+          {plan ? (
+            <>
+              {day(trades[0].time)}
+              {day(trades[0].time) !== day(trades.at(-1)!.time)
+                ? ' – ' + day(trades.at(-1)!.time)
+                : ''}{' '}
+              · {num(trades.length)} {trades.length === 1 ? 'trade' : 'trades'}
+            </>
+          ) : (
+            'Customize your replay while the trades load.'
+          )}
         </div>
         <fieldset disabled={rendering} className="min-w-0 space-y-3 md:mt-4">
           <ThemePicker theme={theme} onChange={setTheme} />
-          {source.options.length > 0 && (
+          {options.length > 0 && (
             <label className="block font-medium">
-              {source.data.book ? 'Replay view' : 'Follow an answer'}
+              {board ? 'Replay view' : 'Follow an answer'}
               <select
                 value={answer}
                 onChange={(e) => {
@@ -662,10 +738,8 @@ function Studio({ source, link }: { source: Source; link: string }) {
                 }}
                 className={field}
               >
-                {source.data.book && (
-                  <option value="">All answers · Leaderboard</option>
-                )}
-                {source.options.map(({ a }) => (
+                {board && <option value="">All answers · Leaderboard</option>}
+                {options.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.text}
                   </option>
@@ -673,22 +747,186 @@ function Studio({ source, link }: { source: Source; link: string }) {
               </select>
             </label>
           )}
-          {data.book && data.book.answers.length > capacity && (
+          {source && view.unavailable && (
+            <p role="status" className="text-ink-600 text-xs">
+              No public trades for that answer. Showing{' '}
+              {board ? 'all answers' : view.answer?.text} instead.
+            </p>
+          )}
+          {board && pendingAnswers.length > capacity && (
             <p className="text-ink-600 text-xs">
-              All {data.book.answers.length} answers are ranked. The top three
-              stay on screen while the other ranks rotate.
-              {!all &&
+              All {pendingAnswers.length} answers are ranked. The top three stay
+              on screen while the other ranks rotate.
+              {plan &&
+                !all &&
                 plan.length > Number(cut) &&
                 ' Extended to ' +
                   clock(plan.length) +
                   ' so every answer appears.'}
             </p>
           )}
-          {(marks.length > 0 || plan.swing) && (
-            <details
-              className="border-ink-200 hidden border-y py-2 md:block"
-              open={!data.book}
+          <div className="grid grid-cols-5 gap-3">
+            <label className="col-span-3 font-medium">
+              Length
+              <select
+                className={field}
+                value={cut}
+                onChange={(e) => {
+                  setExtra(false)
+                  setCut(e.target.value)
+                }}
+              >
+                {[20, 37, 60].map((n) => (
+                  <option value={n} key={n}>
+                    {n}s highlights
+                  </option>
+                ))}
+                <option value="all">Every trade</option>
+              </select>
+            </label>
+            <label className="col-span-2 font-medium">
+              Frame rate
+              <select
+                value={fps}
+                className={field}
+                onChange={(e) => setFps(Number(e.target.value))}
+              >
+                <option value="60">60 fps</option>
+                <option value="30">30 fps</option>
+              </select>
+            </label>
+          </div>
+          <p className="text-ink-600 text-xs">
+            {!plan
+              ? all
+                ? 'Runtime depends on the number of trades.'
+                : 'Highlights slow down for large trades.'
+              : all
+              ? 'Every trade gets screen time. ' +
+                clock(plan.length) +
+                ' runtime.' +
+                (plan.length > 150 ? ' Saves directly to disk.' : '')
+              : showFeed
+              ? 'Showing ' +
+                num(plan.feed.length) +
+                ' of ' +
+                num(trades.length) +
+                ' entries. Large trades linger.'
+              : 'All trades count toward the replay.'}
+          </p>
+          <label className={row}>
+            Animated bet log
+            <input
+              type="checkbox"
+              className={toggle}
+              disabled={all}
+              checked={style.showFeed}
+              onChange={(e) => setFeed(e.target.checked)}
+            />
+          </label>
+          <label className={row}>
+            Public names and avatars
+            <input
+              type="checkbox"
+              className={toggle}
+              checked={identities}
+              onChange={(e) => setIdentities(e.target.checked)}
+            />
+          </label>
+          <div className="flex items-end gap-2">
+            <label className="min-w-0 flex-1 font-medium">
+              Soundtrack
+              <select
+                className={field}
+                value={sound.track}
+                onChange={(e) => {
+                  pause()
+                  stopSample()
+                  setSound({ ...sound, track: e.target.value as Track })
+                }}
+              >
+                {Object.entries(music).map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="border-ink-300 text-primary-600 hover:bg-canvas-100 flex h-[38px] w-24 items-center justify-center gap-1 rounded-lg border font-medium disabled:opacity-40"
+              onClick={listen}
+              disabled={sound.track === 'none'}
+              aria-label={
+                listening ? 'Stop soundtrack preview' : 'Listen to soundtrack'
+              }
             >
+              {listening ? (
+                <PauseIcon className="h-4 w-4" />
+              ) : (
+                <PlayIcon className="h-4 w-4" />
+              )}
+              {listening ? 'Stop' : 'Listen'}
+            </button>
+          </div>
+          <label className={row}>
+            Trade sounds
+            <input
+              type="checkbox"
+              className={toggle}
+              checked={sound.effects}
+              onChange={(e) => {
+                pause()
+                setSound({ ...sound, effects: e.target.checked })
+              }}
+            />
+          </label>
+          <details className="border-ink-200 border-t pt-3">
+            <summary className="text-ink-700 cursor-pointer font-medium">
+              Customize title and view details
+            </summary>
+            <label className="mt-3 block">
+              Film title
+              <input
+                className={field}
+                maxLength={160}
+                placeholder={market.question}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </label>
+            <p className="text-ink-600 mt-2 text-xs">
+              All times are UTC.{' '}
+              {board
+                ? 'Each profile follows its largest net YES position by shares. NO trades appear in the log. Up to ' +
+                  (identities ? 'seven' : 'five') +
+                  ' profiles fit per row.'
+                : 'Side counts include every account with a net position from public trades. Up to 72 profiles are shown.'}{' '}
+              Positions are estimates. Trades at the same instant can share a
+              quote.
+            </p>
+            {identities && (
+              <p className="text-ink-600 mt-2 text-xs">
+                {stats.total
+                  ? num(stats.found) +
+                    ' current avatars loaded for ' +
+                    num(stats.total) +
+                    ' accounts. '
+                  : ''}
+                Missing images use initials or numbers.
+              </p>
+            )}
+            {identities && stats.total > 280 && !loading && !extra && (
+              <button
+                className="text-primary-600 mt-2"
+                onClick={() => setExtra(true)}
+              >
+                Load more portraits (up to {num(stats.total - stats.found)})
+              </button>
+            )}
+          </details>
+          {plan && (marks.length > 0 || plan.swing) && (
+            <details className="border-ink-200 hidden border-y py-2 md:block">
               <summary className="cursor-pointer font-medium">
                 Jump to a moment
               </summary>
@@ -699,7 +937,7 @@ function Studio({ source, link }: { source: Source; link: string }) {
               {marks.map((i) => {
                 const trade = trades[i]
                 const side = trade.side > 0
-                const option = data.book?.answers.find(
+                const option = plan.tape.book?.answers.find(
                   (a) => a.id === trade.answerId
                 )
                 const label =
@@ -757,143 +995,25 @@ function Studio({ source, link }: { source: Source; link: string }) {
                     Price swing
                   </span>
                   <span>
-                    {priceLabel(market, trades[plan.swing.from].price)} →{' '}
-                    {priceLabel(market, trades[plan.swing.to].price)} in{' '}
-                    {plan.swing.duration}
+                    {priceLabel(
+                      plan.tape.market,
+                      trades[plan.swing.from].price
+                    )}{' '}
+                    →{' '}
+                    {priceLabel(plan.tape.market, trades[plan.swing.to].price)}{' '}
+                    in {plan.swing.duration}
                   </span>
                 </button>
               )}
             </details>
           )}
-          <div className="grid grid-cols-5 gap-3">
-            <label className="col-span-3 font-medium">
-              Length
-              <select
-                className={field}
-                value={cut}
-                onChange={(e) => {
-                  setExtra(false)
-                  setCut(e.target.value)
-                }}
-              >
-                {[20, 37, 60].map((n) => (
-                  <option value={n} key={n}>
-                    {n}s highlights
-                  </option>
-                ))}
-                <option value="all">Every trade</option>
-              </select>
-            </label>
-            <label className="col-span-2 font-medium">
-              Frame rate
-              <select
-                value={fps}
-                className={field}
-                onChange={(e) => setFps(Number(e.target.value))}
-              >
-                <option value="60">60 fps</option>
-                <option value="30">30 fps</option>
-              </select>
-            </label>
-          </div>
-          <p className="text-ink-600 text-xs">
-            {all
-              ? 'Every trade gets screen time. ' +
-                clock(plan.length) +
-                ' runtime.' +
-                (plan.length > 150 ? ' Saves directly to disk.' : '')
-              : showFeed
-              ? 'Showing ' +
-                num(plan.feed.length) +
-                ' of ' +
-                num(trades.length) +
-                ' entries. Large trades linger.'
-              : 'All trades count toward the replay.'}
-          </p>
-          <label className={row}>
-            Animated bet log
-            <input
-              type="checkbox"
-              className={toggle}
-              disabled={all}
-              checked={style.showFeed}
-              onChange={(e) => setFeed(e.target.checked)}
-            />
-          </label>
-          <label className={row}>
-            Public names and avatars
-            <input
-              type="checkbox"
-              className={toggle}
-              checked={identities}
-              onChange={(e) => setIdentities(e.target.checked)}
-            />
-          </label>
-          <label className={row}>
-            Music and trade sounds
-            <input
-              type="checkbox"
-              className={toggle}
-              checked={sound}
-              onChange={(e) => {
-                pause()
-                setSound(e.target.checked)
-              }}
-            />
-          </label>
-          <details className="border-ink-200 border-t pt-3">
-            <summary className="text-ink-700 cursor-pointer font-medium">
-              Customize title and view details
-            </summary>
-            <label className="mt-3 block">
-              Film title
-              <input
-                className={field}
-                maxLength={160}
-                placeholder={market.question}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-            </label>
-            <p className="text-ink-600 mt-2 text-xs">
-              All times are UTC.{' '}
-              {data.book
-                ? 'Each profile follows its largest net YES position by shares. NO trades appear in the log. Up to ' +
-                  (identities ? 'seven' : 'five') +
-                  ' profiles fit per row.'
-                : 'Side counts include every account with a net position from public trades. Up to ' +
-                  plan.selected.length +
-                  ' profiles are shown.'}{' '}
-              Positions are estimates. Trades at the same instant can share a
-              quote.
-            </p>
-            {identities && (
-              <p className="text-ink-600 mt-2 text-xs">
-                {stats.total
-                  ? num(stats.found) +
-                    ' current avatars loaded for ' +
-                    num(stats.total) +
-                    ' accounts. '
-                  : ''}
-                Missing images use initials or numbers.
-              </p>
-            )}
-            {identities && stats.total > 280 && !loading && !extra && (
-              <button
-                className="text-primary-600 mt-2"
-                onClick={() => setExtra(true)}
-              >
-                Load more portraits (up to {num(stats.total - stats.found)})
-              </button>
-            )}
-          </details>
         </fieldset>
         {error && (
           <div className="text-scarlet-600 mt-3" role="alert">
             {error}
           </div>
         )}
-        {loading && (
+        {plan && loading && (
           <div role="status" className={row + ' text-ink-600 mt-3 text-xs'}>
             <span>{note}</span>
             <button className="text-primary-600 shrink-0" onClick={skipImages}>
@@ -922,7 +1042,7 @@ function Studio({ source, link }: { source: Source; link: string }) {
           ) : (
             <Button
               className="w-full gap-2"
-              disabled={loading}
+              disabled={!plan || loading}
               color="indigo"
               onClick={download}
             >
@@ -952,8 +1072,13 @@ function Studio({ source, link }: { source: Source; link: string }) {
             </div>
           )}
           <p className="text-ink-500 mt-2 text-center text-xs">
-            1080 × 1350 · {clock(plan.length)} ·{' '}
-            {rendering ? 'Keep this window open' : 'Rendered in your browser'}
+            1080 × 1350 ·{' '}
+            {plan
+              ? clock(plan.length)
+              : all
+              ? 'Every trade'
+              : clock(Number(cut))}{' '}
+            · {rendering ? 'Keep this window open' : 'Rendered in your browser'}
           </p>
         </div>
       </div>

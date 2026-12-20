@@ -48,7 +48,7 @@ export function drawBoard(
   const duration = Math.min(0.32, (frames[j + 1]?.at ?? Infinity) - frame.at)
   const phase = clamp((t - frame.at) / duration)
   const u = ease(phase)
-  const bottom = pic.style.showFeed ? 852 : 1158
+  const bottom = pic.style.showFeed ? 842 : 1138
   const from = placeRows(prev, bottom)
   const to = placeRows(frame, bottom)
   pic.cap(
@@ -148,13 +148,10 @@ export function drawBoard(
       pic.dot(x, y, r + 4 * h, colors.series[b.color % colors.series.length])
     pic.face(uid, x, y, r)
   }
-  pic.cap(
-    (frame.total > capacity ? num(frame.total) + ' answers   ·   ' : '') +
-      'Profiles by largest YES position',
-    540,
-    bottom + 36,
-    21,
-    colors.slate,
-    'center'
-  )
+  const caption =
+    (frame.total > capacity ? num(frame.total) + ' answers · ' : '') +
+    'Profiles by largest YES position'
+  if (pic.style.showFeed)
+    pic.cap(caption, 540, bottom + 46, 21, colors.slate, 'center')
+  else pic.signature(bottom + 47, caption)
 }
