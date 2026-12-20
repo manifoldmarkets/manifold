@@ -1,6 +1,7 @@
 import { answerLabel, capacity, type BoardFrame } from './leaderboard'
 import { crossingRadius } from './holders'
 import { clamp, lerp, num, priceLabel } from './model'
+import { eventOdds, type ChartEvent } from './chart-events'
 import type { Picture } from './picture'
 
 const placeRows = (frame: BoardFrame, bottom: number) => {
@@ -55,7 +56,8 @@ export function drawBoard(
   frames: BoardFrame[],
   t: number,
   index: number,
-  ease: (v: number) => number
+  ease: (v: number) => number,
+  event?: ChartEvent
 ) {
   const { colors } = pic
   const j = Math.max(0, index)
@@ -64,7 +66,7 @@ export function drawBoard(
   const duration = Math.min(0.32, (frames[j + 1]?.at ?? Infinity) - frame.at)
   const phase = clamp((t - frame.at) / duration)
   const u = ease(phase)
-  const bottom = pic.style.showFeed ? 842 : 1138
+  const bottom = pic.style.showFeed || event ? 842 : 1138
   const from = placeRows(prev, bottom)
   const to = placeRows(frame, bottom)
   pic.cap(
@@ -144,7 +146,14 @@ export function drawBoard(
       width
     )
     pic.text(
-      price == null ? '—' : priceLabel(pic.p.tape.market, price),
+      price == null
+        ? '—'
+        : event?.answerId === id
+        ? eventOdds(pic.p.tape.market, price)
+        : priceLabel(
+            pic.p.tape.market,
+            pic.style.smooth ? row.price ?? price : price
+          ),
       1012,
       baseline,
       sz * 1.18,
@@ -158,6 +167,10 @@ export function drawBoard(
     pic.line(144, rail, 1009, rail, colors.rule, thickness * 0.68)
     if (price != null && price > 0)
       pic.line(144, rail, 144 + 865 * price, rail, color, thickness)
+    if (event?.answerId === id && price != null) {
+      pic.dot(144 + 865 * price, rail, 12, colors.paper)
+      pic.dot(144 + 865 * price, rail, 8, color)
+    }
     if (direction) {
       const h = Math.sin(Math.PI * phase)
       const markerY = lerp(a.y, b.y, u)
@@ -216,7 +229,7 @@ export function drawBoard(
     (pic.p.crowd === 'all'
       ? 'Holders by largest YES position'
       : 'Profiles by largest YES position')
-  if (pic.style.showFeed)
+  if (pic.style.showFeed || event)
     pic.cap(caption, 540, bottom + 46, 21, colors.slate, 'center')
   else pic.signature(bottom + 47, caption)
 }

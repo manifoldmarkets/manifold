@@ -5,6 +5,7 @@ export type Quote = { time: number; id: string; price: number }
 export type Book = {
   answers: Answer[]
   opening: Map<string, number>
+  recordedOpening?: Map<string, number>
   quotes: Quote[]
   matchup: boolean
 }
@@ -53,7 +54,9 @@ export function favoriteLanes(book: Book, trades: Trade[]) {
 }
 
 export function answerLabel(a: Answer) {
-  return a.shortText?.trim() || a.text.trim() || 'Unnamed answer'
+  const label = a.shortText?.trim() || a.text.trim() || 'Unnamed answer'
+  // Windows renders flag sequences as two letters, duplicating team codes.
+  return label.replace(/^\p{Regional_Indicator}{2}\s*(?=\S)/u, '')
 }
 
 export function boardResult(m: Market, leader?: Ranked) {
@@ -97,12 +100,16 @@ export function boardFrames(
   end: number,
   crowd: Crowd = 'representative',
   showFeed = true,
-  lanes = favoriteLanes(book, trades)
+  lanes = favoriteLanes(book, trades),
+  notes?: { cursor: number; time: number; answerId?: string }[]
 ) {
   const limit = showFeed ? 7 : 12
   const pick = new Map<string, string>()
   const fans = new Map<string, Set<string>>()
-  const prices = new Map(book.opening)
+  // Today's price is not an observed historical price for a chart event.
+  const prices = new Map(
+    notes ? book.recordedOpening ?? book.opening : book.opening
+  )
   const frames: BoardFrame[] = []
   const seen = new Map<string, number>()
   let lastRanks: Ranked[] = []
@@ -166,7 +173,11 @@ export function boardFrames(
     if (row.people.length === limit) row.people.shift()
     row.people.push(uid)
   }
-  for (const at of times) {
+  // Paused chart events need their own quote and holder snapshots between
+  // regular leaderboard samples, even if there is no trade at event_time.
+  const samples = notes?.map((note) => note.cursor) ?? times
+  for (const [index, at] of samples.entries()) {
+    const note = notes?.[index]
     previous.clear()
     while (i < trades.length && moments[i] <= at) {
       const e = trades[i++]
@@ -182,8 +193,12 @@ export function boardFrames(
         fans.set(next, holders)
       } else pick.delete(e.uid)
     }
-    const time = trades[Math.max(0, i - 1)].time
-    while (i && q < book.quotes.length && book.quotes[q].time <= time) {
+    const time = note?.time ?? trades[Math.max(0, i - 1)].time
+    while (
+      (i || note) &&
+      q < book.quotes.length &&
+      book.quotes[q].time <= time
+    ) {
       const update = book.quotes[q++]
       prices.set(update.id, update.price)
       if (book.matchup)
@@ -210,7 +225,11 @@ export function boardFrames(
       )
     lastRanks = ranked
     let rows = ranked
-    if (ranked.length > capacity) {
+    if (note && ranked.length > capacity) {
+      const focus = ranked.findIndex((row) => row.answer.id === note.answerId)
+      const first = Math.max(leaders, focus - spots + 1)
+      rows = ranked.slice(0, leaders).concat(ranked.slice(first, first + spots))
+    } else if (ranked.length > capacity) {
       const nextPage = Math.max(0, Math.floor((at - start + 0.21) / interval))
       if (nextPage >= page) {
         rows = windowOf(ranked, seen, at)
@@ -224,7 +243,7 @@ export function boardFrames(
     rows = visible(rows)
     // Reserve a place for the same trader at both ends of a switch.
     const old = frames.at(-1)
-    if (old && crowd !== 'all')
+    if (!note && old && crowd !== 'all')
       for (const [uid, was] of previous) {
         const now = pick.get(uid)
         if (!was || !now || was === now) continue
@@ -241,6 +260,7 @@ export function boardFrames(
   // Hold the final timestamp for extra pages on very large fields
   // or late additions. Never drop an answer to fit the requested duration.
   while (
+    !notes &&
     lastRanks.length > capacity &&
     lastRanks.some((row) => !seen.has(row.answer.id))
   ) {

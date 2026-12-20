@@ -5,6 +5,7 @@ import {
   type Point,
   type Snapshot,
 } from './crowd'
+import type { ChartTimeline } from './chart-events'
 import type { Bet as MarketBet } from 'common/bet'
 import { holderTracks, timeCrossings, type Holders } from './holders'
 import {
@@ -86,6 +87,8 @@ export type Tape = {
   answer?: Answer
   book?: Book
   trades: Trade[]
+  // Includes linked quote updates that have no fill on the selected answer.
+  quotes?: { t: number; p: number }[]
   open: number
   last: number
   count: number
@@ -120,6 +123,11 @@ export const priceLabel = (m: Market, p: number) => {
   )
 }
 export const signed = (e: Trade) => e.side * e.shares
+// The label names the outcome traded. The color follows the effect on YES.
+export const tradeRaisesYes = (e: Pick<Trade, 'side' | 'amount'>) =>
+  e.side > 0 !== e.amount < 0
+export const hasPercent = (m: Pick<Market, 'outcomeType'>) =>
+  m.outcomeType !== 'STONK' && m.outcomeType !== 'PSEUDO_NUMERIC'
 export function assertMarket(m: Market) {
   if (!m?.id || !m.question || !/^[a-zA-Z0-9_-]+$/.test(m.id))
     throw Error('No market was returned for that link.')
@@ -392,6 +400,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
   let ip = 0,
     price = start
   if (book) {
+    book.recordedOpening = new Map(book.opening)
     for (const o of book.answers) {
       if (!book.opening.has(o.id) && prob(o.probability))
         book.opening.set(o.id, o.probability)
@@ -400,8 +409,12 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
       const [left, right] = book.answers
       const first = book.quotes[0]?.id ?? left.id
       const value = book.opening.get(first)
-      if (value != null)
-        book.opening.set(first === left.id ? right.id : left.id, 1 - value)
+      const other = first === left.id ? right.id : left.id
+      if (value != null) {
+        book.opening.set(other, 1 - value)
+        if (book.recordedOpening.has(first))
+          book.recordedOpening.set(other, 1 - value)
+      }
     }
     const latest = new Map(book.opening)
     for (const e of ts) {
@@ -447,6 +460,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     answer: a,
     book,
     trades: ts,
+    quotes: book ? undefined : prices,
     open: start,
     last: price,
     count: new Set(ts.map((e) => e.uid)).size,
@@ -466,6 +480,7 @@ export type ReplayOptions = {
   showFeed?: boolean
 }
 export type Plan = {
+  chart?: ChartTimeline
   crowd: Crowd
   showFeed: boolean
   linger: boolean
@@ -553,8 +568,53 @@ function selection(t: Tape, limit: number) {
   }
   return all.filter((id) => pick.has(id))
 }
+// Hold an observed quote long enough to read it. At most three ordinary
+// updates per second, always looking backward. Keep featured moves exact.
+// Precomputing change points makes scrubbing and 30/60 fps exports agree.
+export function readableOdds(p: Plan, chart?: ChartTimeline) {
+  const { moments, stars, swing, tape } = p
+  const keys = new Set([...stars, moments.length - 1])
+  if (swing) {
+    keys.add(swing.from)
+    keys.add(swing.to)
+  }
+  const pins = [...keys].sort((a, b) => a - b)
+  const times: number[] = [],
+    values: number[] = []
+  const hold = 1 / 3
+  let next = p.start,
+    key = 0
+  for (let i = 0; i < moments.length; ) {
+    let at = Math.max(next, moments[i])
+    const pin = pins[key]
+    if (moments[pin] < at + hold) {
+      i = pin
+      at = moments[i]
+      key++
+    } else {
+      while (i + 1 < moments.length && moments[i + 1] <= at) i++
+    }
+    times.push(at)
+    values.push(tape.trades[i].price)
+    next = at + hold
+    i++
+  }
+  return (time: number) => {
+    const i = upper(times, time) - 1
+    const note = chart?.events[upper(chart.cursors, time) - 1]
+    if (note?.price != null && note.cursor > (times[i] ?? -1)) return note.price
+    return values[i] ?? tape.open
+  }
+}
+
 // Always seek inside a visible log row, including at full speed.
-export function highlightTime(p: Plan, index: number) {
+export function highlightTime(p: Plan, index: number): number {
+  if (p.chart) {
+    // Seeking a highlighted trade should land on its feed row, even when
+    // a chart note shares its timestamp.
+    const at = highlightTime(p.chart.base, index)
+    return at + upper(p.chart.cursors, at)
+  }
   const time = p.moments[index]
   const next = p.feed[upper(p.feed, index)]
   return (

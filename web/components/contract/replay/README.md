@@ -6,9 +6,15 @@ The editor is a client-only dynamic import. It reads the active environment’s 
 
 ## Customizing a replay
 
+Click the title or its pencil to rename a replay. Pick a theme, length and switches, then choose **Export MP4**. The total duration includes chart pauses. **Advanced** holds the answer view, frame rate, event selection, profiles, sound and jump controls. Signed-in creators can switch off the closing credit there. Anonymous mode and guest sessions omit the credit.
+
 The editor opens with a theme preview drawn from the market page while public trades load. Settings survive retries. An answer selected during loading is matched by ID. If it has no executed trades, the editor explains the fallback. Playback starts paused. Export requires the history and either loaded portraits, skipped portraits or anonymous mode. The MP4 encoder loads on demand.
 
 Choose **Manifold**, **Press**, **Midnight** or **Courtside**. Switching themes preserves the playhead. The preview and MP4 share the same renderer and logo. The opening card identifies the play-money market. The trade log carries the site address, with a separate signature when the log is hidden.
+
+**% smoothing** starts on. The headline samples observed quotes about three times per second during busy stretches, with priority for highlighted trades, turning points, chart events and the final quote. Leaderboard labels update with the ranked rows. The chart and trade log keep the underlying data. Sales use the direction of their effect on YES. Selling YES is red and selling NO is green.
+
+**Pause for chart events** appears on markets with eligible annotations. A market creator or moderator can use the chart's existing annotation tool to add a dated note retroactively. Reopen the replay editor to read fresh notes from `chart_annotations`. Each selected note inserts one second at its event time, with the last recorded quote at or before that time. The editor ignores the author's optional estimate of the price move. On a leaderboard, a note tied to one answer pins that answer and its quote. A market-wide note shows the rankings without assigning a percentage to the entire market. **Advanced → Edit chart events** lets you preview, shorten or exclude notes. These changes stay in the replay.
 
 **Linger on large trades** gives selected orders extra screen time within the chosen duration. Turning it off keeps the highlights, odds changes and event cues. Both lingering and the animated log are optional at all lengths, including **Every trade**.
 
@@ -24,7 +30,7 @@ Choose **Manifold**, **Press**, **Midnight** or **Courtside**. Switching themes 
 
 ## Reading a replay
 
-- Dates and times refer to executions in UTC. Playback compresses the gaps between trades. The chart uses the market quote, which can differ from an individual fill price.
+- Dates and times use Pacific time (PST or PDT) for each trade or chart event. Playback compresses the gaps between trades. The chart uses the market quote, which can differ from an individual fill price.
 - Multiple choice opens on **All answers · Leaderboard**. Switch to an individual answer for its YES and NO chart. The board sorts each answer by its own quote at sampled execution times. Price changes on linked answers include zero-share redemptions, which never create feed entries. Independent odds can total more than 100%. Late additions appear at the first execution at or after their creation.
 - Up to eight rows fit at once. In larger fields the top three remain visible and the remaining ranks rotate. Extra time at the final timestamp lets unseen answers appear. A resolved market's result is distinct from its last trading odds.
 - Each leaderboard portrait follows the account's largest positive net YES position in shares. NO alone does not identify a favored alternative, except in a fixed two-answer matchup. The log includes both sides and sales. Representative mode shows up to seven profiles per row (five anonymous), or twelve with the log hidden. All mode tracks every positive holder by account. A switch between two visible rows animates across the board. When an answer is off the current page the bubble can only appear on the visible part of the move.
@@ -43,6 +49,6 @@ node --test -r ts-node/register/transpile-only -r tsconfig-paths/register compon
 yarn tsc --noEmit
 ```
 
-Check a resolved binary market, a linked leaderboard with a lead change, an independent market and an answer switch. Scrub to the middle, change a theme and check the playhead stays in place. Verify the menu still copies the market link, preview and scrub a large trade, and export with and without identities or sound. Check that the odds, calendar date and UTC time agree between preview and saved film.
+Check a resolved binary market, a linked leaderboard with a lead change, an independent market and an answer switch. Scrub to the middle, change a theme and check the playhead stays in place. Verify the menu still copies the market link, preview and scrub a large trade, and export with and without identities or sound. Check that the odds, calendar date and Pacific time agree between preview and saved film.
 
 The five original 37-second scores, the original instrument samples for the adaptive score and the Geist font are under `web/public/replay`. The font license accompanies the asset. No example market data or user images are bundled.

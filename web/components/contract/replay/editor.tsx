@@ -1,5 +1,8 @@
 import {
   DownloadIcon,
+  PencilIcon,
+  ChevronDownIcon,
+  AdjustmentsIcon,
   FilmIcon,
   LinkIcon,
   RefreshIcon,
@@ -11,7 +14,18 @@ import { getShareUrl } from 'common/util/share'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Button } from 'web/components/buttons/button'
+import { day, formatTime, zone } from './pacific'
+import ShortToggle from 'web/components/widgets/short-toggle'
 import { useUser } from 'web/hooks/use-user'
+import { db } from 'web/lib/supabase/db'
+import {
+  chartEvents,
+  chartFrame,
+  eventOdds,
+  filmTime,
+  withChartEvents,
+  type ChartNote,
+} from './chart-events'
 import { copyToClipboard } from 'web/lib/util/copy'
 import { palette, presets, type Theme } from './themes'
 import { answerLabel, capacity } from './leaderboard'
@@ -37,6 +51,8 @@ import { portraitLimit, type Crowd } from './crowd'
 import {
   clamp,
   highlightTime,
+  hasPercent,
+  tradeRaisesYes,
   upper,
   makePlan,
   num,
@@ -44,14 +60,7 @@ import {
   tape,
   type Plan,
 } from './model'
-import {
-  amount,
-  day,
-  formatTime,
-  Picture,
-  ReplayArt,
-  type Style,
-} from './picture'
+import { amount, Picture, ReplayArt, type Style } from './picture'
 
 const clock = (n: number) =>
   Math.floor(n / 60) + ':' + String(Math.floor(n) % 60).padStart(2, '0')
@@ -84,6 +93,7 @@ export default function ReplayEditor({
   initialAnswer?: string
 }) {
   const [source, setSource] = useState<Source>()
+  const [notes, setNotes] = useState<ChartNote[] | null>([])
   const [status, setStatus] = useState('Reading trades…')
   const [error, setError] = useState('')
   const [attempt, retry] = useState(0)
@@ -94,14 +104,26 @@ export default function ReplayEditor({
     const ctrl = new AbortController()
     const { signal } = ctrl
     setSource(undefined)
+    setNotes([])
     setStatus('Reading trades…')
     setError('')
     Promise.all([
       loadMarket(id, initialAnswer, signal, setStatus),
       loadTypeface().catch(() => undefined),
+      // Re-read on every open, including notes added to a resolved market
+      // after the current page loaded. Annotation failures are non-fatal.
+      db
+        .from('chart_annotations')
+        .select('id,contract_id,answer_id,event_time,text')
+        .eq('contract_id', id)
+        .order('event_time')
+        .abortSignal(AbortSignal.any([signal, AbortSignal.timeout(10000)])),
     ])
-      .then(([s]) => {
-        if (!signal.aborted) setSource(s)
+      .then(([s, , annotations]) => {
+        if (!signal.aborted) {
+          setNotes(annotations.data)
+          setSource(s)
+        }
       })
       .catch((e: unknown) => {
         if (!signal.aborted) setError(problem(e))
@@ -120,6 +142,8 @@ export default function ReplayEditor({
       <Studio
         contract={contract}
         source={source}
+        notes={notes}
+        username={user?.username}
         link={link}
         initialAnswer={initialAnswer}
         status={status}
@@ -163,7 +187,7 @@ function usePreview(
     if (slider.current) slider.current.value = String(at.current)
     if (counter.current)
       counter.current.textContent =
-        clock(at.current) + ' / ' + clock(frame.p.length)
+        clock(at.current) + ' / ' + clock(frame.length)
   }, [])
   const pause = useCallback(() => {
     cancelAnimationFrame(raf.current)
@@ -181,6 +205,18 @@ function usePreview(
       pause()
       const old = previous.current
       if (
+        old &&
+        !initial.current &&
+        (old.chart?.base ?? old) === (plan.chart?.base ?? plan)
+      ) {
+        const frame = chartFrame(old.chart, at.current)
+        const id = old.chart?.events[frame.index]?.id
+        const next = plan.chart?.events.findIndex((e) => e.id === id) ?? -1
+        at.current =
+          next >= 0
+            ? plan.chart!.starts[next] + frame.elapsed
+            : filmTime(plan, frame.time)
+      } else if (
         old?.tape === plan.tape &&
         old.length === plan.length &&
         !initial.current
@@ -309,15 +345,28 @@ function ThemePicker({
                 >
                   Aa
                 </span>
-                <span className="flex flex-col gap-1">
-                  {[colors.accent, colors.yes, colors.no].map((color, i) => (
-                    <span
-                      key={color}
-                      className="block h-0.5 rounded-full"
-                      style={{ background: color, width: 17 - i * 4 }}
-                    />
-                  ))}
-                </span>
+                <svg
+                  aria-hidden
+                  width="28"
+                  height="23"
+                  viewBox="0 0 28 23"
+                  fill="none"
+                  className="hidden min-[365px]:block"
+                >
+                  <path
+                    d="M1 19L6 12L11 14L15 9L20 11L26 3V22H1Z"
+                    fill={colors.accent}
+                    fillOpacity=".14"
+                  />
+                  <path
+                    d="M1 19L6 12L11 14L15 9L20 11L26 3"
+                    stroke={colors.accent}
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx="26" cy="3" r="2" fill={colors.accent} />
+                </svg>
               </span>
               <span
                 className={
@@ -334,8 +383,34 @@ function ThemePicker({
   )
 }
 
+function Setting({
+  label,
+  on,
+  setOn,
+  hint,
+}: {
+  label: string
+  on: boolean
+  setOn: (value: boolean) => void
+  hint?: string
+}) {
+  return (
+    <label className="flex min-h-[40px] cursor-pointer items-center justify-between gap-3 py-1.5">
+      <span>{label}</span>
+      {hint && (
+        <span className="text-ink-500 ml-auto text-xs tabular-nums">
+          {hint}
+        </span>
+      )}
+      <ShortToggle ariaLabel={label} on={on} setOn={setOn} size="sm" />
+    </label>
+  )
+}
+
 function Studio({
+  username,
   source,
+  notes,
   contract,
   link,
   initialAnswer,
@@ -344,6 +419,8 @@ function Studio({
   retry,
 }: {
   source?: Source
+  username?: string
+  notes: ChartNote[] | null
   contract: Contract
   link: string
   initialAnswer?: string
@@ -364,6 +441,10 @@ function Studio({
   const [fps, setFps] = useState(60)
   const [showFeed, setFeed] = useState(true)
   const [linger, setLinger] = useState(true)
+  const [smooth, setSmooth] = useState(true)
+  const [showEvents, setShowEvents] = useState(true)
+  const [hidden, setHidden] = useState<Set<number>>(new Set())
+  const [captions, setCaptions] = useState<Record<number, string>>({})
   const [crowd, setCrowd] = useState<Crowd>('all')
   const [identities, setIdentities] = useState(true)
   const [enlargeSwitches, setEnlargeSwitches] = useState(true)
@@ -375,7 +456,8 @@ function Studio({
   const sample = useRef<{ pause: () => void }>()
   const [preview, setPreview] = useState<'music' | 'effects'>()
   const listening = preview === 'music'
-  const [title, setTitle] = useState('')
+  const [title, setTitle] = useState(contract.question)
+  const [credit, setCredit] = useState(true)
   const [extra, setExtra] = useState(false)
   const [loading, setLoading] = useState(true)
   const [note, setNote] = useState('')
@@ -403,11 +485,23 @@ function Studio({
           ),
     [source, answer]
   )
-  const plan = useMemo(
+  const base = useMemo(
     () =>
       data &&
       makePlan(data, all ? 20 : Number(cut), all, { linger, crowd, showFeed }),
     [data, cut, all, linger, crowd, showFeed]
+  )
+  const events = useMemo(
+    () => (base && notes ? chartEvents(base, notes) : []),
+    [base, notes]
+  )
+  const selectedEvents = useMemo(
+    () => events.filter((e) => !hidden.has(e.id)),
+    [events, hidden]
+  )
+  const plan = useMemo(
+    () => (base && showEvents ? withChartEvents(base, selectedEvents) : base),
+    [base, showEvents, selectedEvents]
   )
   const story = useMemo(() => plan && detectStory(plan), [plan])
   const market = source?.market ?? contract
@@ -415,12 +509,26 @@ function Studio({
   const style = useMemo(
     () => ({
       theme,
+      smooth: smooth && hasPercent(market),
+      captions,
       private: !identities,
+      credit: identities && credit ? username : undefined,
       enlargeSwitches: identities && enlargeSwitches,
       showFeed,
       title: title.trim().replace(/\s+/g, ' '),
     }),
-    [identities, enlargeSwitches, showFeed, title, theme]
+    [
+      identities,
+      credit,
+      username,
+      enlargeSwitches,
+      showFeed,
+      title,
+      theme,
+      smooth,
+      market,
+      captions,
+    ]
   )
   const {
     canvas,
@@ -560,7 +668,7 @@ function Studio({
   }, [file])
   useEffect(() => {
     setSwitchAt(undefined)
-    if (!plan || !identities) {
+    if (!base || !identities) {
       setLoading(false)
       setNote('')
       return
@@ -571,7 +679,7 @@ function Studio({
     setLoading(true)
     setNote('Loading public profiles…')
     setStats({ found: 0, total: 0, remaining: 0 })
-    portraits(plan, signal, setNote, redraw, extra, enlargeSwitches)
+    portraits(base, signal, setNote, redraw, extra, enlargeSwitches)
       .then((result) => {
         if (!signal.aborted) setStats(result)
       })
@@ -590,7 +698,7 @@ function Studio({
         }
       })
     return () => control.abort()
-  }, [plan, identities, extra, enlargeSwitches, redraw, picture, updateSwitch])
+  }, [base, identities, extra, enlargeSwitches, redraw, picture, updateSwitch])
   useEffect(
     () => () => {
       job.current?.abort()
@@ -665,7 +773,7 @@ function Studio({
     if (answer) dest.searchParams.set('answerId', answer)
     copyToClipboard(
       [
-        market.question,
+        style.title || market.question,
         plan.tape.answer?.text,
         move,
         num(trades.length) +
@@ -769,464 +877,622 @@ function Studio({
                 ref={counter}
               />
             </div>
-            {(marks.length > 0 || plan.swing) && (
-              <div className="text-ink-500 mt-3 flex flex-wrap items-center gap-1.5 text-xs md:hidden">
-                Jump to
-                {marks.map((i) => (
-                  <button
-                    className="bg-canvas-100 text-ink-800 hover:bg-canvas-200 rounded px-2 py-1"
-                    key={i}
-                    disabled={rendering}
-                    title={day(trades[i].time)}
-                    onClick={() => seek(highlightTime(plan, i))}
-                  >
-                    {amount(trades[i].amount)}
-                  </button>
-                ))}
-                {plan.swing && (
-                  <button
-                    className="bg-primary-50 text-primary-700 hover:bg-primary-100 rounded px-2 py-1"
-                    disabled={rendering}
-                    onClick={() => seek(plan.moments[plan.swing!.from] + 0.1)}
-                  >
-                    Price swing
-                  </button>
-                )}
-              </div>
-            )}
           </>
         )}
       </div>
       <div className="min-w-0 text-sm">
-        <h3 className="text-ink-1000 mb-1 hidden text-base font-semibold leading-snug md:block">
-          {market.question}
-        </h3>
-        <div className="text-ink-600 hidden text-xs md:block">
-          {plan ? (
-            <>
-              {day(trades[0].time)}
-              {day(trades[0].time) !== day(trades.at(-1)!.time)
-                ? ' – ' + day(trades.at(-1)!.time)
-                : ''}{' '}
-              · {num(trades.length)} {trades.length === 1 ? 'trade' : 'trades'}
-            </>
-          ) : (
-            'Customize your replay while the trades load.'
-          )}
-        </div>
-        <fieldset disabled={rendering} className="min-w-0 space-y-3 md:mt-4">
-          <ThemePicker theme={theme} onChange={setTheme} />
-          {options.length > 0 && (
-            <label className="block font-medium">
-              {board ? 'Replay view' : 'Follow an answer'}
-              <select
-                value={answer}
-                onChange={(e) => {
-                  setAnswer(e.target.value)
-                  setExtra(false)
-                }}
-                className={field}
-              >
-                {board && <option value="">All answers · Leaderboard</option>}
-                {options.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.text}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {source && view.unavailable && (
-            <p role="status" className="text-ink-600 text-xs">
-              No public trades for that answer. Showing{' '}
-              {board ? 'all answers' : view.answer?.text} instead.
-            </p>
-          )}
-          {board && pendingAnswers.length > capacity && (
-            <p className="text-ink-600 text-xs">
-              All {pendingAnswers.length} answers are ranked. The top three stay
-              on screen while the other ranks rotate.
-            </p>
-          )}
-          <div className="grid grid-cols-5 gap-3">
-            <label className="col-span-3 font-medium">
-              Length
-              <select
-                className={field}
-                value={cut}
-                onChange={(e) => {
-                  setExtra(false)
-                  setCut(e.target.value)
-                }}
-              >
-                {[20, 37, 60].map((n) => (
-                  <option value={n} key={n}>
-                    {n}s highlights
-                  </option>
-                ))}
-                <option value="all">Every trade</option>
-              </select>
-            </label>
-            <label className="col-span-2 font-medium">
-              Frame rate
-              <select
-                value={fps}
-                className={field}
-                onChange={(e) => setFps(Number(e.target.value))}
-              >
-                <option value="60">60 fps</option>
-                <option value="30">30 fps</option>
-              </select>
-            </label>
-          </div>
-          <p className="text-ink-600 text-xs">
-            {!plan
-              ? all
-                ? 'Runtime depends on the number of trades.'
-                : 'Highlights follow the full market history.'
-              : all
-              ? 'Every trade gets screen time. ' +
-                clock(plan.length) +
-                ' runtime.' +
-                (plan.length > 150 ? ' Saves directly to disk.' : '')
-              : showFeed
-              ? 'Showing ' +
-                num(plan.feed.length) +
-                ' of ' +
-                num(trades.length) +
-                ' bet log entries.'
-              : 'All trades count toward the replay.'}
-            {plan &&
-              !all &&
-              plan.length > Number(cut) &&
-              ' Extended to ' +
-                clock(plan.length) +
-                ' to fit all switches and visible answers.'}
-          </p>
-          <label className={row}>
-            Linger on large trades
-            <input
-              type="checkbox"
-              className={toggle}
-              checked={linger}
-              onChange={(e) => setLinger(e.target.checked)}
-            />
-          </label>
-          <label className={row}>
-            Animated bet log
-            <input
-              type="checkbox"
-              className={toggle}
-              checked={style.showFeed}
-              onChange={(e) => setFeed(e.target.checked)}
-            />
-          </label>
+        <fieldset disabled={rendering} className="min-w-0 space-y-4">
           <div>
-            <div className={row}>
-              <span>Trader bubbles</span>
-              <div
-                role="group"
-                aria-label="Trader bubbles"
-                className="bg-canvas-100 flex gap-0.5 rounded-lg p-0.5"
+            <label className="hover:bg-canvas-100 focus-within:ring-primary-400 group relative -mx-1 grid cursor-text rounded-lg px-1 py-1 pr-7 text-lg font-semibold leading-snug tracking-tight focus-within:ring-2">
+              <span
+                aria-hidden
+                className="invisible col-start-1 row-start-1 whitespace-pre-wrap break-words"
               >
-                {(['representative', 'all'] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={mode === crowd}
-                    onClick={() => setCrowd(mode)}
-                    className={
-                      'rounded-md px-2 py-1.5 text-xs font-medium ' +
-                      (mode === crowd
-                        ? 'bg-canvas-0 text-primary-600 shadow-sm'
-                        : 'text-ink-600 hover:text-ink-900')
-                    }
-                  >
-                    {mode === 'all' ? 'All' : 'Representative'}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <p className="text-ink-600 mt-1 text-xs">
-              {crowd === 'all'
-                ? board && !answer
-                  ? 'Bubbles follow holders between visible answers.'
-                  : 'One bubble per holder. Every side change is animated.'
-                : board && !answer
-                ? 'A sample of profiles for each answer.'
-                : 'Up to ' +
-                  portraitLimit(showFeed) +
-                  ' profiles. Everyone counts toward the totals.'}
-            </p>
-          </div>
-          <label className={row}>
-            Public names and avatars
-            <input
-              type="checkbox"
-              className={toggle}
-              checked={identities}
-              onChange={(e) => setIdentities(e.target.checked)}
-            />
-          </label>
-          <div className={row}>
-            <label
-              className={
-                'flex flex-1 items-center gap-2' +
-                (identities ? '' : ' text-ink-500')
-              }
-            >
-              Enlarge avatars on switches
-              <input
-                type="checkbox"
-                className={toggle}
-                checked={style.enlargeSwitches}
-                disabled={!identities}
-                onChange={(e) => setEnlargeSwitches(e.target.checked)}
-              />
-            </label>
-            {identities && switchAt !== undefined && (
-              <button
-                type="button"
-                className="text-primary-600 hover:bg-canvas-100 h-7 shrink-0 rounded-md px-2 text-xs font-medium"
-                onClick={() => {
-                  stopSample()
-                  seek(switchAt)
-                }}
-              >
-                View switch
-              </button>
-            )}
-          </div>
-          <div className="flex items-end gap-2">
-            <label className="min-w-0 flex-1 font-medium">
-              Soundtrack
-              <select
-                className={field}
-                value={sound.track}
-                onChange={(e) => {
-                  pause()
-                  stopSample()
-                  setSound({ ...sound, track: e.target.value as Track })
-                }}
-              >
-                {Object.entries(music).map(([id, name]) => (
-                  <option key={id} value={id}>
-                    {id === 'story' && story
-                      ? 'Story score · ' + story.kind
-                      : name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              className="border-ink-300 text-primary-600 hover:bg-canvas-100 flex h-[38px] w-24 items-center justify-center gap-1 rounded-lg border font-medium disabled:opacity-40"
-              onClick={listen}
-              disabled={
-                sound.track === 'none' || (sound.track === 'story' && !plan)
-              }
-              aria-label={
-                listening ? 'Stop soundtrack preview' : 'Listen to soundtrack'
-              }
-            >
-              {listening ? (
-                <PauseIcon className="h-4 w-4" />
-              ) : (
-                <PlayIcon className="h-4 w-4" />
-              )}
-              {listening ? 'Stop' : 'Listen'}
-            </button>
-          </div>
-          {sound.track === 'story' && (
-            <p className="text-ink-600 text-xs">
-              {!story
-                ? 'Your score will be ready to preview once the trades load.'
-                : story.kind === 'Comeback'
-                ? story.subject +
-                  ' fell from ' +
-                  Math.round(story.high * 100) +
-                  '% to ' +
-                  Math.round(story.low * 100) +
-                  '%. The music lifts when it crosses 50% again at ' +
-                  clock(story.at) +
-                  '.'
-                : story.kind === 'Market pulse'
-                ? 'The rhythm follows trading activity and builds toward the biggest order.'
-                : 'The score follows the biggest odds swing, with a change at ' +
-                  clock(story.at) +
-                  '.'}
-            </p>
-          )}
-          <div className={row}>
-            <label className="flex flex-1 items-center gap-2">
-              Trade sounds
-              <input
-                type="checkbox"
-                className={toggle}
-                checked={sound.effects}
-                onChange={(e) => {
-                  pause()
-                  if (preview === 'effects') stopSample()
-                  setSound({ ...sound, effects: e.target.checked })
-                }}
-              />
-            </label>
-            <button
-              type="button"
-              onClick={listenEffects}
-              className="text-primary-600 hover:bg-canvas-100 flex h-7 w-24 items-center justify-center gap-1 rounded-md text-xs font-medium"
-              aria-label={
-                preview === 'effects'
-                  ? 'Stop trade sound preview'
-                  : 'Preview trade sounds'
-              }
-            >
-              {preview === 'effects' ? (
-                <PauseIcon className="h-4 w-4" />
-              ) : (
-                <PlayIcon className="h-4 w-4" />
-              )}
-              {preview === 'effects' ? 'Stop' : 'Preview'}
-            </button>
-          </div>
-          <label className={row + (sound.effects ? '' : ' text-ink-500')}>
-            Match sounds to trade pace
-            <input
-              type="checkbox"
-              className={toggle}
-              disabled={!sound.effects}
-              checked={sound.effects && sound.followPace}
-              onChange={(e) => {
-                pause()
-                if (preview === 'effects') stopSample()
-                setSound({ ...sound, followPace: e.target.checked })
-              }}
-            />
-          </label>
-          <details className="border-ink-200 border-t pt-3">
-            <summary className="text-ink-700 cursor-pointer font-medium">
-              Customize title and view details
-            </summary>
-            <label className="mt-3 block">
-              Film title
-              <input
-                className={field}
+                {(title || market.question) + ' '}
+              </span>
+              <textarea
+                aria-label="Replay title"
+                className="text-ink-1000 placeholder:text-ink-500 col-start-1 row-start-1 h-full min-w-0 resize-none overflow-hidden border-0 bg-transparent p-0 text-lg font-semibold leading-snug tracking-tight focus:ring-0"
+                rows={1}
                 maxLength={160}
-                placeholder={market.question}
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                placeholder={market.question}
+                onChange={(e) =>
+                  setTitle(e.target.value.replace(/[\n\r]+/g, ' '))
+                }
+                onBlur={() => {
+                  if (!title.trim()) setTitle(market.question)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    e.currentTarget.blur()
+                  }
+                }}
+              />
+              <PencilIcon
+                aria-hidden
+                className="text-ink-400 group-hover:text-primary-600 pointer-events-none absolute right-1.5 top-2 h-4 w-4"
               />
             </label>
-            <p className="text-ink-600 mt-2 text-xs">
-              All times are UTC.{' '}
-              {board && !answer
-                ? 'Each holder follows their largest positive YES position by shares.'
-                : 'Side counts include every account with a net position from public trades.'}{' '}
-              Positions are estimates. Trades at the same instant can share a
-              quote.
-            </p>
-            {identities && (
-              <p className="text-ink-600 mt-2 text-xs">
-                {stats.total
-                  ? num(stats.found) +
-                    ' current avatars loaded for ' +
-                    num(stats.total) +
-                    ' accounts. '
-                  : ''}
-                Missing images use initials, numbers or colored dots.
+            <div className="text-ink-500 mt-0.5 text-xs">
+              {plan ? (
+                <>
+                  {day(trades[0].time)}
+                  {day(trades[0].time) !== day(trades.at(-1)!.time)
+                    ? ' – ' + day(trades.at(-1)!.time)
+                    : ''}{' '}
+                  · {num(trades.length)}{' '}
+                  {trades.length === 1 ? 'trade' : 'trades'}
+                </>
+              ) : (
+                'Customize your replay while the trades load.'
+              )}
+            </div>
+          </div>
+          <ThemePicker theme={theme} onChange={setTheme} />
+          <div>
+            <div className={row + ' mb-1.5'}>
+              <span className="font-medium">Length</span>
+              {plan && (
+                <span className="text-ink-500 text-xs tabular-nums">
+                  {clock(plan.length)} total
+                </span>
+              )}
+            </div>
+            <div
+              role="group"
+              aria-label="Length"
+              className="bg-canvas-100 grid grid-cols-[1fr_1fr_1fr_1.55fr] gap-1 rounded-xl p-1"
+            >
+              {['20', '37', '60', 'all'].map((v) => (
+                <button
+                  type="button"
+                  key={v}
+                  aria-pressed={cut === v}
+                  onClick={() => {
+                    if (cut !== v) {
+                      setExtra(false)
+                      setCut(v)
+                    }
+                  }}
+                  className={
+                    'h-9 whitespace-nowrap rounded-lg px-1 text-sm font-medium tabular-nums transition-colors motion-reduce:transition-none ' +
+                    (cut === v
+                      ? 'bg-canvas-0 text-primary-600 shadow-sm'
+                      : 'text-ink-600 hover:text-ink-1000 hover:bg-canvas-50')
+                  }
+                >
+                  {v === 'all' ? 'Every trade' : v + 's'}
+                </button>
+              ))}
+            </div>
+            {plan && plan.length > 150 && (
+              <p className="text-ink-600 mt-1 text-xs">
+                This replay saves directly to disk.
               </p>
             )}
-            {identities && stats.remaining > 0 && !loading && !extra && (
-              <button
-                className="text-primary-600 mt-2"
-                onClick={() => setExtra(true)}
-              >
-                Load more portraits (up to {num(stats.remaining)})
-              </button>
+          </div>
+          <div className="border-ink-200 divide-ink-100 divide-y border-y py-0.5">
+            {hasPercent(market) && (
+              <Setting label="% smoothing" on={smooth} setOn={setSmooth} />
             )}
-          </details>
-          {plan && (marks.length > 0 || plan.swing) && (
-            <details className="border-ink-200 hidden border-y py-2 md:block">
-              <summary className="cursor-pointer font-medium">
-                Jump to a moment
-              </summary>
-              <div className="text-ink-600 mb-1 flex items-center justify-between text-xs font-medium">
-                <span>Largest trades</span>
-                <span>UTC</span>
-              </div>
-              {marks.map((i) => {
-                const trade = trades[i]
-                const side = trade.side > 0
-                const option = plan.tape.book?.answers.find(
-                  (a) => a.id === trade.answerId
-                )
-                const label =
-                  market.outcomeType === 'STONK'
-                    ? side
-                      ? 'Long'
-                      : 'Short'
-                    : market.outcomeType === 'PSEUDO_NUMERIC'
-                    ? side
-                      ? 'High'
-                      : 'Low'
-                    : side
-                    ? 'YES'
-                    : 'NO'
-                return (
-                  <button
-                    key={i}
-                    onClick={() => seek(highlightTime(plan, i))}
-                    className="hover:bg-canvas-100 flex w-full items-center justify-between gap-2 rounded-md py-1.5 text-sm tabular-nums"
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <PlayIcon className="text-ink-400 h-4 w-4" />
-                      <span className="font-medium">
-                        {amount(trade.amount)}
-                      </span>
-                      <span
-                        className={side ? 'text-teal-600' : 'text-scarlet-600'}
-                      >
-                        {trade.amount < 0 ? 'Sold ' : ''}
-                        {label}
-                      </span>
-                      {option && (
-                        <span className="truncate" title={option.text}>
-                          {answerLabel(option)}
-                        </span>
-                      )}
-                    </span>
-                    <time
-                      className="text-ink-700 shrink-0"
-                      dateTime={new Date(trade.time).toISOString()}
-                    >
-                      {day(trade.time)} · {formatTime.format(trade.time)}
-                    </time>
-                  </button>
-                )
-              })}
-              {plan.swing && (
-                <button
-                  aria-label="Price swing"
-                  className="text-primary-600 hover:bg-primary-50 flex w-full items-center justify-between gap-1 rounded-md py-1.5 font-medium tabular-nums"
-                  onClick={() => seek(plan.moments[plan.swing!.from] + 0.1)}
-                >
-                  <span className="flex items-center gap-2">
-                    <PlayIcon className="h-4 w-4" />
-                    Price swing
-                  </span>
-                  <span>
-                    {priceLabel(
-                      plan.tape.market,
-                      trades[plan.swing.from].price
-                    )}{' '}
-                    →{' '}
-                    {priceLabel(plan.tape.market, trades[plan.swing.to].price)}{' '}
-                    in {plan.swing.duration}
-                  </span>
-                </button>
-              )}
-            </details>
+            <Setting
+              label="Linger on large trades"
+              on={linger}
+              setOn={setLinger}
+            />
+            <Setting label="Animated bet log" on={showFeed} setOn={setFeed} />
+            {!!events.length && (
+              <Setting
+                label="Pause for chart events"
+                on={showEvents}
+                setOn={setShowEvents}
+                hint={
+                  showEvents && selectedEvents.length
+                    ? '+' + selectedEvents.length + 's'
+                    : undefined
+                }
+              />
+            )}
+          </div>
+          {notes === null && (
+            <p role="status" className="text-ink-600 text-xs">
+              Chart events couldn't load. Reopen the editor to retry, or export
+              without them.
+            </p>
           )}
+
+          <details
+            className="group/advanced"
+            onToggle={(e) => {
+              if (!e.currentTarget.open) stopSample()
+            }}
+          >
+            <summary className="bg-canvas-0 text-ink-700 hover:text-primary-600 sticky top-0 z-10 flex cursor-pointer list-none items-center gap-2 py-1.5 font-medium [&::-webkit-details-marker]:hidden">
+              <AdjustmentsIcon className="h-4 w-4" /> Advanced
+              <ChevronDownIcon className="ml-auto h-4 w-4 transition-transform group-open/advanced:rotate-180 motion-reduce:transition-none" />
+            </summary>
+            <div className="mt-3 space-y-3">
+              {options.length > 0 && (
+                <label className="block font-medium">
+                  {board ? 'Replay view' : 'Follow an answer'}
+                  <select
+                    value={answer}
+                    onChange={(e) => {
+                      setAnswer(e.target.value)
+                      setExtra(false)
+                    }}
+                    className={field}
+                  >
+                    {board && (
+                      <option value="">All answers · Leaderboard</option>
+                    )}
+                    {options.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.text}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {source && view.unavailable && (
+                <p role="status" className="text-ink-600 text-xs">
+                  No public trades for that answer. Showing{' '}
+                  {board ? 'all answers' : view.answer?.text} instead.
+                </p>
+              )}
+              {board && pendingAnswers.length > capacity && (
+                <p className="text-ink-600 text-xs">
+                  All {pendingAnswers.length} answers are ranked. The top three
+                  stay on screen while the other ranks rotate.
+                </p>
+              )}
+              <label className="flex items-center justify-between gap-3 font-medium">
+                Frame rate
+                <select
+                  value={fps}
+                  className={field + ' !mt-0 max-w-[9rem]'}
+                  onChange={(e) => setFps(Number(e.target.value))}
+                >
+                  <option value="60">60 fps</option>
+                  <option value="30">30 fps</option>
+                </select>
+              </label>
+
+              {showEvents && !!events.length && plan && (
+                <details className="text-sm">
+                  <summary className="cursor-pointer font-medium">
+                    Edit chart events · {selectedEvents.length} of{' '}
+                    {events.length}
+                  </summary>
+                  <p className="text-ink-600 mt-2 text-xs">
+                    Each event adds one second. Keep captions short. Edits apply
+                    only to this replay.
+                  </p>
+                  <div className="mt-2 space-y-3 p-1 text-xs">
+                    {events.map((event, i) => {
+                      const j = selectedEvents.indexOf(event)
+                      return (
+                        <div key={event.id}>
+                          <div className={row}>
+                            <label className="flex items-center gap-2">
+                              <input
+                                className={toggle}
+                                type="checkbox"
+                                checked={j >= 0}
+                                aria-label={'Include event ' + (i + 1)}
+                                onChange={(e) => {
+                                  const next = new Set(hidden)
+                                  if (e.target.checked) next.delete(event.id)
+                                  else next.add(event.id)
+                                  setHidden(next)
+                                }}
+                              />
+                              {day(event.time)} ·{' '}
+                              {formatTime.format(event.time)} {zone(event.time)}
+                            </label>
+                            <button
+                              type="button"
+                              aria-label={'View event ' + (i + 1)}
+                              disabled={j < 0}
+                              className="text-primary-600 font-medium disabled:opacity-40"
+                              onClick={() => {
+                                stopSample()
+                                if (plan.chart) {
+                                  seek(plan.chart.starts[j] + 0.5)
+                                  canvas.current?.scrollIntoView({
+                                    block: 'nearest',
+                                  })
+                                }
+                              }}
+                            >
+                              View
+                            </button>
+                          </div>
+                          {(event.answer || event.price != null) && (
+                            <p className="text-ink-600 mt-1 truncate">
+                              {[
+                                event.answer,
+                                event.price != null
+                                  ? eventOdds(market, event.price)
+                                  : undefined,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
+                          <input
+                            type="text"
+                            aria-label={'Event ' + (i + 1) + ' caption'}
+                            maxLength={105}
+                            className={field}
+                            value={captions[event.id] ?? event.caption}
+                            placeholder={event.caption}
+                            disabled={j < 0}
+                            onChange={(e) =>
+                              setCaptions({
+                                ...captions,
+                                [event.id]: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+                </details>
+              )}
+              <div className="border-ink-200 space-y-3 border-t pt-3">
+                <div>
+                  <div className={row}>
+                    <span>Trader bubbles</span>
+                    <div
+                      role="group"
+                      aria-label="Trader bubbles"
+                      className="bg-canvas-100 flex gap-0.5 rounded-lg p-0.5"
+                    >
+                      {(['representative', 'all'] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          aria-pressed={mode === crowd}
+                          onClick={() => setCrowd(mode)}
+                          className={
+                            'rounded-md px-2 py-1.5 text-xs font-medium ' +
+                            (mode === crowd
+                              ? 'bg-canvas-0 text-primary-600 shadow-sm'
+                              : 'text-ink-600 hover:text-ink-900')
+                          }
+                        >
+                          {mode === 'all' ? 'All' : 'Representative'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <p className="text-ink-600 mt-1 text-xs">
+                    {crowd === 'all'
+                      ? board && !answer
+                        ? 'Bubbles follow holders between visible answers.'
+                        : 'One bubble per holder. Every side change is animated.'
+                      : board && !answer
+                      ? 'A sample of profiles for each answer.'
+                      : 'Up to ' +
+                        portraitLimit(showFeed) +
+                        ' profiles. Everyone counts toward the totals.'}
+                  </p>
+                </div>
+                <label className={row}>
+                  Public names and avatars
+                  <input
+                    type="checkbox"
+                    className={toggle}
+                    checked={identities}
+                    onChange={(e) => setIdentities(e.target.checked)}
+                  />
+                </label>
+                <div className={row}>
+                  <label
+                    className={
+                      'flex flex-1 items-center gap-2' +
+                      (identities ? '' : ' text-ink-500')
+                    }
+                  >
+                    Enlarge avatars on switches
+                    <input
+                      type="checkbox"
+                      className={toggle}
+                      checked={style.enlargeSwitches}
+                      disabled={!identities}
+                      onChange={(e) => setEnlargeSwitches(e.target.checked)}
+                    />
+                  </label>
+                  {identities && switchAt !== undefined && (
+                    <button
+                      type="button"
+                      className="text-primary-600 hover:bg-canvas-100 h-7 shrink-0 rounded-md px-2 text-xs font-medium"
+                      onClick={() => {
+                        stopSample()
+                        if (plan) seek(filmTime(plan, switchAt))
+                      }}
+                    >
+                      View switch
+                    </button>
+                  )}
+                </div>
+
+                {username && identities && (
+                  <label className={row}>
+                    Credit @{username} at the end
+                    <input
+                      className={toggle}
+                      type="checkbox"
+                      checked={credit}
+                      onChange={(e) => setCredit(e.target.checked)}
+                    />
+                  </label>
+                )}
+              </div>
+              <div className="border-ink-200 space-y-3 border-t pt-3">
+                <div className="flex items-end gap-2">
+                  <label className="min-w-0 flex-1 font-medium">
+                    Soundtrack
+                    <select
+                      className={field}
+                      value={sound.track}
+                      onChange={(e) => {
+                        pause()
+                        stopSample()
+                        setSound({ ...sound, track: e.target.value as Track })
+                      }}
+                    >
+                      {Object.entries(music).map(([id, name]) => (
+                        <option key={id} value={id}>
+                          {id === 'story' && story
+                            ? 'Story score · ' + story.kind
+                            : name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    className="border-ink-300 text-primary-600 hover:bg-canvas-100 flex h-[38px] w-24 items-center justify-center gap-1 rounded-lg border font-medium disabled:opacity-40"
+                    onClick={listen}
+                    disabled={
+                      sound.track === 'none' ||
+                      (sound.track === 'story' && !plan)
+                    }
+                    aria-label={
+                      listening
+                        ? 'Stop soundtrack preview'
+                        : 'Listen to soundtrack'
+                    }
+                  >
+                    {listening ? (
+                      <PauseIcon className="h-4 w-4" />
+                    ) : (
+                      <PlayIcon className="h-4 w-4" />
+                    )}
+                    {listening ? 'Stop' : 'Listen'}
+                  </button>
+                </div>
+                {sound.track === 'story' && (
+                  <p className="text-ink-600 text-xs">
+                    {!story
+                      ? 'Your score will be ready to preview once the trades load.'
+                      : story.kind === 'Comeback'
+                      ? story.subject +
+                        ' fell from ' +
+                        Math.round(story.high * 100) +
+                        '% to ' +
+                        Math.round(story.low * 100) +
+                        '%. The music lifts when it crosses 50% again at ' +
+                        clock(story.at) +
+                        '.'
+                      : story.kind === 'Market pulse'
+                      ? 'The rhythm follows trading activity and builds toward the biggest order.'
+                      : 'The score follows the biggest odds swing, with a change at ' +
+                        clock(story.at) +
+                        '.'}
+                  </p>
+                )}
+                <div className={row}>
+                  <label className="flex flex-1 items-center gap-2">
+                    Trade sounds
+                    <input
+                      type="checkbox"
+                      className={toggle}
+                      checked={sound.effects}
+                      onChange={(e) => {
+                        pause()
+                        if (preview === 'effects') stopSample()
+                        setSound({ ...sound, effects: e.target.checked })
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={listenEffects}
+                    className="text-primary-600 hover:bg-canvas-100 flex h-7 w-24 items-center justify-center gap-1 rounded-md text-xs font-medium"
+                    aria-label={
+                      preview === 'effects'
+                        ? 'Stop trade sound preview'
+                        : 'Preview trade sounds'
+                    }
+                  >
+                    {preview === 'effects' ? (
+                      <PauseIcon className="h-4 w-4" />
+                    ) : (
+                      <PlayIcon className="h-4 w-4" />
+                    )}
+                    {preview === 'effects' ? 'Stop' : 'Preview'}
+                  </button>
+                </div>
+                <label className={row + (sound.effects ? '' : ' text-ink-500')}>
+                  Match sounds to trade pace
+                  <input
+                    type="checkbox"
+                    className={toggle}
+                    disabled={!sound.effects}
+                    checked={sound.effects && sound.followPace}
+                    onChange={(e) => {
+                      pause()
+                      if (preview === 'effects') stopSample()
+                      setSound({ ...sound, followPace: e.target.checked })
+                    }}
+                  />
+                </label>
+              </div>
+              {plan && (marks.length > 0 || plan.swing) && (
+                <details className="border-ink-200 border-t pt-3">
+                  <summary className="cursor-pointer font-medium">
+                    Jump to a moment
+                  </summary>
+                  <div className="text-ink-600 mb-1 flex items-center justify-between text-xs font-medium">
+                    <span>Largest trades</span>
+                    <span>Pacific time</span>
+                  </div>
+                  {marks.map((i) => {
+                    const trade = trades[i]
+                    const side = trade.side > 0
+                    const option = plan.tape.book?.answers.find(
+                      (a) => a.id === trade.answerId
+                    )
+                    const label =
+                      market.outcomeType === 'STONK'
+                        ? side
+                          ? 'Long'
+                          : 'Short'
+                        : market.outcomeType === 'PSEUDO_NUMERIC'
+                        ? side
+                          ? 'High'
+                          : 'Low'
+                        : side
+                        ? 'YES'
+                        : 'NO'
+                    return (
+                      <button
+                        key={i}
+                        onClick={() => seek(highlightTime(plan, i))}
+                        className="hover:bg-canvas-100 flex w-full items-center justify-between gap-2 rounded-md py-1.5 text-xs tabular-nums md:text-sm"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <PlayIcon className="text-ink-400 h-4 w-4" />
+                          <span className="font-medium">
+                            {amount(trade.amount)}
+                          </span>
+                          <span
+                            className={
+                              tradeRaisesYes(trade)
+                                ? 'text-teal-600'
+                                : 'text-scarlet-600'
+                            }
+                          >
+                            {trade.amount < 0 ? 'Sold ' : ''}
+                            {label}
+                          </span>
+                          {option && (
+                            <span className="truncate" title={option.text}>
+                              {answerLabel(option)}
+                            </span>
+                          )}
+                        </span>
+                        <time
+                          className="text-ink-700 shrink-0"
+                          dateTime={new Date(trade.time).toISOString()}
+                        >
+                          {day(trade.time)} · {formatTime.format(trade.time)}{' '}
+                          {zone(trade.time)}
+                        </time>
+                      </button>
+                    )
+                  })}
+                  {plan.swing && (
+                    <button
+                      aria-label="Price swing"
+                      className="text-primary-600 hover:bg-primary-50 flex w-full items-center justify-between gap-1 rounded-md py-1.5 font-medium tabular-nums"
+                      onClick={() => seek(plan.moments[plan.swing!.from] + 0.1)}
+                    >
+                      <span className="flex items-center gap-2">
+                        <PlayIcon className="h-4 w-4" />
+                        Price swing
+                      </span>
+                      <span>
+                        {priceLabel(
+                          plan.tape.market,
+                          trades[plan.swing.from].price
+                        )}{' '}
+                        →{' '}
+                        {priceLabel(
+                          plan.tape.market,
+                          trades[plan.swing.to].price
+                        )}{' '}
+                        in {plan.swing.duration}
+                      </span>
+                    </button>
+                  )}
+                </details>
+              )}
+
+              <details className="border-ink-200 space-y-2 border-t pt-3">
+                <summary className="text-ink-700 cursor-pointer font-medium">
+                  Replay details
+                </summary>
+                <p className="text-ink-600 text-xs">
+                  {!plan
+                    ? all
+                      ? 'Runtime depends on the number of trades.'
+                      : 'Highlights follow the full market history.'
+                    : all
+                    ? 'Every trade gets screen time. ' +
+                      clock(plan.length) +
+                      ' runtime.' +
+                      (plan.length > 150 ? ' Saves directly to disk.' : '')
+                    : showFeed
+                    ? 'Showing ' +
+                      num(plan.feed.length) +
+                      ' of ' +
+                      num(trades.length) +
+                      ' bet log entries.'
+                    : 'All trades count toward the replay.'}
+                  {base &&
+                    !all &&
+                    base.length > Number(cut) &&
+                    ' Extended to ' +
+                      clock(base.length) +
+                      ' to fit all switches and visible answers.'}
+                </p>
+                <p className="text-ink-600 mt-2 text-xs">
+                  All times are Pacific.{' '}
+                  {board && !answer
+                    ? 'Each holder follows their largest positive YES position by shares.'
+                    : 'Side counts include every account with a net position from public trades.'}{' '}
+                  Positions are estimates. Trades at the same instant can share
+                  a quote.
+                </p>
+                {identities && (
+                  <p className="text-ink-600 mt-2 text-xs">
+                    {stats.total
+                      ? num(stats.found) +
+                        ' current avatars loaded for ' +
+                        num(stats.total) +
+                        ' accounts. '
+                      : ''}
+                    Missing images use initials, numbers or colored dots.
+                  </p>
+                )}
+                {identities && stats.remaining > 0 && !loading && !extra && (
+                  <button
+                    className="text-primary-600 mt-2"
+                    onClick={() => setExtra(true)}
+                  >
+                    Load more portraits (up to {num(stats.remaining)})
+                  </button>
+                )}
+              </details>
+            </div>
+          </details>
         </fieldset>
         {error && (
           <div className="text-scarlet-600 mt-3" role="alert">

@@ -1,4 +1,14 @@
 import { test } from 'node:test'
+import {
+  captionFor,
+  chartEvents,
+  chartFrame,
+  eventOdds,
+  filmTime,
+  withChartEvents,
+  type ChartNote,
+} from './chart-events'
+import { day, formatTime, zone } from './pacific'
 import { detectStory, StoryMusic } from './story'
 import { bounds } from './crowd'
 import {
@@ -14,6 +24,8 @@ import { palette, presets } from './themes'
 import { canCreateReplay } from './eligible'
 import {
   assertMarket,
+  readableOdds,
+  tradeRaisesYes,
   highlightTime,
   upper,
   impactLabel,
@@ -1082,4 +1094,190 @@ test('all holders switch in a crowded board row even when the same answer leads 
     )
     assert.ok(flights.every((m) => m.duration >= 2 / 30))
   }
+})
+
+const note = (
+  id: number,
+  event_time: number,
+  answer_id: string | null = null
+): ChartNote => ({
+  id,
+  event_time,
+  answer_id,
+  contract_id: m.id,
+  text: 'An event ' + id,
+})
+test('color indicates the direction of a trade on YES, including a sale', () => {
+  assert.equal(tradeRaisesYes({ side: 1, amount: 12 }), true)
+  assert.equal(tradeRaisesYes({ side: -1, amount: 12 }), false)
+  assert.equal(tradeRaisesYes({ side: 1, amount: -12 }), false)
+  assert.equal(tradeRaisesYes({ side: -1, amount: -12 }), true)
+})
+test('Pacific time keeps the correct day across UTC midnight and switches offsets with DST', () => {
+  const winter = Date.parse('2025-01-01T07:59:00Z')
+  assert.equal(day(winter), '31 Dec 2024')
+  assert.equal(formatTime.format(winter), '23:59')
+  const spring = Date.parse('2025-03-09T10:00:00Z')
+  assert.equal(formatTime.format(spring - 1), '01:59')
+  assert.equal(zone(spring - 1), 'PST')
+  assert.equal(formatTime.format(spring), '03:00')
+  assert.equal(zone(spring), 'PDT')
+})
+test('readable odds sample observed quotes, preserve large bets and end on the exact final price', () => {
+  const data = tape(
+    m,
+    Array.from({ length: 1800 }, (_, i) =>
+      bet(i + 1, { probAfter: 0.4 + i / 20000, amount: i === 950 ? 600 : 1 })
+    )
+  )
+  const p = makePlan(data, 20)
+  const odds = readableOdds(p)
+  assert.equal(odds(0), data.open)
+  let changes = 0,
+    last = data.open
+  for (let frame = 0; frame < 60 * p.length; frame++) {
+    const time = frame / 60
+    const i = upper(p.moments, time) - 1
+    const v = odds(time)
+    if (v !== last) changes++
+    if (i < 0) assert.equal(v, data.open)
+    else assert.ok(v !== data.open ? v <= data.trades[i].price : true)
+    last = v
+  }
+  assert.ok(changes > 10 && changes <= 60)
+  for (const i of p.stars)
+    assert.equal(odds(p.moments[i]), data.trades[i].price)
+  assert.equal(odds(p.end), data.last)
+  assert.equal(odds(0), data.open)
+})
+test('chart events use historical quotes through that instant and skip unrelated or invalid notes', () => {
+  const data = tape(m, [
+    bet(1, { probAfter: 0.43872 }),
+    bet(2, { probAfter: 0.3 }),
+    bet(3, { probAfter: 0.97 }),
+  ])
+  data.loaded = 4800
+  const p = makePlan(data, 20)
+  const events = chartEvents(p, [
+    note(3, 1500),
+    note(2, 1000),
+    note(4, 4700),
+    note(1, 500),
+    note(2, 1000),
+    note(5, 0),
+    note(6, 5000),
+    note(7, NaN),
+    note(8, 1500, 'x'),
+    { ...note(9, 1500), contract_id: 'other' },
+    { ...note(10, 1000), text: '   ' },
+  ])
+  assert.deepEqual(
+    events.map((e) => [e.id, e.price]),
+    [
+      [1, 0.48],
+      [2, 0.43872],
+      [3, 0.43872],
+      [4, 0.97],
+    ]
+  )
+  assert.equal(eventOdds(m, events[1].price!), '43.87%')
+  assert.equal(eventOdds(m, 0.000001), '<0.01%')
+  assert.equal(events[1].cursor, p.moments[0])
+  assert.ok(events[2].cursor > p.moments[0] && events[2].cursor < p.moments[1])
+  assert.equal(withChartEvents(p, []), p)
+})
+test('one second per note including coincident notes, at 30 and 60 fps, without losing a trade or misplacing its sound', () => {
+  const p = makePlan(tape(m, [bet(1), bet(2, { amount: 150 }), bet(3)]), 20)
+  const events = chartEvents(p, [note(2, 1500), note(1, 1500), note(3, 2000)])
+  const film = withChartEvents(p, events)
+  assert.equal(film.length, p.length + 3)
+  assert.equal(chartFrame(film.chart, highlightTime(film, 1)).index, -1)
+  assert.deepEqual(
+    events.map((e) => e.id),
+    [1, 2, 3]
+  )
+  assert.deepEqual(film.moments, [
+    p.moments[0],
+    p.moments[1] + 2,
+    p.moments[2] + 3,
+  ])
+  assert.equal(
+    tradeCues(film, true).find((c) => c.kind === 'largest')?.at,
+    film.moments[1]
+  )
+  for (const fps of [30, 60]) {
+    const counts = events.map(() => 0)
+    for (let frame = 0; frame < film.length * fps; frame++) {
+      const at = frame / fps
+      const { time, index } = chartFrame(film.chart, at)
+      if (index >= 0) {
+        counts[index]++
+        assert.equal(time, events[index].cursor)
+      } else assert.ok(Math.abs(filmTime(film, time) - at) < 1e-8)
+    }
+    assert.deepEqual(counts, [fps, fps, fps])
+  }
+  assert.equal(chartFrame(film.chart, film.length).time, p.length)
+})
+test('an answer event pins the exact linked quote in both the board and individual replay', () => {
+  const bets = [
+    ...records,
+    bet(9, {
+      answerId: 'x',
+      isRedemption: true,
+      shares: 0,
+      amount: 0,
+      createdTime: 2200,
+      probAfter: 0.4487,
+    }),
+  ]
+  const notes = [
+    note(1, 2300, 'x'),
+    note(2, 2300, 'y'),
+    note(3, 2300, 'z'),
+    note(4, 2300, 'unknown'),
+    note(5, 2300),
+  ]
+  const board = makePlan(tape(multi, bets), 20)
+  const [x, y, z, all] = chartEvents(board, notes)
+  assert.equal(x.price, 0.4487)
+  assert.equal(x.board?.rows.find((r) => r.answer.id === 'x')?.price, x.price)
+  assert.equal(y.price, 0.2)
+  assert.equal(z.price, undefined)
+  assert.equal(all.id, 5)
+  assert.equal(all.price, undefined)
+  const single = makePlan(tape(multi, bets, answers[0]), 20)
+  const selected = chartEvents(single, notes)
+  assert.deepEqual(
+    selected.map((e) => e.id),
+    [1, 5]
+  )
+  assert.equal(selected[0].price, x.price)
+  const read = readableOdds(single, withChartEvents(single, selected).chart)
+  assert.equal(read(selected[0].cursor + 0.01), x.price)
+})
+test('concise event text drops long URLs and wraps only the public caption', () => {
+  assert.equal(
+    captionFor('  https://example.org/a-story   '),
+    'example.org · a story'
+  )
+  assert.equal(
+    captionFor(
+      'The scientific paper was published today. https://example.org/extra'
+    ),
+    'The scientific paper was published today.'
+  )
+  assert.equal(
+    captionFor(
+      'Final vote counted. ' + 'A full explanation follows. '.repeat(4)
+    ),
+    'Final vote counted.'
+  )
+  assert.equal(
+    captionFor(
+      'https://example.org/a-story?token=123 ' + 'Long text '.repeat(30)
+    ),
+    'example.org · a story'
+  )
+  assert.ok(Array.from(captionFor('Long text '.repeat(30))).length <= 58)
 })
