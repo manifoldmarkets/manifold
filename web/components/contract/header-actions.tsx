@@ -17,6 +17,7 @@ import { GoGraph } from 'react-icons/go'
 import { IoDuplicate } from 'react-icons/io5'
 import { MdOutlineReport } from 'react-icons/md'
 import { TiVolumeMute } from 'react-icons/ti'
+import { buttonClass } from 'web/components/buttons/button'
 import { CopyLinkOrShareButton } from 'web/components/buttons/copy-link-button'
 import { RepostButton, RepostModal } from 'web/components/comments/repost-modal'
 import { useNativeInfo } from 'web/components/native-message-provider'
@@ -245,7 +246,7 @@ export function HeaderActions(props: {
   ]
 
   return (
-    <Row className="mr-4 shrink-0 items-center [&>*]:flex">
+    <Row className="mr-2 shrink-0 items-center gap-1.5 [&>*]:flex">
       {!contract.coverImageUrl && isCreator && (
         <ChangeBannerButton contract={contract} className="ml-3 first:ml-0" />
       )}
@@ -274,7 +275,10 @@ export function HeaderActions(props: {
           trackingInfo={{ contractId: contract.id }}
         />
       )}
-      <DropdownMenu items={dropdownItems} />
+      <DropdownMenu
+        items={dropdownItems}
+        buttonClass={buttonClass('xs', 'gray-white')}
+      />
       <ContractInfoDialog
         contract={contract}
         user={user}

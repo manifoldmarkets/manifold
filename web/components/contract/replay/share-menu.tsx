@@ -2,6 +2,7 @@ import { FilmIcon, LinkIcon, ShareIcon } from '@heroicons/react/outline'
 import type { Contract } from 'common/contract'
 import { getShareUrl } from 'common/util/share'
 import toast from 'react-hot-toast'
+import { buttonClass } from 'web/components/buttons/button'
 import { useNativeInfo } from 'web/components/native-message-provider'
 import DropdownMenu from 'web/components/widgets/dropdown-menu'
 import { useUser } from 'web/hooks/use-user'
@@ -25,7 +26,7 @@ export function MarketShareMenu(props: {
       menuItemsClass="!z-[60]"
       buttonClass={
         compact
-          ? 'p-2 rounded-md hover:bg-canvas-100'
+          ? buttonClass('xs', 'gray-white')
           : 'border border-ink-300 hover:bg-canvas-100 text-sm rounded-md gap-1.5 px-3 py-2 font-medium'
       }
       buttonContent={
