@@ -6,6 +6,8 @@ import React from 'react'
 import { FaGift } from 'react-icons/fa6'
 import { GoGraph } from 'react-icons/go'
 import { TbTargetArrow } from 'react-icons/tb'
+import { useAPIGetter } from 'web/hooks/use-api-getter'
+import { useDrawingStatus } from 'web/hooks/use-drawing-status'
 import { track } from 'web/lib/service/analytics'
 import { AboutManifold } from './about-manifold'
 import { Col } from './layout/col'
@@ -147,27 +149,36 @@ const CashPrizes = ({
   onClick,
 }: {
   onClick: (sectionTitle: string) => void
-}) => (
-  <ExpandSection
-    title={
-      <>
-        <FaGift className="mr-2 h-4 w-4" />
-        How do I win cash prizes?
-      </>
-    }
-    onClick={() => onClick('How do I win cash prizes?')}
-  >
-    <div className="pb-2">
-      Manifold runs regular prize drawings where you can win real USDC.
-    </div>
-    <div className="pb-2">
-      No purchase necessary—you can claim a free entry once per drawing. Winners
-      will need a crypto wallet to receive their winnings.
-    </div>
-    <div className="pb-2">
-      <Link href="/prize" className="text-primary-700 hover:underline">
-        Enter the current prize drawing →
-      </Link>
-    </div>
-  </ExpandSection>
-)
+}) => {
+  const { data } = useAPIGetter('get-sweepstakes', {})
+  const { status } = useDrawingStatus(data?.sweepstakes?.closeTime)
+  if (!status || status === 'archived') return null
+
+  return (
+    <ExpandSection
+      title={
+        <>
+          <FaGift className="mr-2 h-4 w-4" />
+          How do I win cash prizes?
+        </>
+      }
+      onClick={() => onClick('How do I win cash prizes?')}
+    >
+      <div className="pb-2">
+        Manifold runs regular prize drawings where you can win real USDC.
+      </div>
+      <div className="pb-2">
+        No purchase necessary—you can claim a free entry once per drawing.
+        Winners will need a crypto wallet to receive their winnings.
+      </div>
+      <div className="pb-2">
+        <Link href="/prize" className="text-primary-700 hover:underline">
+          {status === 'live'
+            ? 'Enter the current prize drawing'
+            : 'View the latest prize drawing'}{' '}
+          →
+        </Link>
+      </div>
+    </ExpandSection>
+  )
+}

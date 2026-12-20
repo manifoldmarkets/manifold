@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/router'
+import Link from 'next/link'
+import { ChevronLeftIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
 import { sumBy } from 'lodash'
 import { FaStar } from 'react-icons/fa'
@@ -11,12 +13,12 @@ import { MAX_LOAN_NET_WORTH_PERCENT } from 'common/loans'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { REFERRAL_AMOUNT } from 'common/economy'
 import { MARKET_CREATION_QUESTS, QUEST_DETAILS } from 'common/quest'
-import { shortFormatNumber } from 'common/util/format'
+import { formatMoney, shortFormatNumber } from 'common/util/format'
 import {
   SUPPORTER_TIERS,
+  TIER_ORDER,
   SUPPORTER_BENEFITS,
   SupporterTier,
-  EffectiveTier,
   EFFECTIVE_TIER_LABELS,
   TIER_BENEFITS,
 } from 'common/supporter-config'
@@ -37,6 +39,7 @@ import {
   useMembershipGrants,
 } from 'web/components/shop/supporter/membership-grants'
 import { useUser } from 'web/hooks/use-user'
+import { firebaseLogin } from 'web/lib/firebase/users'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { useCurrentPortfolio } from 'web/hooks/use-portfolio-history'
 import { APIError, api } from 'web/lib/api/api'
@@ -72,6 +75,13 @@ export default function SupporterPage() {
   >({})
   const [hoveredTier, setHoveredTier] = useState<SupporterTier | null>(null)
   const [selectedTier, setSelectedTier] = useState<SupporterTier>('plus')
+  // Start with today's benefits. Explicit plan choices update the estimate,
+  // but comparing Free must never change the checkout selection.
+  const [comparison, setComparison] = useState<ComparisonTier>()
+  const selectTier = (tier: ComparisonTier) => {
+    setComparison(tier)
+    if (tier !== 'free') setSelectedTier(tier)
+  }
 
   // Honor ?tier= query param (e.g. when navigating from the shop card)
   const router = useRouter()
@@ -81,7 +91,7 @@ export default function SupporterPage() {
       typeof queryTier === 'string' &&
       (queryTier === 'basic' || queryTier === 'plus' || queryTier === 'premium')
     ) {
-      setSelectedTier(queryTier)
+      selectTier(queryTier)
     }
   }, [router.query.tier])
 
@@ -196,10 +206,15 @@ export default function SupporterPage() {
     ? grants.refresh
     : undefined
 
-  // Active tier for highlighting (hovered or selected)
-  const activeTier = hoveredTier ?? selectedTier
-  const canCancel = activeTier === currentTier && isAutoRenewing
-  const displayTier = hoveredTier ?? benefitTier ?? activeTier
+  // Hover previews the comparison only. Checkout always uses the selected plan.
+  const canCancel = selectedTier === currentTier && isAutoRenewing
+  const effectiveTier = user && getEffectiveTier(user)
+  const defaultComparison =
+    effectiveTier &&
+    effectiveTier !== 'restricted' &&
+    effectiveTier !== 'reduced'
+      ? effectiveTier
+      : selectedTier
 
   // Gate access after all hooks run (react-hooks/rules-of-hooks): hooks must be
   // called unconditionally on every render. Admins bypass the feature flag so
@@ -209,7 +224,7 @@ export default function SupporterPage() {
   }
 
   return (
-    <Page trackPageView="supporter page" className="p-3">
+    <Page trackPageView="supporter page">
       <SEO
         title="Manifold Membership"
         description="Unlock premium benefits with Manifold Plus, Pro, or Premium"
@@ -223,57 +238,48 @@ export default function SupporterPage() {
         />
       )}
 
-      {/* No overflow-x clipping here: it hard-cuts the tier cards' glow
-          (a box-shadow) at the column edge. A box-shadow never adds to
-          scrollable width, so letting it bleed can't cause a horizontal
-          scrollbar. Wide *content* is guarded elsewhere — the hero truncates
-          via min-w-0, BenefitsTable has its own overflow-x-auto — and min-w-0
-          here keeps this Col from forcing the page wider. */}
-      <Col className="mx-auto w-full min-w-0 max-w-3xl gap-6">
-        {/* Hero Section */}
-        <div className="border-ink-200 bg-canvas-0 min-w-0 rounded-xl border p-4">
-          <Row className="min-w-0 items-center justify-between gap-4">
-            {/* Left: Avatar + Name + Badge (changes on hover/select) */}
+      <Col className="mx-auto w-full min-w-0 max-w-3xl gap-5 px-3 py-5 sm:px-4">
+        <header>
+          <Link
+            href="/shop"
+            className="text-ink-600 hover:text-primary-700 mb-2 inline-flex items-center gap-1 text-sm font-medium"
+          >
+            <ChevronLeftIcon className="h-4 w-4" />
+            Mana Shop
+          </Link>
+          <h1 className="flex items-center gap-2 text-xl font-bold tracking-tight sm:text-2xl">
+            <FaStar className="h-5 w-5 text-amber-500 sm:h-6 sm:w-6" />
+            Manifold Membership
+          </h1>
+          <p className="text-ink-600 mt-1 text-sm">
+            Support Manifold and earn more mana from quests.
+          </p>
+        </header>
+        {user && (
+          <Row className="border-ink-200 bg-canvas-0 flex-wrap items-center justify-between gap-3 rounded-xl border bg-gradient-to-br from-amber-50/80 via-transparent to-indigo-50/60 p-3 dark:from-amber-500/10 dark:to-indigo-500/10 sm:p-4">
             <Row className="min-w-0 flex-1 items-center gap-3">
               <Avatar
-                username={user?.username}
-                avatarUrl={user?.avatarUrl}
-                size="lg"
+                username={user.username}
+                avatarUrl={user.avatarUrl}
+                size="md"
                 noLink
-                entitlements={user?.entitlements}
+                entitlements={user.entitlements}
                 displayContext="shop"
               />
-              <Col className="min-w-0 flex-1 gap-0.5">
-                <Row className="min-w-0 items-center gap-2">
-                  <span className="truncate text-lg font-bold">
-                    {user?.name ?? 'You'}
-                  </span>
-                  {/* Show hovered tier star, or current tier star */}
-                  <span className="relative inline-flex">
-                    <FaStar
-                      className={clsx(
-                        'h-4 w-4 transition-colors duration-150',
-                        displayTier === 'basic' && 'text-gray-400',
-                        displayTier === 'plus' && 'text-indigo-500',
-                        displayTier === 'premium' && 'text-amber-500'
-                      )}
-                    />
-                    {displayTier === 'premium' && (
-                      <FaStar className="absolute inset-0 h-4 w-4 animate-pulse text-amber-500 opacity-50 blur-[1px]" />
-                    )}
-                  </span>
-                </Row>
-                {/* Show hovered tier text, or current tier text */}
-                <span
-                  className={clsx(
-                    'text-sm font-medium transition-colors duration-150',
-                    SUPPORTER_TIERS[displayTier].textColor
+              <Col className="min-w-0 gap-0.5">
+                <Row className="items-center gap-1.5">
+                  <span className="truncate font-semibold">{user.name}</span>
+                  {benefitTier && (
+                    <TierBadge tier={benefitTier} size="sm" animate />
                   )}
-                >
-                  Manifold {SUPPORTER_TIERS[displayTier].name}
+                </Row>
+                <span className="text-ink-600 text-sm">
+                  {benefitTier
+                    ? SUPPORTER_TIERS[benefitTier].displayName
+                    : 'Free plan'}
                 </span>
                 {currentEntitlement?.grantedTime && (
-                  <span className="text-ink-400 text-xs">
+                  <span className="text-ink-500 text-xs">
                     Member since{' '}
                     {new Date(
                       currentEntitlement.grantedTime
@@ -285,41 +291,30 @@ export default function SupporterPage() {
                 )}
               </Col>
             </Row>
-
-            {/* Right: Renewal/expiry info (for supporters) or tagline (for non-supporters) */}
-            {isSupporter && renewalDate ? (
+            {isSupporter && renewalDate && !grants.view?.paid ? (
               <Col className="items-end gap-0.5">
-                <div className="text-ink-500 text-xs">
-                  {currentTier && SUPPORTER_TIERS[currentTier].name}{' '}
+                <div className="text-ink-600 text-xs">
+                  {SUPPORTER_TIERS[currentTier].name}{' '}
                   {isAutoRenewing ? 'renews' : 'ends'}
                 </div>
-                <span
-                  className={clsx(
-                    'text-lg font-bold',
-                    isAutoRenewing ? 'text-amber-600' : 'text-ink-500'
-                  )}
-                >
-                  {renewalDate}
-                </span>
+                <span className="font-semibold">{renewalDate}</span>
                 {!!grants.view?.remainingFreeMs && (
-                  <span className="text-ink-500 text-right text-xs">
+                  <span className="text-ink-600 text-right text-xs">
                     includes{' '}
                     {formatMembershipDays(grants.view.remainingFreeMs, 'free')}
                   </span>
                 )}
               </Col>
-            ) : grants.active || overdueTier ? null : (
-              <Col className="hidden items-end gap-0.5 sm:flex">
-                <span className="text-ink-600 text-sm font-medium">
-                  Support Manifold
-                </span>
-                <span className="text-ink-500 text-xs">
-                  Unlock premium benefits
+            ) : (
+              <Col className="items-end gap-0.5">
+                <span className="text-ink-600 text-xs">Balance</span>
+                <span className="font-semibold tabular-nums">
+                  {formatMoney(user.balance)}
                 </span>
               </Col>
             )}
           </Row>
-        </div>
+        )}
 
         {overdueTier && (
           <OverdueRenewal
@@ -334,66 +329,70 @@ export default function SupporterPage() {
           turnOffRenewal={handleCancelSubscription}
         />
 
-        {/* Horizontal Tier Selector */}
-        <TierSelector
-          currentTier={currentTier}
-          selectedTier={selectedTier}
-          hoveredTier={hoveredTier}
-          onSelect={setSelectedTier}
-          onHover={setHoveredTier}
-          onHoverEnd={() => setHoveredTier(null)}
-          effectiveBalance={effectiveBalance}
-          variant="page"
-        />
-
-        {/* Subscribe/Upgrade Button */}
-        {membershipRefreshFailed && (
-          <Col className="border-ink-200 bg-canvas-0 gap-2 rounded-xl border p-4">
-            <p role="alert" className="text-ink-700">
-              We couldn't refresh your membership. Refresh its status before
-              making another change.
-            </p>
-            <Button
-              color="gray-outline"
-              onClick={refreshMembership}
-              loading={refreshingMembership}
-            >
-              Refresh membership
-            </Button>
-          </Col>
-        )}
-        {user && !checkoutGrantView && !membershipRefreshFailed && (
-          <MembershipCheckoutStatus onRetry={retryCheckout} />
-        )}
-        {(!user || checkoutGrantView || canCancel) && (
-          <SubscribeButton
-            tier={activeTier}
-            {...checkout}
-            effectiveBalance={effectiveBalance}
-            loading={purchasing === TIER_ITEMS[activeTier].id || cancelling}
-            disabled={
-              !user ||
-              !!purchasing ||
-              cancelling ||
-              refreshingMembership ||
-              membershipRefreshFailed
-            }
-            onClick={() => confirmation.open(activeTier)}
-            onCancelClick={() => setConfirmingCancel(true)}
-            entitlements={user?.entitlements}
-            isAutoRenewing={checkout.currentEntitlement?.autoRenew}
+        <section className="flex flex-col gap-4">
+          <h2 className="text-lg font-semibold">Choose a plan</h2>
+          <TierSelector
+            currentTier={currentTier}
+            selectedTier={selectedTier}
+            hoveredTier={hoveredTier}
+            onSelect={selectTier}
+            onHover={setHoveredTier}
+            onHoverEnd={() => setHoveredTier(null)}
+            variant="page"
           />
-        )}
 
-        {/* Benefits Comparison Table with Column Highlight */}
-        <BenefitsTable currentTier={benefitTier} activeTier={activeTier} />
+          {membershipRefreshFailed && (
+            <Col className="border-ink-200 bg-canvas-0 gap-2 rounded-xl border p-4">
+              <p role="alert" className="text-ink-700">
+                We couldn't refresh your membership. Refresh its status before
+                making another change.
+              </p>
+              <Button
+                color="gray-outline"
+                onClick={refreshMembership}
+                loading={refreshingMembership}
+              >
+                Refresh membership
+              </Button>
+            </Col>
+          )}
+          {user && !checkoutGrantView && !membershipRefreshFailed && (
+            <MembershipCheckoutStatus onRetry={retryCheckout} />
+          )}
+          {user === null && (
+            <Button color="indigo" size="xl" onClick={firebaseLogin}>
+              Sign in to subscribe
+            </Button>
+          )}
+          {user && (checkoutGrantView || canCancel) && (
+            <SubscribeButton
+              tier={selectedTier}
+              {...checkout}
+              effectiveBalance={effectiveBalance}
+              loading={purchasing === TIER_ITEMS[selectedTier].id || cancelling}
+              disabled={
+                !!purchasing ||
+                cancelling ||
+                refreshingMembership ||
+                membershipRefreshFailed
+              }
+              onClick={() => confirmation.open(selectedTier)}
+              onCancelClick={() => setConfirmingCancel(true)}
+              entitlements={user?.entitlements}
+              isAutoRenewing={checkout.currentEntitlement?.autoRenew}
+            />
+          )}
+        </section>
+        <BenefitsTable
+          currentTier={benefitTier}
+          activeTier={hoveredTier ?? selectedTier}
+        />
 
         {/* Monthly Value Breakdown */}
         <MonthlyValueBreakdown
-          selectedTier={selectedTier}
-          onSelectTier={setSelectedTier}
+          comparatorTier={comparison ?? defaultComparison}
+          onSelectTier={selectTier}
           userNetWorth={userNetWorth}
-          userEffectiveTier={user ? getEffectiveTier(user) : undefined}
         />
       </Col>
 
@@ -545,13 +544,8 @@ function BenefitRow({ icon, label }: { icon: string; label: string }) {
   )
 }
 
-// Subscriber-tier shorthand used as default subscriber comparison target.
-const SUBSCRIBER_TIERS = new Set<EffectiveTier>(['basic', 'plus', 'premium'])
-
-// Free tiers offered in the comparator. Flagged/blocked accounts aren't a
-// tier anyone chooses, so they aren't offered; those users open on a
-// subscriber tier instead.
-const FREE_COMPARATOR_TIERS: EffectiveTier[] = ['free']
+type ComparisonTier = 'free' | SupporterTier
+const COMPARISON_TIERS: ComparisonTier[] = ['free', ...TIER_ORDER]
 
 // Baseline monthly mana a fully-engaged free user earns from quests/streak.
 // Used to derive deltas for subscriber tiers.
@@ -568,43 +562,20 @@ const FREE_BASELINE_TOTAL =
 // Monthly value breakdown: cost vs benefit per tier, framed against the free
 // baseline.
 function MonthlyValueBreakdown({
-  selectedTier,
+  comparatorTier,
   onSelectTier,
   userNetWorth,
-  userEffectiveTier,
 }: {
-  selectedTier: SupporterTier
-  onSelectTier: (tier: SupporterTier) => void
+  comparatorTier: ComparisonTier
+  onSelectTier: (tier: ComparisonTier) => void
   userNetWorth?: number
-  userEffectiveTier?: EffectiveTier
 }) {
   const [referralsPerMonth, setReferralsPerMonth] = useState(0)
-  // Comparator tier defaults to the user's actual tier so the page opens to
-  // "this is what you're getting today." Independent from the purchase
-  // selector (which only deals with buyable subscriber tiers).
-  const comparableUserTier =
-    userEffectiveTier &&
-    (SUBSCRIBER_TIERS.has(userEffectiveTier) ||
-      FREE_COMPARATOR_TIERS.includes(userEffectiveTier))
-      ? userEffectiveTier
-      : undefined
-  const [comparatorTier, setComparatorTier] = useState<EffectiveTier>(
-    comparableUserTier ?? selectedTier
-  )
-  // On a cold load the user (and so their tier) arrives after first render;
-  // adopt it then, unless the reader has already picked a tier.
-  const [pickedTier, setPickedTier] = useState(false)
-  useEffect(() => {
-    if (comparableUserTier && !pickedTier) setComparatorTier(comparableUserTier)
-  }, [comparableUserTier])
-
-  const isSubscriberTier = SUBSCRIBER_TIERS.has(comparatorTier)
+  const isSubscriberTier = comparatorTier !== 'free'
   const multipliers = TIER_BENEFITS[comparatorTier]
   const mult = multipliers.questMultiplier
   const refMult = multipliers.referralMultiplier
-  const cost = isSubscriberTier
-    ? SUPPORTER_TIERS[comparatorTier as SupporterTier].price
-    : 0
+  const cost = isSubscriberTier ? SUPPORTER_TIERS[comparatorTier].price : 0
 
   // Per-category mana with this tier's multiplier applied.
   const streakWithMult = Math.round(FREE_BASELINE_STREAK * mult)
@@ -635,79 +606,47 @@ function MonthlyValueBreakdown({
 
   // Leverage (subscriber tiers only — non-subs report SUPPORTER_BENEFITS defaults).
   const subBenefits = isSubscriberTier
-    ? SUPPORTER_BENEFITS[comparatorTier as SupporterTier]
+    ? SUPPORTER_BENEFITS[comparatorTier]
     : null
   const extraLeverageMultiple = subBenefits
     ? subBenefits.maxLoanNetWorthPercent - MAX_LOAN_NET_WORTH_PERCENT
     : 0
-  const netWorth = userNetWorth && userNetWorth > 0 ? userNetWorth : 10000
+  const netWorth =
+    userNetWorth && Number.isFinite(userNetWorth) && userNetWorth > 0
+      ? userNetWorth
+      : 10000
   const extraCapital = Math.round(netWorth * extraLeverageMultiple)
   const breakEvenPercent =
     extraCapital > 0 ? (Math.max(0, -netVsFree) / extraCapital) * 100 : 0
 
-  // Clicking a subscriber tier in the comparator also syncs the purchase
-  // selector above, so the BenefitsTable highlights match.
-  const handleTierClick = (tier: EffectiveTier) => {
-    setPickedTier(true)
-    setComparatorTier(tier)
-    if (SUBSCRIBER_TIERS.has(tier)) onSelectTier(tier as SupporterTier)
-  }
-
-  const tierButtonClass = (tier: EffectiveTier) => {
-    const isActive = comparatorTier === tier
-    if (!isActive) return 'text-ink-600 hover:text-ink-900'
-    if (SUBSCRIBER_TIERS.has(tier)) {
-      const t = SUPPORTER_TIERS[tier as SupporterTier]
-      return `${t.bgColor} ${t.textColor} shadow-sm`
-    }
-    return 'bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-200 shadow-sm'
-  }
-
   return (
-    <div className="bg-canvas-0 border-ink-200 rounded-xl border px-3 py-3 sm:p-4">
+    <div className="bg-canvas-0 border-ink-200 rounded-xl border p-3 sm:p-4">
       <Row className="mb-2 flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold sm:text-base">Monthly Value</h3>
-        {/* Two pill groups: free tier + subscriber tiers. On mobile they
-            stack vertically (free on top, subscribers below). On desktop
-            (sm+) they sit side-by-side as one row. */}
-        <div className="flex flex-col items-end gap-1 sm:flex-row">
-          <Row className="bg-ink-100 dark:bg-ink-200 gap-0.5 rounded-full p-0.5">
-            {FREE_COMPARATOR_TIERS.map((tier) => (
-              <button
-                key={tier}
-                onClick={() => handleTierClick(tier)}
-                className={clsx(
-                  'rounded-full px-2 py-1 text-[11px] font-semibold transition-all sm:px-2.5 sm:text-xs',
-                  tierButtonClass(tier)
-                )}
-              >
-                {EFFECTIVE_TIER_LABELS[tier]}
-              </button>
-            ))}
-          </Row>
-          <Row className="bg-ink-100 dark:bg-ink-200 gap-0.5 rounded-full p-0.5">
-            {(['basic', 'plus', 'premium'] as EffectiveTier[]).map((tier) => (
-              <button
-                key={tier}
-                onClick={() => handleTierClick(tier)}
-                className={clsx(
-                  'rounded-full px-2 py-1 text-[11px] font-semibold transition-all sm:px-2.5 sm:text-xs',
-                  tierButtonClass(tier)
-                )}
-              >
-                {EFFECTIVE_TIER_LABELS[tier]}
-              </button>
-            ))}
-          </Row>
-        </div>
+        <h2 className="text-lg font-semibold">Monthly value</h2>
+        <Row className="bg-ink-100 gap-0.5 rounded-full p-1">
+          {COMPARISON_TIERS.map((tier) => (
+            <button
+              key={tier}
+              aria-pressed={comparatorTier === tier}
+              onClick={() => onSelectTier(tier)}
+              className={clsx(
+                'rounded-full px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3',
+                comparatorTier === tier
+                  ? 'bg-canvas-0 text-ink-900 shadow-sm'
+                  : 'text-ink-600 hover:text-ink-900'
+              )}
+            >
+              {EFFECTIVE_TIER_LABELS[tier]}
+            </button>
+          ))}
+        </Row>
       </Row>
-      <p className="text-ink-500 mb-2 text-xs">
-        {comparatorTier === 'free'
-          ? `1x rewards — full free-tier earnings`
-          : `${mult}x rewards if you predict and share daily, and create 3 questions a week`}
+      <p className="text-ink-600 mb-4 text-sm">
+        Estimated mana at {mult}× rewards if you predict and share daily and
+        create 3 questions a week.
       </p>
 
-      <Col className="gap-1 text-xs sm:text-sm">
+      <Col className="gap-2 text-sm">
         <Row className="justify-between">
           <span className="text-ink-600">🔥 Streak</span>
           <span className="font-medium tabular-nums">{streakWithMult}</span>
@@ -741,19 +680,22 @@ function MonthlyValueBreakdown({
             />
             <Row className="items-center gap-0.5">
               <button
+                aria-label="Remove a referral"
+                disabled={!referralsPerMonth}
                 onClick={() =>
                   setReferralsPerMonth(Math.max(0, referralsPerMonth - 1))
                 }
-                className="bg-ink-100 hover:bg-ink-200 dark:bg-ink-700 dark:hover:bg-ink-600 h-4 w-4 rounded text-xs font-bold sm:h-5 sm:w-5"
+                className="bg-ink-100 hover:bg-ink-200 h-7 w-7 rounded-md font-bold disabled:opacity-50"
               >
                 −
               </button>
-              <span className="w-3 text-center text-xs font-medium sm:w-4">
+              <span className="min-w-[1.5rem] text-center text-sm font-medium tabular-nums">
                 {referralsPerMonth}
               </span>
               <button
+                aria-label="Add a referral"
                 onClick={() => setReferralsPerMonth(referralsPerMonth + 1)}
-                className="bg-ink-100 hover:bg-ink-200 dark:bg-ink-700 dark:hover:bg-ink-600 h-4 w-4 rounded text-xs font-bold sm:h-5 sm:w-5"
+                className="bg-ink-100 hover:bg-ink-200 h-7 w-7 rounded-md font-bold"
               >
                 +
               </button>
@@ -834,30 +776,19 @@ function MonthlyValueBreakdown({
       </Col>
 
       {comparatorTier === 'free' ? (
-        <div className="mt-2 rounded bg-teal-100 px-2 py-1 text-center text-xs font-medium text-teal-700 dark:bg-teal-900/60 dark:text-teal-100 sm:text-sm">
-          ✓ Full free-tier earnings — Plus adds 50%, Pro doubles, Premium
-          triples
-        </div>
-      ) : netVsFree >= 0 ? (
-        <div className="mt-2 rounded bg-teal-100 px-2 py-1 text-center text-xs font-medium text-teal-700 dark:bg-teal-900/60 dark:text-teal-100 sm:text-sm">
-          ✓ Pays for itself
-          {extraLeverageMultiple > 0 && ' — extra leverage is profit!'}
-        </div>
-      ) : extraLeverageMultiple > 0 ? (
-        <div className="mt-2 rounded bg-amber-100 px-2 py-1 text-center text-xs font-medium text-amber-700 dark:bg-amber-900/60 dark:text-amber-100 sm:text-sm">
-          📈 {breakEvenPercent.toFixed(1)}%/mo return to break even
-        </div>
-      ) : null}
-
-      {subBenefits && (
-        <p className="text-ink-400 mt-2 text-xs">
-          + free loans,{' '}
-          {subBenefits.shopDiscount > 0
-            ? `${Math.round(subBenefits.shopDiscount * 100)}% off shop items, `
-            : ''}
-          badge
+        <p className="bg-canvas-50 text-ink-600 mt-3 rounded-lg p-3 text-sm">
+          Select a paid plan to compare its extra rewards with its monthly cost.
         </p>
-      )}
+      ) : netVsFree >= 0 ? (
+        <p className="mt-3 rounded-lg bg-teal-50 p-3 text-sm text-teal-800">
+          At this activity level, the extra rewards cover the monthly cost.
+        </p>
+      ) : extraLeverageMultiple > 0 ? (
+        <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
+          Breaking even would require a {breakEvenPercent.toFixed(1)}% monthly
+          return on the extra borrowing capacity, before interest.
+        </p>
+      ) : null}
     </div>
   )
 }

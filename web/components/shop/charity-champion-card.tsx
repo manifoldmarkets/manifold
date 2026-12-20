@@ -17,7 +17,9 @@ import { TrophySvg } from './trophy-svg'
 import { NewBadge } from './new-badge'
 import { Tooltip } from '../widgets/tooltip'
 import { UserHovercard } from '../user/user-hovercard'
-import { CharityGiveawayData } from './charity-giveaway-card'
+import type { APIResponse } from 'common/api/schema'
+
+type CharityGiveawayData = APIResponse<'get-charity-giveaway'>
 
 export function CharityChampionCard(props: {
   data?: CharityGiveawayData
