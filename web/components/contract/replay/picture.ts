@@ -9,12 +9,10 @@ import {
   type Trade,
 } from './model'
 import { cache } from './market'
-export const paper = '#F8F6EF',
-  ink = '#142224',
-  slate = '#536361',
-  blue = '#324CC2',
-  yes = '#006D59',
-  no = '#B64327'
+import { MANIFOLD_LOGO_PATH } from 'web/components/icons/logo-icon'
+import { answerLabel, boardResult } from './leaderboard'
+import { drawBoard } from './board-picture'
+import { palette, type Theme } from './themes'
 const ease = (x: number) => {
   const t = clamp(x)
   return t * t * t * (10 + t * (6 * t - 15))
@@ -39,9 +37,7 @@ export const formatTime = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'UTC',
   hourCycle: 'h23',
 })
-const brand = new Path2D(
-  'M5.25 17.09L18.72 6.8L14.34 20L9.8 18.54L5.25 17.09L4.27 6.53L10.07 13.39M14.34 20L22 12.64L16.39 13.81M9.8 18.54L12.395 15.07M4.27 6.53L2 9.08L4.47 8.86M12.95 11.16L10.97 5L8.65 11.66'
-)
+const brand = new Path2D(MANIFOLD_LOGO_PATH)
 const hash = (str: string) =>
   [...str].reduce((a, x) => (Math.imul(41, a) + x.charCodeAt(0)) | 0, 0) >>> 0
 export const amount = (v: number) =>
@@ -51,11 +47,19 @@ export const amount = (v: number) =>
       Math.abs(v).toLocaleString('en-US', {
         maximumFractionDigits: Math.abs(v) < 10 ? 2 : 0,
       })
-export type Style = { title: string; private: boolean; showFeed: boolean }
+export type Style = {
+  theme: Theme
+  title: string
+  private: boolean
+  showFeed: boolean
+}
 export class Picture {
   p: Plan
   c: CanvasRenderingContext2D
   style: Style
+  colors: ReturnType<typeof palette>
+  boardT: number[]
+  labels = new Map<string, string>()
   feedT: number[]
   snapT: number[]
   nameIds: Map<string, number>
@@ -68,6 +72,10 @@ export class Picture {
     this.c = canvas.getContext('2d', { alpha: false })!
     this.p = p
     this.style = style
+    this.colors = palette(style.theme)
+    this.boardT = p.board?.map((s) => s.at) ?? []
+    for (const a of p.tape.market.answers ?? [])
+      this.labels.set(a.id, answerLabel(a))
     this.feedT = p.feed.map((i) => p.moments[i])
     this.snapT = p.snaps.map((s) => s.at)
     this.nameIds = new Map(
@@ -75,7 +83,9 @@ export class Picture {
     )
   }
   set(sz: number, w: number, serif = false, tracking = -0.036) {
-    this.c.font = serif
+    const classic = serif && this.style.theme.type === 'Serif'
+    if (serif && !classic) w = 620
+    this.c.font = classic
       ? 'normal ' + sz + 'px Georgia,serif'
       : w + ' ' + sz + 'px ReplayGeist, Arial, sans-serif'
     this.c.letterSpacing = tracking * sz + 'px'
@@ -85,7 +95,7 @@ export class Picture {
     x: number,
     y: number,
     sz: number,
-    color = ink,
+    color = this.colors.ink,
     w = 560,
     align: CanvasTextAlign = 'left',
     max = 954,
@@ -103,7 +113,7 @@ export class Picture {
     x: number,
     y: number,
     sz = 25,
-    color = slate,
+    color = this.colors.slate,
     align: CanvasTextAlign = 'left',
     max = 956
   ) {
@@ -173,7 +183,7 @@ export class Picture {
         mid ? 540 : 65,
         y + (0.32 + (j - (wrap!.lines.length - 1) / 2) * 1.045) * f,
         f,
-        ink,
+        this.colors.ink,
         460,
         mid ? 'center' : 'left',
         width,
@@ -188,16 +198,18 @@ export class Picture {
     c.translate(x, y)
     c.scale(w / 20, w / 20)
     c.translate(-12, -12.5)
-    c.lineWidth = 0.79
+    c.lineWidth = 0.91
     c.strokeStyle = color
     c.stroke(brand)
     c.restore()
   }
   header(label: string) {
-    this.mark(90, 69, 62, ink)
-    this.text('Manifold', 133, 84, 43, ink, 676)
-    this.cap(label, 1015, 81, label.length > 20 ? 23 : 28, blue, 'right', 620)
-    this.line(64, 119, 1016, 119, '#c8cec4', 2)
+    const { accent, ink, rule } = this.colors
+    this.mark(103, 66, 78, accent)
+    this.text('MANIFOLD', 163, 81, 45, ink, 630, 'left', 320, false, 0.026)
+    this.cap(label, 1015, 80, label.length > 20 ? 23 : 27, accent, 'right', 480)
+    this.line(64, 119, 1016, 119, rule, 2)
+    this.line(64, 119, 141, 119, accent, 4)
   }
   handle(id: string) {
     return this.style.private
@@ -247,7 +259,7 @@ export class Picture {
             : String(this.nameIds.get(id) ?? '')
         c.font = '600 76px ReplayGeist,Arial'
         c.textAlign = 'center'
-        c.fillStyle = ink
+        c.fillStyle = '#182438'
         c.fillText(label, 0, 26, 130)
       }
       disc = { im: src, canvas: d }
@@ -263,6 +275,20 @@ export class Picture {
       (216 * r) / 84
     )
   }
+  shorten(s: string, width: number, size: number, weight: number) {
+    this.set(size, weight)
+    if (this.c.measureText(s).width <= width) return s
+    const chars = Array.from(s)
+    let a = 0,
+      b = chars.length
+    while (a < b) {
+      const mid = Math.ceil((a + b) / 2)
+      if (this.c.measureText(chars.slice(0, mid).join('') + '…').width <= width)
+        a = mid
+      else b = mid - 1
+    }
+    return chars.slice(0, a).join('') + '…'
+  }
   cover(t: number, closing: boolean) {
     const p = this.p,
       { market: m, answer: a, resolution } = p.tape
@@ -273,14 +299,29 @@ export class Picture {
       dt = t - (closing ? p.end : 0)
     const from = swing ? ts[swing.from].price : p.tape.open,
       to = swing ? ts[swing.to].price : p.tape.last
-    const value = closing ? p.tape.last : from
-    const score = priceLabel(m, value)
+    const book = p.tape.book
+    const leader = p.board?.at(-1)?.rows[0]
+    const result = book && boardResult(m, leader)
+    const decided = m.isResolved || !!m.resolution
+    const lastLeader = closing && book && !decided && leader?.price != null
+    const value = book
+      ? lastLeader
+        ? leader!.price!
+        : 1
+      : closing
+      ? p.tape.last
+      : from
+    const score =
+      book && !lastLeader
+        ? num(closing ? ts.length : book.answers.length)
+        : priceLabel(m, value)
     const count = totalTraders(p.tape)
     const ids = p.selected.slice(0, 23),
       y = a ? 718 : 691
     const mt = closing ? p.tape.trades.at(-1)!.time : p.tape.trades[0].time
     this.title(head, a ? 247 : 272, a ? 69 : 82, 3, 931, true)
-    if (a) this.text(a.text, 540, 407, 39, blue, 624, 'center', 916)
+    if (a)
+      this.text(a.text, 540, 407, 39, this.colors.accent, 624, 'center', 916)
     const orbit = (front: boolean) => {
       ids.forEach((id, i) => {
         const angle = (i / ids.length) * tau + 0.37 * dt + 0.31
@@ -303,10 +344,10 @@ export class Picture {
     c.shadowColor = '#25328f29'
     c.shadowBlur = 39
     c.shadowOffsetY = 23
-    this.dot(0, 0, 187, '#fffef9')
+    this.dot(0, 0, 187, this.colors.dial)
     c.shadowColor = 'transparent'
     c.lineWidth = 3
-    c.strokeStyle = '#c6cdda'
+    c.strokeStyle = this.colors.rule
     c.beginPath()
     c.arc(0, 0, 173, 0, tau)
     c.stroke()
@@ -318,7 +359,7 @@ export class Picture {
         s * Math.sin(h),
         161 * Math.cos(h),
         161 * Math.sin(h),
-        '#c3c6d6',
+        this.colors.rule,
         i % 6 ? 1.6 : 3
       )
     }
@@ -330,16 +371,28 @@ export class Picture {
       -Math.PI / 2,
       -Math.PI / 2 + tau * clamp(value * pop(dt + 0.13, 126, 20, 1))
     )
-    c.strokeStyle = blue
+    c.strokeStyle = this.colors.accent
     c.lineWidth = 8
     c.stroke()
-    this.text(score, 0, 26, 99, blue, 629, 'center', 258)
+    this.text(score, 0, 26, 99, this.colors.accent, 629, 'center', 258)
     this.cap(
-      closing ? 'Last price' : swing ? day(ts[swing.from].time) : 'At open',
+      book
+        ? closing
+          ? lastLeader
+            ? 'Top odds'
+            : ts.length === 1
+            ? 'Trade'
+            : 'Trades'
+          : 'Answers'
+        : closing
+        ? 'Last price'
+        : swing
+        ? day(ts[swing.from].time)
+        : 'At open',
       0,
       78,
       20,
-      slate,
+      this.colors.slate,
       'center',
       203
     )
@@ -351,7 +404,7 @@ export class Picture {
         540,
         1097,
         109,
-        ink,
+        this.colors.ink,
         635,
         'center',
         938
@@ -364,21 +417,21 @@ export class Picture {
         0,
         0,
         77,
-        blue,
+        this.colors.accent,
         460,
         'center',
         920,
         true
       )
       c.restore()
-      this.cap('Follow the odds', 540, 1282, 26, slate, 'center')
+      this.cap('Follow the odds', 540, 1282, 26, this.colors.slate, 'center')
     } else if (!closing) {
       this.text(
         num(count) + ' ' + (count === 1 ? 'trader' : 'traders'),
         540,
         1094,
         94,
-        ink,
+        this.colors.ink,
         592,
         'center',
         940
@@ -391,12 +444,19 @@ export class Picture {
         540,
         1182,
         47,
-        slate,
+        this.colors.slate,
         470,
         'center',
         927
       )
-      this.cap('Watch the market move', 540, 1280, 26, blue, 'center')
+      this.cap(
+        book ? 'Watch the rankings change' : 'Watch the market move',
+        540,
+        1280,
+        26,
+        this.colors.accent,
+        'center'
+      )
     } else {
       const outcome = resolution
         ? ['YES', 'NO'].includes(resolution)
@@ -409,17 +469,38 @@ export class Picture {
         : p.tape.status === 'Closed'
         ? 'Trading closed'
         : 'Still trading'
-      this.text(
-        outcome,
-        540,
-        1099,
-        99,
-        resolution === 'YES' ? yes : resolution === 'NO' ? no : ink,
-        580,
-        'center',
-        936,
-        true
-      )
+      if (result) {
+        this.cap(
+          m.resolution === 'CANCEL'
+            ? 'Market status'
+            : m.answers?.some((o) => o.id === m.resolution)
+            ? 'Winning answer'
+            : decided
+            ? 'Final result'
+            : 'Highest odds at last trade',
+          540,
+          1001,
+          23,
+          this.colors.accent,
+          'center'
+        )
+        this.title(result, 1074, 77, 2, 930, true)
+      } else
+        this.text(
+          outcome,
+          540,
+          1099,
+          99,
+          resolution === 'YES'
+            ? this.colors.yes
+            : resolution === 'NO'
+            ? this.colors.no
+            : this.colors.ink,
+          580,
+          'center',
+          936,
+          true
+        )
       this.text(
         num(ts.length) +
           (ts.length === 1 ? ' trade' : ' trades') +
@@ -429,12 +510,22 @@ export class Picture {
         540,
         1185,
         46,
-        slate,
+        this.colors.slate,
         448,
         'center',
         933
       )
-      this.text('manifold.markets', 540, 1283, 50, blue, 651, 'center')
+      this.mark(304, 1265, 65, this.colors.accent)
+      this.text(
+        'manifold.markets',
+        567,
+        1283,
+        54,
+        this.colors.accent,
+        651,
+        'center',
+        443
+      )
     }
   }
   graph(t: number, idx: number, quote: number, y: number) {
@@ -448,7 +539,7 @@ export class Picture {
       ey = y0 - quote * 108
     for (const h of [0, 54, 108]) {
       if (h === 54) c.setLineDash([7, 7])
-      this.line(x0, y0 - h, x1, y0 - h, '#cdd3cb', 1.7)
+      this.line(x0, y0 - h, x1, y0 - h, this.colors.rule, 1.7)
       c.setLineDash([])
     }
     if (p.swing && idx >= p.swing.from) {
@@ -457,11 +548,11 @@ export class Picture {
         ((x1 - x0) * (p.moments[p.swing.from] - p.start)) / (p.end - p.start)
       const last =
         x0 + ((x1 - x0) * (p.moments[p.swing.to] - p.start)) / (p.end - p.start)
-      c.fillStyle = '#2e56d416'
+      c.fillStyle = this.colors.accent + '16'
       c.fillRect(start, y0 - 108, Math.min(last, x) - start, 108)
-      this.line(start, y0 - 108, start, y0, '#384eb354', 1.2)
+      this.line(start, y0 - 108, start, y0, this.colors.accent + '54', 1.2)
       if (idx >= p.swing.to)
-        this.line(last, y0 - 108, last, y0, '#384eb354', 1.2)
+        this.line(last, y0 - 108, last, y0, this.colors.accent + '54', 1.2)
     }
     const path = new Path2D()
     path.moveTo(x0, y0 - p.tape.open * 108)
@@ -471,21 +562,22 @@ export class Picture {
     }
     path.lineTo(x, ey)
     c.lineWidth = 5.4
-    c.strokeStyle = blue
+    c.strokeStyle = this.colors.accent
     c.stroke(path)
     const g = c.createLinearGradient(0, y0 - 108, 0, y0)
-    g.addColorStop(0, '#344cc540')
-    g.addColorStop(1, '#344cc503')
+    g.addColorStop(0, this.colors.accent + '40')
+    g.addColorStop(1, this.colors.accent + '03')
     c.fillStyle = g
     path.lineTo(x, y0)
     path.lineTo(x0, y0)
     path.closePath()
     c.fill(path)
-    this.dot(x, ey, 18 + 5 * Math.sin(6 * t), '#334fc323')
-    this.dot(x, ey, 13, paper)
-    this.dot(x, ey, 10, blue)
+    this.dot(x, ey, 18 + 5 * Math.sin(6 * t), this.colors.accent + '23')
+    this.dot(x, ey, 13, this.colors.paper)
+    this.dot(x, ey, 10, this.colors.accent)
     const mark = idx >= 0 && p.stars.has(idx)
-    if (mark) this.dot(x, ey, 27 + 6 * Math.cos(t * 7), '#324cc213')
+    if (mark)
+      this.dot(x, ey, 27 + 6 * Math.cos(t * 7), this.colors.accent + '13')
   }
   bubbles(t: number, scale = 1) {
     const p = this.p,
@@ -569,9 +661,10 @@ export class Picture {
       const spotlight = featured === it.id ? hi : 0
       const size =
         it.r + 24 * spotlight + (hero ? Math.min(23, it.r * 0.78) * it.h : 0)
-      const cy = clamp(it.y, 566 + size, 867 - size)
+      const rim = spotlight > 0.01 ? 14 : hero ? 5 : 0
+      const cy = clamp(it.y, 578 + size + rim, 862 - size - rim)
       if (hero) {
-        const col = it.sign === 1 ? yes : no
+        const col = it.sign === 1 ? this.colors.yes : this.colors.no
         let x = it.ox,
           y = it.oy
         for (let j = 0; j <= 12; j++) {
@@ -589,7 +682,7 @@ export class Picture {
         this.with(it.h, () => this.dot(it.x, cy, size + 5, col))
       }
       if (spotlight > 0.01) {
-        const color = it.sign > 0 ? yes : no
+        const color = it.sign > 0 ? this.colors.yes : this.colors.no
         this.with(spotlight, () => {
           this.dot(it.x, cy, size + 14, color + '30')
           this.dot(it.x, cy, size + 6, color)
@@ -606,7 +699,7 @@ export class Picture {
     this.with(opacity, () => {
       const name = this.handle(e.uid),
         m = this.p.tape.market
-      const s = e.side > 0 ? yes : no,
+      const s = e.side > 0 ? this.colors.yes : this.colors.no,
         sz = 38 + 20 * large
       const action =
         m.outcomeType === 'PSEUDO_NUMERIC'
@@ -633,12 +726,51 @@ export class Picture {
       }
       if (large > 0.02) this.with(large, () => this.dot(98, y, 42, s))
       this.face(e.uid, 98, y, 28 + 10 * large)
+      const label =
+        this.p.board && e.answerId ? this.labels.get(e.answerId) : undefined
+      if (label) {
+        const h = 32 + large * 4
+        const direction = (sell ? 'Sold ' : '') + action
+        this.text(
+          this.shorten(name, 249, h, 553),
+          149,
+          y + 11,
+          h,
+          this.colors.ink,
+          553,
+          'left',
+          249
+        )
+        this.text(direction, 414, y + 11, h, s, 650, 'left', sell ? 134 : 65)
+        const left = sell ? 559 : 494
+        this.text(
+          this.shorten(label, 786 - left, h, 570),
+          left,
+          y + 11,
+          h,
+          this.colors.ink,
+          570,
+          'left',
+          786 - left
+        )
+        this.text(
+          amount(e.amount),
+          1010,
+          y + 0.34 * sz,
+          sz,
+          large > 0.1 ? s : this.colors.ink,
+          Math.round(555 + 140 * large),
+          'right',
+          210
+        )
+        return
+      }
       this.text(
         name,
         151,
         y + 12 + large,
         34 + large * 6,
-        ink,
+        this.colors.ink,
         528 + large * 80,
         'left',
         363
@@ -660,7 +792,7 @@ export class Picture {
         1010,
         y + 0.34 * sz,
         sz,
-        large > 0.1 ? s : ink,
+        large > 0.1 ? s : this.colors.ink,
         Math.round(555 + 140 * large),
         'right',
         271
@@ -673,7 +805,7 @@ export class Picture {
       ts = p.tape.trades
     const j = upper(this.feedT, t) - 1
     const strike = j >= 0 && p.stars.has(p.feed[j])
-    this.line(64, 905, 1016, 905, '#cdd1c8', 2)
+    this.line(64, 905, 1016, 905, this.colors.rule, 2)
     if (strike) {
       const e = ts[p.feed[j]]
       this.cap(
@@ -681,7 +813,7 @@ export class Picture {
         65,
         961,
         26,
-        blue
+        this.colors.accent
       )
     } else
       this.cap(
@@ -690,12 +822,12 @@ export class Picture {
         65,
         961,
         24,
-        slate,
+        this.colors.slate,
         'left',
         594
       )
     const count = num(idx + 1) + ' / ' + num(ts.length)
-    this.text(count, 1012, 961, 33, ink, 565, 'right', 510)
+    this.text(count, 1012, 961, 33, this.colors.ink, 565, 'right', 510)
     c.save()
     c.beginPath()
     c.rect(45, 982, 982, 270)
@@ -717,7 +849,15 @@ export class Picture {
           (back > 0 ? 0.77 - 0.15 * L : 1)
         this.tapeRow(e, y, back === 0 ? L : 0, alpha)
       }
-    } else this.text('Waiting for the first trade…', 66, 1137, 40, slate, 469)
+    } else
+      this.text(
+        'Waiting for the first trade…',
+        66,
+        1137,
+        40,
+        this.colors.slate,
+        469
+      )
     c.restore()
   }
   ticks(t: number, y: number) {
@@ -728,10 +868,17 @@ export class Picture {
     for (let i = 0; i < n; i++) {
       const x = 67 + (945 * i) / n,
         h = 4 + 40 * (p.activity[i] / max) ** 0.54
-      this.line(x, y - h, x, y, i / n <= progress ? blue : '#cdd1ca', 2.25)
+      this.line(
+        x,
+        y - h,
+        x,
+        y,
+        i / n <= progress ? this.colors.accent : this.colors.rule,
+        2.25
+      )
     }
     const x = 67 + 945 * progress
-    this.line(x, y - 47, x, y + 5, ink, 3)
+    this.line(x, y - 47, x, y + 5, this.colors.ink, 3)
   }
   body(t: number, idx: number) {
     const p = this.p,
@@ -740,10 +887,38 @@ export class Picture {
       q = idx < 0 ? p.tape.open : ts[idx].price
     const c = this.c
     this.title(this.style.title || m.question, 207, 53, 3)
+    if (p.board) {
+      const now = ts[Math.max(0, idx)].time
+      this.text(day(now), 64, 342, 55, this.colors.ink, 650, 'left', 334)
+      this.text(
+        formatTime.format(now),
+        577,
+        342,
+        51,
+        this.colors.accent,
+        625,
+        'right',
+        155
+      )
+      this.cap('UTC', 662, 341, 27, this.colors.slate, 'right', 69)
+      drawBoard(this, p.board, t, upper(this.boardT, t) - 1, ease)
+      if (this.style.showFeed) this.feed(t, idx)
+      else
+        this.cap(
+          num(idx + 1) + ' of ' + num(ts.length) + ' trades',
+          540,
+          1230,
+          28,
+          this.colors.slate,
+          'center'
+        )
+      this.ticks(t, 1301)
+      return
+    }
     const cut = p.tape.answer
     let y = 381
     if (cut) {
-      this.text(cut.text, 66, 317, 40, blue, 597, 'left', 947)
+      this.text(cut.text, 66, 317, 40, this.colors.accent, 597, 'left', 947)
       y += 28
     }
     this.text(
@@ -751,7 +926,7 @@ export class Picture {
       59,
       y + 41,
       cut ? 132 : 152,
-      blue,
+      this.colors.accent,
       602,
       'left',
       356,
@@ -766,16 +941,25 @@ export class Picture {
       68,
       y + 87,
       24,
-      swing ? blue : slate,
+      swing ? this.colors.accent : this.colors.slate,
       'left',
       342
     )
     // Keep the date beside the quote, even on markets spanning several years.
     // Both labels use the actual execution time, including during a held trade.
     const now = ts[Math.max(0, idx)].time
-    this.text(day(now), 444, y - 43, 46, ink, 645, 'left', 315)
-    this.text(formatTime.format(now), 915, y - 43, 44, blue, 610, 'right', 139)
-    this.cap('UTC', 1011, y - 44, 27, slate, 'right', 78)
+    this.text(day(now), 444, y - 43, 46, this.colors.ink, 645, 'left', 315)
+    this.text(
+      formatTime.format(now),
+      915,
+      y - 43,
+      44,
+      this.colors.accent,
+      610,
+      'right',
+      139
+    )
+    this.cap('UTC', 1011, y - 44, 27, this.colors.slate, 'right', 78)
     this.graph(t, idx, q, y + 8)
     const fy = this.style.showFeed ? 0 : 116
     this.line(
@@ -783,28 +967,31 @@ export class Picture {
       501 + (cut ? 14 : 0),
       1016,
       501 + (cut ? 14 : 0),
-      '#cdd1c8',
+      this.colors.rule,
       2
     )
+    const counts = p.counts[idx] ?? { yes: 0, no: 0 }
     this.text(
-      stock ? 'LONG' : numeric ? 'HIGHER' : 'YES',
+      (stock ? 'LONG' : numeric ? 'HIGHER' : 'YES') + '  ' + num(counts.yes),
       277,
       559 + (cut ? 6 : 0) + fy * 0.35,
       45,
-      yes,
+      this.colors.yes,
       673,
-      'center'
+      'center',
+      437
     )
     this.text(
-      stock ? 'SHORT' : numeric ? 'LOWER' : 'NO',
+      (stock ? 'SHORT' : numeric ? 'LOWER' : 'NO') + '  ' + num(counts.no),
       803,
       559 + (cut ? 6 : 0) + fy * 0.35,
       45,
-      no,
+      this.colors.no,
       673,
-      'center'
+      'center',
+      437
     )
-    this.line(540, 539 + fy * 0.35, 540, 842 + fy * 1.86, '#cdd1c8', 2)
+    this.line(540, 539 + fy * 0.35, 540, 842 + fy * 1.86, this.colors.rule, 2)
     c.save()
     c.translate(0, fy)
     this.bubbles(t, this.style.showFeed ? 1 : 1.094)
@@ -812,12 +999,12 @@ export class Picture {
     if (this.style.showFeed) {
       this.cap(
         p.tape.count > p.selected.length
-          ? 'Selected traders'
+          ? 'All holders counted · Selected profiles'
           : 'Trader positions',
         540,
         889,
         20,
-        slate,
+        this.colors.slate,
         'center'
       )
       this.feed(t, idx)
@@ -827,18 +1014,18 @@ export class Picture {
         540,
         1156,
         50,
-        ink,
+        this.colors.ink,
         590,
         'center'
       )
       this.cap(
         p.tape.count > p.selected.length
-          ? 'Selected traders'
+          ? 'All holders counted · Selected profiles'
           : 'Trader positions',
         540,
         1230,
         26,
-        slate,
+        this.colors.slate,
         'center'
       )
     }
@@ -851,8 +1038,29 @@ export class Picture {
     c.scale(c.canvas.width / 1080, c.canvas.height / 1350)
     c.lineCap = 'round'
     c.lineJoin = 'round'
-    c.fillStyle = paper
+    c.fillStyle = this.colors.paper
     c.fillRect(0, 0, 1080, 1350)
+    const { backdrop } = this.style.theme
+    if (backdrop === 'Glow') {
+      const g = c.createRadialGradient(1110, -70, 0, 1110, -70, 1090)
+      g.addColorStop(0, this.colors.accent + '20')
+      g.addColorStop(1, this.colors.accent + '00')
+      c.fillStyle = g
+      c.fillRect(0, 0, 1080, 1350)
+    } else if (backdrop === 'Grid') {
+      this.with(0.055, () => {
+        c.strokeStyle = this.colors.slate
+        c.lineWidth = 1
+        c.beginPath()
+        for (let i = 0; i < 1350; i += 60) {
+          c.moveTo(i, 0)
+          c.lineTo(i, 1350)
+          c.moveTo(0, i)
+          c.lineTo(1080, i)
+        }
+        c.stroke()
+      })
+    }
     const i = upper(p.moments, t) - 1
     const start = ease((t - p.start + 0.6) / 0.52),
       end = ease((t - p.end) / 0.54)
@@ -862,6 +1070,8 @@ export class Picture {
         ? 'Market replay'
         : turn
         ? p.swing!.duration + '  /  Price swing'
+        : p.board
+        ? 'Answer rankings'
         : 'Market history'
     )
     this.with(1 - ease(start / 0.58), () => {

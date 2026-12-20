@@ -12,6 +12,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from 'web/components/buttons/button'
 import { useUser } from 'web/hooks/use-user'
 import { copyToClipboard } from 'web/lib/util/copy'
+import { palette, presets, type Theme } from './themes'
+import { answerLabel, capacity } from './leaderboard'
 import { encode, Player } from './film'
 import { clearPortraits, loadMarket, portraits, type Source } from './market'
 import { clamp, makePlan, num, priceLabel, tape, type Plan } from './model'
@@ -128,6 +130,7 @@ function usePreview(
   const slider = useRef<HTMLInputElement>(null)
   const counter = useRef<HTMLSpanElement>(null)
   const picture = useRef<Picture>()
+  const previous = useRef<Plan>()
   const audio = useRef<Player>()
   const raf = useRef(0)
   const at = useRef(0)
@@ -149,17 +152,23 @@ function usePreview(
   }, [])
   useEffect(() => {
     if (!canvas.current) return
-    pause()
-    initial.current = true
-    at.current = poster(plan)
+    if (previous.current !== plan) {
+      pause()
+      initial.current = true
+      at.current = poster(plan)
+      previous.current = plan
+    }
     picture.current = new Picture(canvas.current, plan, style)
     redraw()
-    return () => {
+  }, [plan, style, pause, redraw])
+  useEffect(
+    () => () => {
       cancelAnimationFrame(raf.current)
       audio.current?.stop()
       picture.current = undefined
-    }
-  }, [plan, style, pause, redraw])
+    },
+    []
+  )
   useEffect(() => () => audio.current?.close(), [])
   const seek = (t: number) => {
     pause()
@@ -209,9 +218,151 @@ function usePreview(
   }
 }
 
+function ThemePicker({
+  theme,
+  onChange,
+}: {
+  theme: Theme
+  onChange: (v: Theme) => void
+}) {
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between">
+        <span className="font-medium">Theme</span>
+        <button
+          type="button"
+          className="text-primary-600 text-xs hover:underline"
+          onClick={() =>
+            onChange(presets.find((v) => v.palette === theme.palette)!)
+          }
+        >
+          Reset theme
+        </button>
+      </div>
+      <div
+        className="grid grid-cols-4 gap-2"
+        role="group"
+        aria-label="Choose a replay theme"
+      >
+        {presets.map((preset) => {
+          const selected = preset.palette === theme.palette
+          const colors = palette(selected ? theme : preset)
+          const classic = (selected ? theme : preset).type === 'Serif'
+          return (
+            <button
+              key={preset.palette}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => onChange(preset)}
+              className="group min-w-0 text-center text-xs"
+            >
+              <span
+                aria-hidden
+                style={{ background: colors.paper, color: colors.ink }}
+                className={
+                  'group-hover:border-primary-500 mb-1 flex h-11 items-center justify-center gap-2 rounded-lg border ' +
+                  (selected
+                    ? 'border-primary-600 ring-primary-500 ring-1'
+                    : 'border-ink-200')
+                }
+              >
+                <span
+                  style={{
+                    fontFamily: classic
+                      ? 'Georgia,serif'
+                      : 'ReplayGeist,sans-serif',
+                  }}
+                  className={
+                    'text-2xl tracking-tight ' +
+                    (classic ? '' : 'font-semibold')
+                  }
+                >
+                  Aa
+                </span>
+                <span className="flex flex-col gap-1">
+                  {[colors.accent, colors.yes, colors.no].map((color, i) => (
+                    <span
+                      key={color}
+                      className="block h-0.5 rounded-full"
+                      style={{ background: color, width: 17 - i * 4 }}
+                    />
+                  ))}
+                </span>
+              </span>
+              <span
+                className={
+                  selected ? 'text-primary-600 font-semibold' : 'text-ink-700'
+                }
+              >
+                {preset.palette}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      <details className="text-ink-700 mt-2 text-xs">
+        <summary className="cursor-pointer font-medium">
+          Customize theme
+        </summary>
+        <div className="mt-2 grid grid-cols-3 gap-2">
+          <label>
+            Accent
+            <select
+              value={theme.accent}
+              className={field}
+              onChange={(e) =>
+                onChange({
+                  ...theme,
+                  accent: e.target.value as Theme['accent'],
+                })
+              }
+            >
+              {['Indigo', 'Ocean', 'Amber', 'Rose'].map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Title style
+            <select
+              value={theme.type}
+              className={field}
+              onChange={(e) =>
+                onChange({ ...theme, type: e.target.value as Theme['type'] })
+              }
+            >
+              {['Modern', 'Serif'].map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Backdrop
+            <select
+              value={theme.backdrop}
+              className={field}
+              onChange={(e) =>
+                onChange({
+                  ...theme,
+                  backdrop: e.target.value as Theme['backdrop'],
+                })
+              }
+            >
+              {['Plain', 'Glow', 'Grid'].map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </details>
+    </div>
+  )
+}
+
 function Studio({ source, link }: { source: Source; link: string }) {
   const [answer, setAnswer] = useState(source.data.answer?.id ?? '')
   const [cut, setCut] = useState('37')
+  const [theme, setTheme] = useState<Theme>(presets[0])
   const [fps, setFps] = useState(60)
   const [showFeed, setFeed] = useState(true)
   const [identities, setIdentities] = useState(true)
@@ -249,11 +400,12 @@ function Studio({ source, link }: { source: Source; link: string }) {
   const { market, trades } = data
   const style = useMemo(
     () => ({
+      theme,
       private: !identities,
       showFeed: all || showFeed,
       title: title.trim().replace(/\s+/g, ' '),
     }),
-    [all, identities, showFeed, title]
+    [all, identities, showFeed, title, theme]
   )
   const {
     canvas,
@@ -411,7 +563,7 @@ function Studio({ source, link }: { source: Source; link: string }) {
   const canShare = !!file && !!navigator.canShare?.({ files: [file] })
   return (
     <div className="grid min-w-0 items-start gap-4 md:grid-cols-2 md:gap-7">
-      <div className="min-w-0">
+      <div className="min-w-0 md:sticky md:top-0">
         <div className="bg-canvas-100 flex justify-center rounded-xl p-3 sm:p-4">
           <canvas
             width={1080}
@@ -487,20 +639,21 @@ function Studio({ source, link }: { source: Source; link: string }) {
         )}
       </div>
       <div className="min-w-0 text-sm">
-        <h3 className="text-ink-1000 mb-1 text-base font-semibold leading-snug">
+        <h3 className="text-ink-1000 mb-1 hidden text-base font-semibold leading-snug md:block">
           {market.question}
         </h3>
-        <div className="text-ink-600 text-xs">
+        <div className="text-ink-600 hidden text-xs md:block">
           {day(trades[0].time)}
           {day(trades[0].time) !== day(trades.at(-1)!.time)
             ? ' – ' + day(trades.at(-1)!.time)
             : ''}{' '}
           · {num(trades.length)} {trades.length === 1 ? 'trade' : 'trades'}
         </div>
-        <fieldset disabled={rendering} className="mt-4 min-w-0 space-y-3">
+        <fieldset disabled={rendering} className="min-w-0 space-y-3 md:mt-4">
+          <ThemePicker theme={theme} onChange={setTheme} />
           {source.options.length > 0 && (
             <label className="block font-medium">
-              Follow an answer
+              {source.data.book ? 'Replay view' : 'Follow an answer'}
               <select
                 value={answer}
                 onChange={(e) => {
@@ -509,6 +662,9 @@ function Studio({ source, link }: { source: Source; link: string }) {
                 }}
                 className={field}
               >
+                {source.data.book && (
+                  <option value="">All answers · Leaderboard</option>
+                )}
                 {source.options.map(({ a }) => (
                   <option key={a.id} value={a.id}>
                     {a.text}
@@ -517,15 +673,35 @@ function Studio({ source, link }: { source: Source; link: string }) {
               </select>
             </label>
           )}
+          {data.book && data.book.answers.length > capacity && (
+            <p className="text-ink-600 text-xs">
+              All {data.book.answers.length} answers are ranked. The top three
+              stay on screen while the other ranks rotate.
+              {!all &&
+                plan.length > Number(cut) &&
+                ' Extended to ' +
+                  clock(plan.length) +
+                  ' so every answer appears.'}
+            </p>
+          )}
           {(marks.length > 0 || plan.swing) && (
-            <div className="border-ink-200 hidden border-y py-2 md:block">
+            <details
+              className="border-ink-200 hidden border-y py-2 md:block"
+              open={!data.book}
+            >
+              <summary className="cursor-pointer font-medium">
+                Jump to a moment
+              </summary>
               <div className="text-ink-600 mb-1 flex items-center justify-between text-xs font-medium">
-                <span>Jump to a moment</span>
+                <span>Largest trades</span>
                 <span>UTC</span>
               </div>
               {marks.map((i) => {
                 const trade = trades[i]
                 const side = trade.side > 0
+                const option = data.book?.answers.find(
+                  (a) => a.id === trade.answerId
+                )
                 const label =
                   market.outcomeType === 'STONK'
                     ? side
@@ -544,7 +720,7 @@ function Studio({ source, link }: { source: Source; link: string }) {
                     onClick={() => seek(plan.moments[i] + 0.45)}
                     className="hover:bg-canvas-100 flex w-full items-center justify-between gap-2 rounded-md py-1.5 text-sm tabular-nums"
                   >
-                    <span className="flex items-center gap-2">
+                    <span className="flex min-w-0 items-center gap-2">
                       <PlayIcon className="text-ink-400 h-4 w-4" />
                       <span className="font-medium">
                         {amount(trade.amount)}
@@ -555,9 +731,14 @@ function Studio({ source, link }: { source: Source; link: string }) {
                         {trade.amount < 0 ? 'Sold ' : ''}
                         {label}
                       </span>
+                      {option && (
+                        <span className="truncate" title={option.text}>
+                          {answerLabel(option)}
+                        </span>
+                      )}
                     </span>
                     <time
-                      className="text-ink-700"
+                      className="text-ink-700 shrink-0"
                       dateTime={new Date(trade.time).toISOString()}
                     >
                       {day(trade.time)} · {formatTime.format(trade.time)}
@@ -582,7 +763,7 @@ function Studio({ source, link }: { source: Source; link: string }) {
                   </span>
                 </button>
               )}
-            </div>
+            </details>
           )}
           <div className="grid grid-cols-5 gap-3">
             <label className="col-span-3 font-medium">
@@ -627,7 +808,7 @@ function Studio({ source, link }: { source: Source; link: string }) {
                 ' of ' +
                 num(trades.length) +
                 ' entries. Large trades linger.'
-              : 'All trades count toward the chart.'}
+              : 'All trades count toward the replay.'}
           </p>
           <label className={row}>
             Animated bet log
@@ -675,9 +856,16 @@ function Studio({ source, link }: { source: Source; link: string }) {
               />
             </label>
             <p className="text-ink-600 mt-2 text-xs">
-              All times are UTC. Up to {plan.selected.length} selected accounts
-              move with their estimated positions. The chart uses market prices.
-              Trades at the same instant can share a quote.
+              All times are UTC.{' '}
+              {data.book
+                ? 'Each profile follows its largest net YES position by shares. NO trades appear in the log. Up to ' +
+                  (identities ? 'seven' : 'five') +
+                  ' profiles fit per row.'
+                : 'Side counts include every account with a net position from public trades. Up to ' +
+                  plan.selected.length +
+                  ' profiles are shown.'}{' '}
+              Positions are estimates. Trades at the same instant can share a
+              quote.
             </p>
             {identities && (
               <p className="text-ink-600 mt-2 text-xs">

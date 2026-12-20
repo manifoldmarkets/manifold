@@ -1,5 +1,8 @@
 import type { Bet as MarketBet } from 'common/bet'
+import { boardFrames, type BoardFrame, type Book } from './leaderboard'
 export type Answer = {
+  createdTime?: number
+  shortText?: string
   id: string
   text: string
   resolution?: string
@@ -55,6 +58,8 @@ export type Bet = Pick<
     isAnte?: boolean
   }
 export type Trade = {
+  answerId?: string
+  movement?: number
   time: number
   uid: string
   side: number
@@ -65,6 +70,7 @@ export type Trade = {
 export type Tape = {
   market: Market
   answer?: Answer
+  book?: Book
   trades: Trade[]
   open: number
   last: number
@@ -142,6 +148,7 @@ export type Swing = { from: number; to: number; duration: string }
 export function turningPoint(t: Tape): Swing | undefined {
   const a = t.trades
   if (
+    t.book ||
     a.length < 10 ||
     t.market.outcomeType === 'PSEUDO_NUMERIC' ||
     t.market.outcomeType === 'STONK'
@@ -232,8 +239,21 @@ export function choices(m: Market, bets: Bet[]) {
     .filter((o) => o.n > 0)
     .sort((a, b) => b.n - a.n)
 }
+export function hasBoard(m: Market) {
+  return m.outcomeType === 'MULTIPLE_CHOICE' && (m.answers?.length ?? 0) > 1
+}
 export function tape(m: Market, all: Bet[], a?: Answer): Tape {
   assertMarket(m)
+  const book: Book | undefined =
+    !a && hasBoard(m)
+      ? {
+          answers: m.answers!,
+          opening: new Map(),
+          quotes: [],
+          matchup: !!versus(m),
+        }
+      : undefined
+  const known = new Set(book?.answers.map((o) => o.id))
   const rows = aligned(m, all, a)
     .filter((b) => b.contractId === m.id && (!a || a.id === b.answerId))
     .sort((x, y) => x.createdTime - y.createdTime)
@@ -244,11 +264,29 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
   for (const b of rows) {
     if (!b.id || seen.has(b.id)) continue
     seen.add(b.id)
-    if (!printable(b) && !(b.isRebalance && valid(b.shares) && b.shares !== 0))
-      continue
+    if (book && (!b.answerId || !known.has(b.answerId))) continue
+    const moved = prob(b.probAfter) && b.probBefore !== b.probAfter
+    // The chart includes zero-share redemptions for other answers affected
+    // by this trade. They change the quote but are never public executions.
+    const linkedMove =
+      b.answerId &&
+      moved &&
+      valid(b.createdTime) &&
+      (b.isRedemption || b.isRebalance) &&
+      (!b.visibility || b.visibility === 'public')
+    if (!printable(b) && !linkedMove) continue
+    if (book && b.answerId) {
+      if (!book.opening.has(b.answerId) && prob(b.probBefore))
+        book.opening.set(b.answerId, b.probBefore)
+      if (moved)
+        book.quotes.push({
+          time: b.createdTime,
+          id: b.answerId,
+          price: b.probAfter,
+        })
+    }
     if (start === undefined && prob(b.probBefore)) start = b.probBefore
-    if (prob(b.probAfter) && b.probBefore !== b.probAfter)
-      prices.push({ t: b.createdTime, p: b.probAfter })
+    if (!book && moved) prices.push({ t: b.createdTime, p: b.probAfter })
     if (!printable(b)) continue
     const fills =
       b.fills?.filter(
@@ -277,6 +315,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
           time,
           ...f,
           uid: b.userId,
+          answerId: b.answerId,
           side: b.outcome === 'YES' ? 1 : -1,
           price: 0,
         })
@@ -293,10 +332,36 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     throw Error('This market has no usable price history.')
   let ip = 0,
     price = start
-  for (const e of ts) {
-    while (ip < prices.length && prices[ip].t <= e.time) price = prices[ip++].p
-    e.price = price
-  }
+  if (book) {
+    for (const o of book.answers) {
+      if (!book.opening.has(o.id) && prob(o.probability))
+        book.opening.set(o.id, o.probability)
+    }
+    if (book.matchup) {
+      const [left, right] = book.answers
+      const first = book.quotes[0]?.id ?? left.id
+      const value = book.opening.get(first)
+      if (value != null)
+        book.opening.set(first === left.id ? right.id : left.id, 1 - value)
+    }
+    const latest = new Map(book.opening)
+    for (const e of ts) {
+      const id = e.answerId!
+      const before = latest.get(id)
+      while (ip < book.quotes.length && book.quotes[ip].time <= e.time) {
+        const q = book.quotes[ip++]
+        latest.set(q.id, q.price)
+      }
+      e.price = latest.get(id) ?? 0
+      e.movement = before == null ? 0 : Math.abs(e.price - before)
+    }
+    price = ts.at(-1)!.price
+  } else
+    for (const e of ts) {
+      while (ip < prices.length && prices[ip].t <= e.time)
+        price = prices[ip++].p
+      e.price = price
+    }
   const res =
     a?.resolution ??
     (a && m.resolution
@@ -321,6 +386,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
   return {
     market: m,
     answer: a,
+    book,
     trades: ts,
     open: start,
     last: price,
@@ -339,6 +405,8 @@ type Point = { x: number; y: number; r: number; side: number }
 type Snapshot = { at: number; points: Map<string, Point> }
 export type Plan = {
   tape: Tape
+  board?: BoardFrame[]
+  counts: { yes: number; no: number }[]
   swing?: Swing
   length: number
   start: number
@@ -391,7 +459,18 @@ function selection(t: Tape) {
     )
   }
   const order = all.slice().sort((x, y) => rank(y) - rank(x))
-  const pick = new Set([...all.slice(0, 6), ...order.slice(0, 28)])
+  // Seed both sides with actual early participants, even in a market
+  // whose most active traders arrived much later.
+  const early = new Set<string>()
+  for (const side of [1, -1]) {
+    const sample = new Set<string>()
+    for (const e of t.trades) {
+      if (signed(e) * side > 0.01) sample.add(e.uid)
+      if (sample.size >= 4) break
+    }
+    for (const uid of sample) early.add(uid)
+  }
+  const pick = new Set([...early, ...order.slice(0, 28)])
   for (let j = 0; j < 12; j++) {
     const slice = all
       .slice(
@@ -471,7 +550,10 @@ export function makePlan(t: Tape, seconds: number, all = false): Plan {
     (e, k) =>
       1 +
       Math.min(6, Math.sqrt((e.time - (ts[k - 1]?.time ?? e.time)) / 3600000)) +
-      Math.min(5, Math.abs(e.price - (ts[k - 1]?.price ?? t.open)) * 38)
+      Math.min(
+        5,
+        (e.movement ?? Math.abs(e.price - (ts[k - 1]?.price ?? t.open))) * 38
+      )
   )
   const raw = weight.reduce((a, b) => a + b, 0)
   if (swing && !all) {
@@ -510,13 +592,6 @@ export function makePlan(t: Tape, seconds: number, all = false): Plan {
     if ([...stars].every(separated)) stars.add(i)
   }
   const ids = new Set([...stars].map((i) => ts[i].uid))
-  const selected = selection(t).slice()
-  for (const id of ids) {
-    if (selected.includes(id)) continue
-    const j = selected.findLastIndex((s) => !ids.has(s))
-    if (j !== -1) selected[j] = id
-  }
-  const people = new Set(selected)
   const fixed = all ? 1 / 22 : 0
   const hold = Math.min(
     1.32,
@@ -560,6 +635,7 @@ export function makePlan(t: Tape, seconds: number, all = false): Plan {
     const px = (moments[i] - start) / (end - start)
     const ix = clamp(Math.floor(px * 264), 0, 263)
     activity[ix] += Math.log1p(mag(i)) + 0.1
+    if (t.book) continue
     const k = Math.floor(px * 720),
       group = extrema.get(k) ?? [i, i]
     if (e.price < ts[group[0]].price) group[0] = i
@@ -573,16 +649,64 @@ export function makePlan(t: Tape, seconds: number, all = false): Plan {
     path.push([(moments[i] - start) / (end - start), ts[i].price])
   const snaps: Snapshot[] = [{ at: start - 0.2, points: new Map() }],
     net = new Map<string, number>()
+  const counts: Plan['counts'] = []
+  if (t.book) {
+    const board = boardFrames(t.book, ts, moments, stars, start, end)
+    const extra = Math.max(0, Math.ceil(board.at(-1)!.at + 0.73 - end - 1e-6))
+    // Budget image downloads by screen time across the whole replay. A
+    // first-come cutoff leaves only numbered placeholders in the last act.
+    const appearances = new Map<string, number>()
+    for (const frame of board)
+      for (const row of frame.rows)
+        for (const uid of row.people)
+          appearances.set(uid, (appearances.get(uid) ?? 0) + 1)
+    const portraits = [...appearances.keys()].sort(
+      (a, b) => appearances.get(b)! - appearances.get(a)!
+    )
+    const selected = [
+      ...new Set([...ids, ...portraits, ...ts.slice(0, 23).map((e) => e.uid)]),
+    ]
+    return {
+      tape: t,
+      board,
+      counts,
+      length: length + extra,
+      start,
+      end: end + extra,
+      moments,
+      feed,
+      stars,
+      selected,
+      snaps,
+      path,
+      activity,
+      all,
+    }
+  }
+  const selected = selection(t)
+  for (const id of ids) {
+    if (selected.includes(id)) continue
+    const j = selected.findLastIndex((s) => !ids.has(s))
+    if (j !== -1) selected[j] = id
+  }
   const cutoff = new Set<number>([
     ...stars,
     0,
     n - 1,
     ...(swing ? [swing.from, swing.to] : []),
   ])
+  cutoff.add(Math.max(0, upper(moments, start + 0.12) - 1))
   for (let s = start + 0.45; s < end; s += 0.51)
     cutoff.add(Math.max(0, upper(moments, s) - 1))
+  let yes = 0,
+    no = 0
   for (const [i, e] of ts.entries()) {
-    if (people.has(e.uid)) net.set(e.uid, (net.get(e.uid) || 0) + signed(e))
+    const before = net.get(e.uid) ?? 0
+    const after = before + signed(e)
+    net.set(e.uid, after)
+    yes += Number(after > 0.01) - Number(before > 0.01)
+    no += Number(after < -0.01) - Number(before < -0.01)
+    counts.push({ yes, no })
     if (!cutoff.has(i)) continue
     const points = new Map<string, Point>()
     for (const side of [1, -1])
@@ -592,12 +716,13 @@ export function makePlan(t: Tape, seconds: number, all = false): Plan {
         snaps.at(-1)!.points,
         points
       )
-    const at = moments[i] + 0.18
+    const at = moments[i] + (moments[i] < start + 0.16 ? 0.06 : 0.18)
     if (snaps.length > 1 && at - snaps.at(-1)!.at < 0.16) snaps.pop()
     snaps.push({ at, points })
   }
   return {
     tape: t,
+    counts,
     swing,
     length,
     start,

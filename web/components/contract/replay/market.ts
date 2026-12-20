@@ -2,6 +2,7 @@ import { getApiUrl } from 'common/api/utils'
 import {
   assertMarket,
   choices,
+  hasBoard,
   tape,
   num,
   valid,
@@ -76,14 +77,20 @@ export async function historyBets(
   const seen = new Map<string, Bet>()
   let before = Infinity
   while (true) {
-    const query = new URLSearchParams({ contractId: m.id, limit: '1000' })
+    const linked = hasBoard(m) && m.shouldAnswersSumToOne
+    const limit = linked ? 3000 : 1000
+    const query = new URLSearchParams({
+      contractId: m.id,
+      limit: String(limit),
+    })
+    if (linked) query.set('includeZeroShareRedemptions', 'true')
     if (Number.isFinite(before)) query.set('beforeTime', String(before))
     const page = await get<Bet[]>('bets?' + query.toString(), signal)
     if (!Array.isArray(page))
       throw Error('Manifold returned unreadable trade data.')
     for (const b of page) if (b.contractId === m.id && b.id) seen.set(b.id, b)
     progress('Reading the market · ' + num(seen.size) + ' records')
-    if (page.length < 1000) break
+    if (page.length < limit) break
     const nextTime = Math.min(...page.map((b) => b.createdTime)) + 1
     if (!valid(nextTime) || nextTime >= before)
       throw Error(
@@ -111,7 +118,12 @@ export async function loadMarket(
   const selected = options.find((v) => v.a.id === answerId)?.a ?? options[0]?.a
   if (market.answers?.length && !selected)
     throw Error('No answer has public executed trades yet.')
-  return { market, bets, data: tape(market, bets, selected), options }
+  return {
+    market,
+    bets,
+    data: tape(market, bets, hasBoard(market) ? undefined : selected),
+    options,
+  }
 }
 export type Profile = {
   id: string

@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { boardResult, capacity } from './leaderboard'
+import { palette, presets } from './themes'
 import { canCreateReplay } from './eligible'
 import {
   assertMarket,
@@ -261,4 +263,256 @@ test('an individual transaction, an active market and sparse history have usable
     assert.ok(p.moments.at(-1)! < p.end)
     assert.ok(p.snaps.length >= 2)
   }
+})
+test('counts include everyone, repeat buys count once and closing a position removes it', () => {
+  const buys = Array.from({ length: 130 }, (_, i) => bet(i + 1))
+  const replay = makePlan(
+    tape(m, [
+      ...buys,
+      bet(131, { userId: 'u1' }),
+      bet(132, { userId: 'u2', shares: -20, amount: -10 }),
+      bet(133, { userId: 'u3', shares: 35, outcome: 'NO' }),
+    ]),
+    37
+  )
+  assert.equal(replay.selected.length, 72)
+  assert.deepEqual(replay.counts.slice(-4), [
+    { yes: 130, no: 0 },
+    { yes: 130, no: 0 },
+    { yes: 129, no: 0 },
+    { yes: 128, no: 1 },
+  ])
+})
+
+const answers = [
+  { id: 'x', text: 'Apple' },
+  { id: 'y', text: 'Orange' },
+  { id: 'z', text: 'Pear', probability: 0.2 },
+]
+const multi: Market = {
+  ...m,
+  mechanism: 'cpmm-multi-1',
+  outcomeType: 'MULTIPLE_CHOICE',
+  shouldAnswersSumToOne: true,
+  answers,
+}
+const records = [
+  bet(1, { answerId: 'x', probBefore: 0.3, probAfter: 0.6 }),
+  bet(2, {
+    answerId: 'y',
+    createdTime: 1000,
+    probBefore: 0.5,
+    probAfter: 0.2,
+    isRedemption: true,
+    shares: 0,
+    amount: 0,
+  }),
+  bet(3, {
+    answerId: 'y',
+    userId: 'u1',
+    shares: 33,
+    probBefore: 0.2,
+    probAfter: 0.55,
+  }),
+  bet(4, {
+    answerId: 'x',
+    createdTime: 3000,
+    probBefore: 0.6,
+    probAfter: 0.25,
+    isRedemption: true,
+    shares: 0,
+    amount: 0,
+  }),
+  bet(5, {
+    answerId: 'y',
+    userId: 'u1',
+    shares: -33,
+    amount: -13,
+    probBefore: 0.55,
+    probAfter: 0.45,
+  }),
+  bet(6, {
+    answerId: 'x',
+    createdTime: 5000,
+    probBefore: 0.25,
+    probAfter: 0.35,
+    isRedemption: true,
+    shares: 0,
+    amount: 0,
+  }),
+]
+test('all-answer replay uses each quote, counts real fills only, and moves one face between rows', () => {
+  const s = tape(multi, records)
+  const p = makePlan(s, 20)
+  assert.equal(s.trades.length, 3)
+  assert.deepEqual(
+    s.trades.map((e) => e.price),
+    [0.6, 0.55, 0.45]
+  )
+  assert.deepEqual(
+    p.board?.map((frame) => frame.rows.map((r) => r.answer.id).join('')),
+    ['yxz', 'xyz', 'yxz', 'yxz']
+  )
+  assert.deepEqual(
+    p.board?.map((frame) =>
+      frame.rows.filter((r) => r.people.includes('u1')).map((r) => r.answer.id)
+    ),
+    [[], ['x'], ['y'], ['x']]
+  )
+  assert.deepEqual(
+    p.board?.at(-1)?.rows.map((r) => r.price),
+    [0.45, 0.35, 0.2]
+  )
+  assert.equal(p.board?.at(-1)?.rows[2].count, 0)
+  assert.equal(p.swing, undefined)
+  assert.equal(tape(multi, records, answers[1]).trades.length, 2)
+  assert.equal(
+    boardResult({ ...multi, resolution: 'x', isResolved: true }),
+    'Apple'
+  )
+  assert.equal(boardResult({ ...multi, resolution: 'CANCEL' }), 'Canceled')
+  assert.equal(
+    boardResult({ ...multi, isResolved: true, resolution: 'MKT' }),
+    'Market resolved'
+  )
+})
+test('linked market paging explicitly requests the price-only redemption rows', async () => {
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = async (url) => {
+      const params = new URL(String(url)).searchParams
+      assert.equal(params.get('includeZeroShareRedemptions'), 'true')
+      return Response.json(records)
+    }
+    const rows = await historyBets(
+      multi,
+      new AbortController().signal,
+      () => {}
+    )
+    assert.equal(rows.length, records.length)
+  } finally {
+    globalThis.fetch = saved
+  }
+})
+test('independent odds can exceed 100% together, no fabricated support for negative positions or future answers', () => {
+  const q = {
+    ...multi,
+    shouldAnswersSumToOne: false,
+    answers: [answers[0], answers[1], { ...answers[2], createdTime: 2300 }],
+  }
+  const quotes = [
+    bet(1, { answerId: 'x', probBefore: 0.5, probAfter: 0.87 }),
+    bet(2, { answerId: 'y', outcome: 'NO', probBefore: 0.8, probAfter: 0.67 }),
+    bet(3, { answerId: 'z', probBefore: 0.5, probAfter: 0.89 }),
+  ]
+  const p = makePlan(tape(q, quotes), 20)
+  assert.equal(p.board![0].rows.length, 2)
+  assert.deepEqual(
+    p.board!.at(-1)!.rows.map((r) => r.price),
+    [0.89, 0.87, 0.67]
+  )
+  assert.deepEqual(
+    p.board!.at(-1)!.rows.flatMap((r) => r.people),
+    ['u3', 'u1']
+  )
+  assert.equal(p.board!.at(-1)!.rows[2].count, 0)
+})
+test('two-way leaderboard counts NO on an opponent and updates both prices', () => {
+  const matchup = {
+    ...multi,
+    answers: answers.slice(0, 2),
+    addAnswersMode: 'DISABLED',
+  }
+  const p = makePlan(
+    tape(matchup, [
+      bet(1, { answerId: 'x', outcome: 'NO', probBefore: 0.5, probAfter: 0.3 }),
+    ]),
+    20
+  )
+  assert.deepEqual(
+    p.board!.at(-1)!.rows.map((r) => [r.answer.id, r.price, r.people]),
+    [
+      ['y', 0.7, ['u1']],
+      ['x', 0.3, []],
+    ]
+  )
+})
+test('a crowded field rotates the lower ranks and always keeps the leaders visible', () => {
+  const field = Array.from({ length: 27 }, (_, i) => ({
+    id: String(i),
+    text: 'Option ' + i,
+    probability: 1 - i / 30,
+  }))
+  const p = makePlan(
+    tape({ ...multi, answers: field, shouldAnswersSumToOne: false }, [
+      bet(1, { answerId: '0', probBefore: 0.99, probAfter: 1 }),
+    ]),
+    20
+  )
+  const seen = new Set<string>()
+  for (const f of p.board!) {
+    assert.equal(f.rows.length, capacity)
+    assert.deepEqual(
+      f.rows.slice(0, 3).map((r) => r.answer.id),
+      ['0', '1', '2']
+    )
+    f.rows.forEach((r) => seen.add(r.answer.id))
+  }
+  assert.equal(seen.size, field.length)
+})
+test('theme settings are independent and never change the side colors', () => {
+  for (const preset of presets) {
+    const initial = palette(preset)
+    const changed = palette({
+      ...preset,
+      accent: 'Rose',
+      backdrop: 'Plain',
+      type: 'Modern',
+    })
+    assert.equal(initial.yes, changed.yes)
+    assert.equal(initial.no, changed.no)
+    assert.notEqual(initial.accent, changed.accent)
+    assert.equal(new Set(initial.series).size, 8)
+  }
+})
+
+test('all 200 ranks get screen time even when added at the last trade', () => {
+  const field = Array.from({ length: 200 }, (_, i) => ({
+    id: String(i),
+    text: 'Option ' + i,
+    createdTime: i < 2 ? 100 : 2000,
+    probability: 1 - i / 210,
+  }))
+  const p = makePlan(
+    tape({ ...multi, answers: field, shouldAnswersSumToOne: false }, [
+      bet(1, { answerId: '0' }),
+      bet(2, { answerId: '1' }),
+    ]),
+    20
+  )
+  assert.equal(p.board![0].rows.length, 2)
+  assert.equal(
+    new Set(p.board!.flatMap((f) => f.rows.map((r) => r.answer.id))).size,
+    field.length
+  )
+  assert.ok(p.length > 20 && p.board!.at(-1)!.at < p.end - 0.6)
+})
+test('a returning trader has a slot at both ends of their move even in a crowded row', () => {
+  const buys = Array.from({ length: 25 }, (_, k) =>
+    bet(k + 1, { answerId: 'x' })
+  )
+  const p = makePlan(
+    tape(multi, [
+      ...buys,
+      bet(26, { answerId: 'y', userId: 'u1', shares: 55 }),
+    ]),
+    60
+  )
+  const rows = p.board!.slice(-2)
+  assert.equal(rows[0].rows.find((r) => r.answer.id === 'x')!.count, 25)
+  assert.deepEqual(
+    rows.map((f) => f.rows.find((r) => r.people.includes('u1'))?.answer.id),
+    ['x', 'y']
+  )
+  assert.ok(rows.every((f) => f.rows.every((r) => r.people.length <= 7)))
 })
