@@ -367,6 +367,7 @@ import { getMerchStockStatus } from './get-merch-stock-status'
 import { getUserMerchOrders } from './get-user-merch-orders'
 import { toggleMerchStock } from './toggle-merch-stock'
 import { getMembershipGrants } from './get-membership-grants'
+import { getMembershipHistory } from './get-membership-history'
 import { adminGrantMembershipDays } from './admin-grant-membership-days'
 import { shopCancelSubscription } from './shop-cancel-subscription'
 import { shopPurchase } from './shop-purchase'
@@ -738,6 +739,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'shop-reset-all': shopResetAll,
   'shop-toggle': shopToggle,
   'get-membership-grants': getMembershipGrants,
+  'get-membership-history': getMembershipHistory,
   'admin-grant-membership-days': adminGrantMembershipDays,
   'shop-cancel-subscription': shopCancelSubscription,
   'shop-update-metadata': shopUpdateMetadata,

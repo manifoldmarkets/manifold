@@ -40,6 +40,7 @@ import {
 } from 'common/holiday-sale'
 import {
   SUPPORTER_TIERS,
+  TIER_ORDER,
   SUPPORTER_ENTITLEMENT_IDS,
   SUPPORTER_BENEFITS,
   SupporterTier,
@@ -48,11 +49,10 @@ import {
 } from 'common/supporter-config'
 import clsx from 'clsx'
 import Link from 'next/link'
-import Router from 'next/router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { FaStar } from 'react-icons/fa'
-import { FaGem, FaGift, FaLock } from 'react-icons/fa6'
+import { FaGem, FaLock } from 'react-icons/fa6'
 import { LuCrown, LuGraduationCap } from 'react-icons/lu'
 import { GiTopHat, GiDunceCap } from 'react-icons/gi'
 import {
@@ -84,6 +84,9 @@ import { Col } from 'web/components/layout/col'
 import { Modal } from 'web/components/layout/modal'
 import { MerchCheckoutModal } from 'web/components/shop/merch-checkout-modal'
 import { Page } from 'web/components/layout/page'
+import { AddFundsButton } from 'web/components/profile/add-funds-button'
+import { firebaseLogin } from 'web/lib/firebase/users'
+import { ManaCoin } from 'web/public/custom-components/manaCoin'
 import { Row } from 'web/components/layout/row'
 import { SPEND_MANA_ENABLED } from 'web/components/nav/sidebar'
 import { SEO } from 'web/components/SEO'
@@ -114,30 +117,22 @@ import { getUserSafe } from 'web/lib/supabase/users'
 import Custom404 from './404'
 import {
   BenefitsTable,
+  TierBadge,
   TierSelector,
   SubscribeButton,
   PurchaseConfirmation,
   TIER_ITEMS,
 } from 'web/components/shop/supporter'
-import {
-  CharityGiveawayCard,
-  CharityGiveawayData,
-  formatEntries,
-} from 'web/components/shop/charity-giveaway-card'
 import { CharityChampionCard } from 'web/components/shop/charity-champion-card'
-import {
-  ENDED_PILL,
-  GiveawayPromoCard,
-  promoStatSizeClass,
-} from 'web/components/shop/giveaway-promo-card'
+import { ShopDrawings } from 'web/components/shop/shop-drawings'
 import { NewBadge } from 'web/components/shop/new-badge'
 import { membershipStatus } from 'web/components/shop/supporter/membership-status'
+import { TIER_STYLES } from 'web/components/shop/supporter/tier-styles'
 import { useMembershipGrants } from 'web/components/shop/supporter/membership-grants'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useStoreReviewNudge } from 'web/hooks/use-store-review-nudge'
 import { useActiveHolidaySale } from 'web/hooks/use-holiday-sale'
 import { getAnimationLocationText } from 'common/shop/display-config'
-import { getTotalPrizePool } from 'common/sweepstakes'
 
 async function showPurchaseError(
   error: unknown,
@@ -377,12 +372,18 @@ export default function ShopPage() {
     [stockData]
   )
 
-  // Fetch charity giveaway data once for both cards
-  const { data: charityData } = useAPIGetter('get-charity-giveaway', {
-    userId: user?.id,
-  })
-  const charityGiveawayData = charityData as CharityGiveawayData | undefined
-  const isCharityLoading = charityData === undefined
+  const { data: prizeData, error: prizeError } = useAPIGetter(
+    'get-sweepstakes',
+    {}
+  )
+  // The champion card also uses the current giveaway.
+  const { data: charityData, error: charityError } = useAPIGetter(
+    'get-charity-giveaway',
+    {
+      userId: user?.id,
+    }
+  )
+  const isCharityLoading = !charityData && !charityError
 
   // Local state for optimistic updates
   const [localEntitlements, setLocalEntitlements] = useState<UserEntitlement[]>(
@@ -753,7 +754,7 @@ export default function ShopPage() {
       return (
         <CharityChampionCard
           key={item.id}
-          data={charityGiveawayData}
+          data={charityData}
           isLoading={isCharityLoading}
           user={user}
           entitlements={effectiveEntitlements}
@@ -799,52 +800,41 @@ export default function ShopPage() {
         />
       )}
 
-      <Col className="mx-auto w-full max-w-3xl p-4">
-        <Row className="mb-2 items-center gap-2 text-2xl font-semibold">
-          <FaGem className="h-6 w-6 text-violet-500" />
-          Mana Shop
-        </Row>
-        {user ? (
-          <Row className="text-ink-700 mb-6 items-center gap-4 text-sm">
-            <span>
-              Your balance:{' '}
-              <span className="font-semibold text-teal-600">
-                {formatMoney(user.balance)}
+      <Col className="mx-auto w-full min-w-0 max-w-3xl px-3 py-5 sm:px-4">
+        <Row className="mb-5 items-center justify-between gap-2">
+          <Col className="min-w-0 gap-0.5">
+            <h1 className="flex items-center gap-2 text-xl font-bold tracking-tight sm:text-2xl">
+              <FaGem className="h-5 w-5 text-violet-500 sm:h-6 sm:w-6" />
+              Mana Shop
+            </h1>
+            {user && (
+              <span className="text-ink-600 text-sm">
+                Balance{' '}
+                <strong className="text-ink-900 tabular-nums">
+                  {formatMoney(user.balance)}
+                </strong>
               </span>
-            </span>
-            <Link
-              href="/checkout"
-              className="text-primary-600 hover:text-primary-700 font-medium"
-            >
-              Buy mana →
-            </Link>
-          </Row>
-        ) : (
-          // Skeleton placeholder so the page doesn't shift when the user loads
-          <Row className="mb-6 animate-pulse items-center gap-4">
-            <div className="h-4 w-40 rounded bg-gray-200 dark:bg-gray-700" />
-            <div className="h-4 w-24 rounded bg-gray-200 dark:bg-gray-700" />
-          </Row>
-        )}
+            )}
+          </Col>
+          {user === null ? (
+            <Button color="gradient-pink" onClick={firebaseLogin}>
+              Get mana <ManaCoin className="ml-1" />
+            </Button>
+          ) : (
+            <AddFundsButton userId={user?.id} />
+          )}
+        </Row>
 
         <HolidaySaleShopNote />
-
-        {/* Featured supporter card */}
         <SupporterCard />
+        <ShopDrawings
+          prize={prizeData}
+          charity={charityData}
+          loading={isCharityLoading || (!prizeData && !prizeError)}
+        />
 
-        {/* Prize Drawing + Charity Giveaway row */}
-        <div className="grid gap-4 lg:grid-cols-2">
-          <PrizeDrawingCard />
-          <CharityGiveawayCard
-            data={charityGiveawayData}
-            isLoading={isCharityLoading}
-            user={user}
-          />
-        </div>
-
-        {/* Header and sort dropdown */}
-        <Row className="mb-2 mt-8 items-center justify-between">
-          <span className="text-lg font-semibold">Digital goods & more</span>
+        <Row className="mb-3 mt-6 flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold">Digital goods & more</h2>
           <SelectDropdown<SortOption>
             aria-label="Sort items"
             value={sortOption}
@@ -881,6 +871,7 @@ export default function ShopPage() {
             return (
               <button
                 key={filter}
+                aria-pressed={isActive}
                 onClick={() => setFilterOption(filter)}
                 className={clsx(
                   'rounded-full px-3 py-1 text-sm font-medium transition-colors',
@@ -2254,6 +2245,7 @@ export function SupporterCard() {
 
   const {
     benefitTier: currentTier,
+    renewalPending,
     overdueTier,
     checkout: {
       currentEntitlement: supporterEntitlement,
@@ -2267,328 +2259,157 @@ export function SupporterCard() {
     ? formatMembershipDay(supporterEntitlement.expiresTime)
     : null
 
-  const tierPrices = {
-    basic: 500,
-    plus: 2500,
-    premium: 10000,
-  }
-
-  // Check if device supports hover (desktop)
-  const supportsHover =
-    typeof window !== 'undefined' && window.matchMedia('(hover: hover)').matches
-
+  const previewTier = hoveredTier ?? currentTier
   return (
-    <>
-      <div
-        role="link"
-        tabIndex={0}
-        onClick={() => Router.push('/membership')}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            Router.push('/membership')
+    <section
+      className={clsx(
+        'rounded-xl bg-gradient-to-r p-1 transition-shadow duration-300 motion-reduce:!animate-none',
+        TIER_STYLES[previewTier ?? 'premium'].frame,
+        hoveredTier
+          ? TIER_STYLES[hoveredTier].previewGlow
+          : currentTier
+          ? TIER_STYLES[currentTier].ownedGlow
+          : 'hover:shadow-xl hover:shadow-amber-200/50 dark:hover:shadow-amber-900/30'
+      )}
+    >
+      <div className="bg-canvas-0 relative rounded-lg p-2 sm:p-3">
+        <Link
+          href={
+            paidTier && !active ? `/membership?tier=${paidTier}` : '/membership'
           }
-        }}
-        className={clsx(
-          'group relative mb-6 w-full cursor-pointer overflow-hidden rounded-xl p-1 text-left transition-all duration-300',
-          'bg-gradient-to-br from-amber-50 via-yellow-50 to-orange-50 dark:from-slate-800 dark:via-slate-800 dark:to-slate-800',
-          // Default state (no tier owned, no hover)
-          !hoveredTier &&
-            !currentTier &&
-            'hover:shadow-xl hover:shadow-amber-200/50 dark:hover:shadow-amber-900/30',
-          // Owned tier glow (default state when not hovering)
-          !hoveredTier &&
-            currentTier === 'basic' &&
-            'shadow-[0_0_12px_rgba(107,114,128,0.4)] dark:shadow-[0_0_12px_rgba(156,163,175,0.3)]',
-          !hoveredTier &&
-            currentTier === 'plus' &&
-            'animate-glow-indigo-subtle shadow-[0_0_16px_rgba(99,102,241,0.5)] dark:shadow-[0_0_16px_rgba(129,140,248,0.4)]',
-          !hoveredTier &&
-            currentTier === 'premium' &&
-            'animate-glow-amber-subtle shadow-[0_0_20px_rgba(245,158,11,0.5)] dark:shadow-[0_0_20px_rgba(251,191,36,0.4)]',
-          // Hovered tier glow (intensified)
-          hoveredTier === 'basic' &&
-            'shadow-[0_0_20px_rgba(107,114,128,0.6),0_0_30px_rgba(107,114,128,0.3)] dark:shadow-[0_0_24px_rgba(156,163,175,0.5),0_0_36px_rgba(156,163,175,0.25)]',
-          hoveredTier === 'plus' &&
-            'animate-glow-indigo shadow-[0_0_24px_rgba(99,102,241,0.7),0_0_40px_rgba(99,102,241,0.4)] dark:shadow-[0_0_28px_rgba(129,140,248,0.6),0_0_48px_rgba(129,140,248,0.35)]',
-          hoveredTier === 'premium' &&
-            'animate-glow-amber shadow-[0_0_28px_rgba(245,158,11,0.7),0_0_50px_rgba(245,158,11,0.4)] dark:shadow-[0_0_32px_rgba(251,191,36,0.6),0_0_56px_rgba(251,191,36,0.35)]'
-        )}
-      >
-        {/* Animated gradient border - color changes based on hovered tier or owned tier */}
-        <div
-          className={clsx(
-            'absolute inset-0 transition-all duration-300',
-            // Hovered tier takes priority
-            hoveredTier === 'basic' &&
-              'bg-gradient-to-r from-gray-400 via-gray-300 to-gray-400 opacity-60 dark:from-gray-500/50 dark:via-gray-400/50 dark:to-gray-500/50 dark:opacity-40',
-            hoveredTier === 'plus' &&
-              'bg-gradient-to-r from-indigo-400 via-indigo-300 to-indigo-400 opacity-60 dark:from-indigo-500/50 dark:via-indigo-400/50 dark:to-indigo-500/50 dark:opacity-40',
-            hoveredTier === 'premium' &&
-              'bg-gradient-to-r from-amber-400 via-yellow-300 to-orange-400 opacity-75 dark:from-amber-500/60 dark:via-yellow-400/60 dark:to-orange-500/60 dark:opacity-50',
-            // When not hovering, show owned tier's border color
-            !hoveredTier &&
-              currentTier === 'basic' &&
-              'bg-gradient-to-r from-gray-400 via-gray-300 to-gray-400 opacity-50 group-hover:opacity-60 dark:from-gray-500/50 dark:via-gray-400/50 dark:to-gray-500/50 dark:opacity-30 dark:group-hover:opacity-40',
-            !hoveredTier &&
-              currentTier === 'plus' &&
-              'bg-gradient-to-r from-indigo-400 via-indigo-300 to-indigo-400 opacity-50 group-hover:opacity-60 dark:from-indigo-500/50 dark:via-indigo-400/50 dark:to-indigo-500/50 dark:opacity-30 dark:group-hover:opacity-40',
-            !hoveredTier &&
-              currentTier === 'premium' &&
-              'bg-gradient-to-r from-amber-400 via-yellow-300 to-orange-400 opacity-50 group-hover:opacity-75 dark:from-amber-500/60 dark:via-yellow-400/60 dark:to-orange-500/60 dark:opacity-30 dark:group-hover:opacity-50',
-            // Default (no tier owned, not hovering) - amber/gold default
-            !hoveredTier &&
-              !currentTier &&
-              'bg-gradient-to-r from-amber-400 via-yellow-300 to-orange-400 opacity-50 group-hover:opacity-75 dark:from-amber-600/50 dark:via-yellow-500/50 dark:to-orange-600/50 dark:opacity-30 dark:group-hover:opacity-50'
-          )}
-        />
+          className="group flex flex-wrap items-center justify-between gap-x-2 gap-y-1 after:absolute after:inset-0 after:rounded-lg"
+        >
+          <h2 className="flex items-center gap-2 text-base font-bold sm:text-lg">
+            <FaStar className="h-5 w-5 text-amber-500 drop-shadow-[0_0_3px_rgba(245,158,11,0.5)]" />
+            <span>
+              <span className="hidden min-[420px]:inline">Manifold </span>
+              Membership
+            </span>
+          </h2>
+          <span className="text-primary-600 text-xs font-medium group-hover:underline min-[360px]:text-sm">
+            {overdueTier || active
+              ? 'View membership'
+              : isSupporter
+              ? isAutoRenewing
+                ? 'Manage Subscription'
+                : 'Resubscribe'
+              : 'See details & subscribe'}{' '}
+            →
+          </span>
+        </Link>
 
-        <div className="bg-canvas-0 relative rounded-lg p-4">
-          {/* Header */}
-          <Row className="items-start justify-between">
-            <Row className="flex-wrap items-center gap-x-2 gap-y-0.5">
-              <Row className="items-center gap-2">
-                <FaStar
-                  className="h-5 w-5 text-amber-500"
-                  style={{
-                    filter: 'drop-shadow(0 0 3px rgba(245, 158, 11, 0.5))',
-                  }}
-                />
-                <span className="text-lg font-bold">Manifold Membership</span>
-              </Row>
-              <span className="text-primary-600 text-sm font-medium group-hover:underline">
-                {overdueTier || active
-                  ? 'View membership →'
-                  : isSupporter
-                  ? isAutoRenewing
-                    ? 'Manage Subscription →'
-                    : 'Resubscribe →'
-                  : 'See details & subscribe →'}
-              </span>
-            </Row>
-            {isSupporter && (
-              <div className="rounded bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:bg-amber-900 dark:text-amber-300">
-                {SUPPORTER_TIERS[currentTier].name.toUpperCase()}
-              </div>
-            )}
-          </Row>
-
-          {/* Profile Preview - horizontal layout like modal */}
-          <div className="my-3 rounded-lg bg-gradient-to-r from-amber-50/50 to-orange-50/50 px-3 py-2 dark:from-slate-700/50 dark:to-slate-700/50">
-            <Row className="flex-wrap items-center justify-between gap-3">
-              {/* Left: Avatar + Name + Current Badge */}
-              <Row className="items-center gap-3">
-                <Avatar
-                  username={user?.username}
-                  avatarUrl={user?.avatarUrl}
-                  size="md"
-                  noLink
-                  entitlements={entitlements}
-                  displayContext="shop"
-                />
-                <Col className="gap-0.5">
-                  <Row className="items-center gap-1.5">
-                    <span className="font-semibold">
-                      {user?.name ?? 'YourName'}
-                    </span>
-                    {/* Show hovered tier star, or current tier star, or nothing */}
-                    {(hoveredTier || currentTier) && (
-                      <div className="relative">
-                        <FaStar
-                          className={clsx(
-                            'h-4 w-4 transition-colors duration-150',
-                            (hoveredTier ?? currentTier) === 'basic' &&
-                              'text-gray-400',
-                            (hoveredTier ?? currentTier) === 'plus' &&
-                              'text-indigo-500',
-                            (hoveredTier ?? currentTier) === 'premium' &&
-                              'text-amber-500'
-                          )}
-                          style={
-                            (hoveredTier ?? currentTier) === 'premium'
-                              ? {
-                                  filter:
-                                    'drop-shadow(0 0 4px rgba(245, 158, 11, 0.6))',
-                                }
-                              : undefined
-                          }
-                        />
-                        {(hoveredTier ?? currentTier) === 'premium' && (
-                          <FaStar className="absolute inset-0 h-4 w-4 animate-pulse text-amber-500 opacity-50 blur-sm" />
-                        )}
-                      </div>
-                    )}
-                  </Row>
-                  {/* Show hovered tier text, or current tier text, or "Not a member yet" */}
-                  {hoveredTier ? (
-                    <span
-                      className={clsx(
-                        'text-sm font-medium transition-colors duration-150',
-                        SUPPORTER_TIERS[hoveredTier].textColor
-                      )}
-                    >
-                      Manifold {SUPPORTER_TIERS[hoveredTier].name}
-                    </span>
-                  ) : isSupporter ? (
-                    <span
-                      className={clsx(
-                        'text-sm font-medium',
-                        SUPPORTER_TIERS[currentTier].textColor
-                      )}
-                    >
-                      Manifold {SUPPORTER_TIERS[currentTier].name}
-                    </span>
-                  ) : overdueTier ? null : (
-                    <span className="text-ink-500 text-sm">
-                      Not a member yet
-                    </span>
-                  )}
-                </Col>
-              </Row>
-
-              {/* Right: Renewal/expiry info (only show if supporter) */}
-              {overdueTier ? (
-                <Link
-                  href="/membership"
-                  onClick={(event) => event.stopPropagation()}
-                  className="text-ink-700 text-sm"
-                >
-                  {SUPPORTER_TIERS[overdueTier].name} renewal overdue ·{' '}
-                  <span className="text-primary-600 font-medium underline">
-                    Manage
-                  </span>
-                </Link>
-              ) : (
-                paidTier &&
-                renewalDate && (
-                  <Col className="items-end gap-0.5">
-                    <div className="text-ink-500 text-xs">
-                      {SUPPORTER_TIERS[paidTier].name}{' '}
-                      {isAutoRenewing ? 'renews' : 'ends'}
-                    </div>
-                    <span
-                      className={clsx(
-                        'text-lg font-bold',
-                        isAutoRenewing ? 'text-amber-600' : 'text-ink-500'
-                      )}
-                    >
-                      {renewalDate}
-                    </span>
-                  </Col>
-                )
-              )}
-            </Row>
-          </div>
-
-          {active && (
-            <p className="text-sm">
-              Free {SUPPORTER_TIERS[active.tier].name} days until{' '}
-              {formatMembershipDate(active.endsTime)}.
-              {view?.paid &&
-                ` Your paid ${
-                  SUPPORTER_TIERS[view.paid.tier].name
-                } membership is paused.`}
-            </p>
-          )}
-          {!!view?.banked.length && (
-            <p className="text-ink-500 text-sm">
-              {view.banked.length} banked{' '}
-              {view.banked.length === 1 ? 'grant' : 'grants'}
-            </p>
-          )}
-
-          {/* Mini Tier Selector (interactive with hover) — hidden for existing subscribers */}
-          {!isSupporter && (
-            <div className="mb-3 grid grid-cols-3 gap-2">
-              {(['basic', 'plus', 'premium'] as const).map((tier) => {
-                const isCurrentUserTier = currentTier === tier
-                const isHovered = hoveredTier === tier
-                return (
-                  <button
-                    key={tier}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      Router.push(`/membership?tier=${tier}`)
-                    }}
-                    onMouseEnter={() => supportsHover && setHoveredTier(tier)}
-                    onMouseLeave={() => supportsHover && setHoveredTier(null)}
+        {user && (
+          <Row className="mt-2 flex-wrap items-center justify-between gap-2 rounded-lg bg-gradient-to-r from-amber-50/50 to-orange-50/50 px-2 py-1.5 dark:from-slate-700/50 dark:to-slate-700/50 sm:px-3">
+            <Row className="min-w-0 items-center gap-2">
+              <Avatar
+                username={user.username}
+                avatarUrl={user.avatarUrl}
+                size="sm"
+                noLink
+                entitlements={entitlements}
+                displayContext="shop"
+              />
+              <Col className="min-w-0">
+                <span className="truncate text-sm font-semibold">
+                  {user.name}
+                </span>
+                {previewTier ? (
+                  <span
                     className={clsx(
-                      'relative flex flex-col items-center rounded-lg border-2 px-2 py-1.5 transition-all duration-150',
-                      // Current user's tier styling
-                      isCurrentUserTier &&
-                        tier === 'basic' &&
-                        'border-gray-400 bg-gray-50 dark:bg-gray-900/30',
-                      isCurrentUserTier &&
-                        tier === 'plus' &&
-                        'border-indigo-400 bg-indigo-50 shadow-md shadow-indigo-200/50 dark:bg-indigo-950/30',
-                      isCurrentUserTier &&
-                        tier === 'premium' &&
-                        'border-amber-400 bg-amber-50 shadow-lg shadow-amber-200/50 dark:bg-amber-950/30',
-                      // Hover styling (when not current tier)
-                      !isCurrentUserTier &&
-                        isHovered &&
-                        tier === 'basic' &&
-                        'border-gray-400 bg-gray-50 shadow-[0_0_8px_rgba(107,114,128,0.4)] dark:bg-gray-900/30',
-                      !isCurrentUserTier &&
-                        isHovered &&
-                        tier === 'plus' &&
-                        'border-indigo-400 bg-indigo-50 shadow-[0_0_12px_rgba(99,102,241,0.5)] dark:bg-indigo-950/30',
-                      !isCurrentUserTier &&
-                        isHovered &&
-                        tier === 'premium' &&
-                        'border-amber-400 bg-amber-50 shadow-[0_0_16px_rgba(245,158,11,0.5)] dark:bg-amber-950/30',
-                      // Default state
-                      !isCurrentUserTier &&
-                        !isHovered &&
-                        'border-ink-200 bg-canvas-0 hover:border-ink-300'
+                      'flex items-center gap-1 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none sm:text-sm',
+                      TIER_STYLES[previewTier].label
                     )}
                   >
-                    {isCurrentUserTier && (
-                      <div className="absolute -top-1.5 left-1/2 -translate-x-1/2 rounded bg-green-500 px-1 text-[8px] font-bold text-white">
-                        CURRENT
-                      </div>
-                    )}
-                    <div className="relative">
-                      <FaStar
+                    <TierBadge tier={previewTier} size="sm" animate />
+                    {SUPPORTER_TIERS[previewTier].displayName}
+                  </span>
+                ) : (
+                  !overdueTier && (
+                    <span className="text-ink-500 text-xs sm:text-sm">
+                      Not a member yet
+                    </span>
+                  )
+                )}
+              </Col>
+            </Row>
+            {overdueTier ? (
+              <Link
+                href="/membership"
+                className="text-ink-700 relative text-sm"
+              >
+                {SUPPORTER_TIERS[overdueTier].name} renewal overdue ·{' '}
+                <span className="text-primary-600 font-medium underline">
+                  Manage
+                </span>
+              </Link>
+            ) : (
+              paidTier &&
+              !view?.paid &&
+              renewalDate && (
+                <Col className="items-end text-xs">
+                  {renewalPending ? (
+                    <span className="text-ink-600">
+                      {paidTier !== currentTier &&
+                        `${SUPPORTER_TIERS[paidTier].name} · `}
+                      Renewal pending
+                    </span>
+                  ) : (
+                    <>
+                      <span className="text-ink-500">
+                        {SUPPORTER_TIERS[paidTier].name}{' '}
+                        {isAutoRenewing ? 'renews' : 'ends'}
+                      </span>
+                      <span
                         className={clsx(
-                          'h-4 w-4',
-                          tier === 'basic' && 'text-gray-400',
-                          tier === 'plus' && 'text-indigo-500',
-                          tier === 'premium' && 'text-amber-500'
+                          'text-sm font-bold sm:text-base',
+                          isAutoRenewing ? 'text-amber-600' : 'text-ink-500'
                         )}
-                        style={
-                          tier === 'premium'
-                            ? {
-                                filter:
-                                  'drop-shadow(0 0 3px rgba(245, 158, 11, 0.5))',
-                              }
-                            : undefined
-                        }
-                      />
-                      {tier === 'premium' && (
-                        <FaStar className="absolute inset-0 h-4 w-4 animate-pulse text-amber-500 opacity-40 blur-[2px]" />
-                      )}
-                    </div>
-                    <div
-                      className={clsx(
-                        'text-xs font-semibold',
-                        SUPPORTER_TIERS[tier].textColor
-                      )}
-                    >
-                      {SUPPORTER_TIERS[tier].name}
-                    </div>
-                    <div className="text-ink-500 text-[10px]">
-                      {formatMoney(tierPrices[tier])}
-                    </div>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </div>
+                      >
+                        {renewalDate}
+                      </span>
+                    </>
+                  )}
+                </Col>
+              )
+            )}
+          </Row>
+        )}
+
+        {!isSupporter && (
+          <div className="relative mt-2 grid grid-cols-3 gap-2">
+            {TIER_ORDER.map((tier) => (
+              <Link
+                key={tier}
+                href={`/membership?tier=${tier}`}
+                onMouseEnter={() => setHoveredTier(tier)}
+                onMouseLeave={() => setHoveredTier(null)}
+                onFocus={() => setHoveredTier(tier)}
+                onBlur={() => setHoveredTier(null)}
+                className={clsx(
+                  'flex min-w-0 flex-col items-center gap-1 rounded-lg border-2 px-0.5 py-1.5 transition-all duration-150 focus-visible:outline-offset-2',
+                  hoveredTier === tier
+                    ? TIER_STYLES[tier].preview
+                    : 'border-ink-200 bg-canvas-0'
+                )}
+              >
+                <span
+                  className={clsx(
+                    'flex items-center gap-1 text-xs font-semibold sm:text-sm',
+                    TIER_STYLES[tier].label
+                  )}
+                >
+                  <TierBadge tier={tier} size="sm" animate />
+                  {SUPPORTER_TIERS[tier].name}
+                </span>
+                <span className="text-ink-600 text-xs tabular-nums">
+                  {formatMoney(TIER_ITEMS[tier].price)}/mo
+                </span>
+              </Link>
+            ))}
+          </div>
+        )}
       </div>
-    </>
+    </section>
   )
 }
 
@@ -2930,7 +2751,6 @@ function SupporterModal(props: {
             onSelect={setSelectedTier}
             onHover={setHoveredTier}
             onHoverEnd={() => setHoveredTier(null)}
-            effectiveBalance={effectiveBalance}
             variant="modal"
           />
 
@@ -3018,148 +2838,6 @@ function SupporterModal(props: {
         </Col>
       </Modal>
     </>
-  )
-}
-
-// Prize Drawing promotion card
-function PrizeDrawingCard() {
-  const { data } = useAPIGetter('get-sweepstakes', {})
-  const sweepstakes = data?.sweepstakes
-  const totalTickets = data?.totalTickets ?? 0
-  const totalPrizePool = sweepstakes ? getTotalPrizePool(sweepstakes.prizes) : 0
-
-  // Time remaining countdown
-  const [timeRemaining, setTimeRemaining] = useState<string>('')
-  useEffect(() => {
-    if (!sweepstakes) return
-    const updateTime = () => {
-      const now = Date.now()
-      const diff = sweepstakes.closeTime - now
-      if (diff <= 0) {
-        setTimeRemaining('Ended')
-        return
-      }
-      const days = Math.floor(diff / (1000 * 60 * 60 * 24))
-      const hours = Math.floor(
-        (diff % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60)
-      )
-      const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60))
-      if (days > 0) {
-        setTimeRemaining(`${days}d ${hours}h`)
-      } else if (hours > 0) {
-        setTimeRemaining(`${hours}h ${minutes}m`)
-      } else {
-        setTimeRemaining(`${minutes}m`)
-      }
-    }
-    updateTime()
-    const interval = setInterval(updateTime, 60000)
-    return () => clearInterval(interval)
-  }, [sweepstakes?.closeTime])
-
-  // Loading skeleton — keeps the layout stable until sweepstakes data arrives
-  if (!sweepstakes) {
-    return (
-      <div
-        className={clsx(
-          'overflow-hidden rounded-xl p-1',
-          'bg-gradient-to-br from-gray-300 via-gray-200 to-gray-300 dark:from-gray-700 dark:via-gray-600 dark:to-gray-700'
-        )}
-      >
-        <div className="animate-pulse rounded-lg bg-white p-4 dark:bg-gray-900">
-          <Row className="mb-3 items-center gap-2">
-            <div className="h-5 w-5 rounded bg-gray-200 dark:bg-gray-700" />
-            <div className="h-5 w-32 rounded bg-gray-200 dark:bg-gray-700" />
-          </Row>
-          <Row className="mb-3 gap-4">
-            <div className="h-12 flex-1 rounded bg-gray-200 dark:bg-gray-700" />
-            <div className="h-12 flex-1 rounded bg-gray-200 dark:bg-gray-700" />
-            <div className="h-12 flex-1 rounded bg-gray-200 dark:bg-gray-700" />
-          </Row>
-          <div className="mb-3 h-4 w-3/4 rounded bg-gray-200 dark:bg-gray-700" />
-          <div className="h-8 w-full rounded bg-gray-200 dark:bg-gray-700" />
-        </div>
-      </div>
-    )
-  }
-
-  const isClosed = sweepstakes.closeTime <= Date.now()
-
-  if (isClosed) {
-    return (
-      <GiveawayPromoCard
-        href="/prize"
-        gradientClassName="from-teal-400 via-cyan-400 to-blue-500"
-        hoverShadowClassName="group-hover:shadow-teal-200/50 dark:group-hover:shadow-teal-900/30"
-        icon={<FaGift className="h-5 w-5 text-teal-500" />}
-        title="Prize Drawing"
-        pill={ENDED_PILL}
-        stats={[
-          {
-            value: `$${totalPrizePool.toLocaleString()}`,
-            label: 'Prize Pool',
-            valueClassName: clsx(
-              'font-bold text-teal-600',
-              promoStatSizeClass(totalTickets, true)
-            ),
-          },
-          {
-            value: formatEntries(totalTickets),
-            label: 'Entries',
-            valueClassName: clsx(
-              'font-bold text-blue-600',
-              promoStatSizeClass(totalTickets, true)
-            ),
-          },
-        ]}
-        message="Drawing has ended. Winner will be announced soon!"
-        ctaText="View Results →"
-        ctaColor="indigo"
-      />
-    )
-  }
-
-  return (
-    <GiveawayPromoCard
-      href="/prize"
-      gradientClassName="from-teal-400 via-cyan-400 to-blue-500"
-      hoverShadowClassName="group-hover:shadow-teal-200/50 dark:group-hover:shadow-teal-900/30"
-      icon={<FaGift className="h-5 w-5 text-teal-500" />}
-      title="Prize Drawing"
-      pill={{
-        text: 'LIVE',
-        className: 'bg-teal-100 text-teal-700 dark:bg-teal-500 dark:text-white',
-      }}
-      stats={[
-        {
-          value: `$${totalPrizePool.toLocaleString()}`,
-          label: 'Prize Pool',
-          valueClassName: clsx(
-            'font-bold text-teal-600',
-            promoStatSizeClass(totalTickets, true)
-          ),
-        },
-        {
-          value: timeRemaining || '...',
-          label: 'Time Left',
-          valueClassName: clsx(
-            'font-bold text-cyan-600',
-            promoStatSizeClass(totalTickets, true)
-          ),
-          extraClassName: 'whitespace-nowrap',
-        },
-        {
-          value: formatEntries(totalTickets),
-          label: 'Entries',
-          valueClassName: clsx(
-            'font-bold text-blue-600',
-            promoStatSizeClass(totalTickets, true)
-          ),
-        },
-      ]}
-      ctaText="Enter Drawing →"
-      ctaColor="indigo"
-    />
   )
 }
 

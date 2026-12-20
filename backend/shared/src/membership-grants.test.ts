@@ -5,6 +5,7 @@ import * as pgPromise from 'pg-promise'
 import { APIError } from 'common/api/utils'
 import { adminGrantMembershipDays } from 'api/admin-grant-membership-days'
 import { getMembershipGrants } from 'api/get-membership-grants'
+import { getMembershipHistory } from 'api/get-membership-history'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { shopPurchase } from 'api/shop-purchase'
 import { shopPurchaseMerch } from 'api/shop-purchase-merch'
@@ -603,6 +604,37 @@ it.each(['renewal first', 'grant first'])(
     expect(createPushNotifications).toHaveBeenCalledTimes(2)
   }
 )
+
+it('returns only the owner’s payments, newest first, without transaction references', async () => {
+  const history = getMembershipHistory as Handler
+  const auth = { uid: userId }
+  await db.exec(`insert into users (id) values ('other-member');
+    insert into membership_payments
+    (user_id, tier, kind, amount_mana, external_id, rail, created_time, period_start, period_end)
+    values
+    ('member','plus','start',2500,'original','mana','2026-11-01Z','2026-11-01Z','2026-12-01Z'),
+    ('member','basic','change',0,'credited','mana','2026-11-02Z','2026-11-02Z','2026-12-02Z'),
+    ('other-member','plus','renewal',2500,'other','mana','2026-11-03Z','2026-11-03Z','2026-12-03Z')`)
+  await expect(history({ userId: 'other-member' }, auth)).rejects.toMatchObject(
+    {
+      code: 403,
+    }
+  )
+  expect(await history({ userId }, auth)).toEqual([
+    {
+      id: expect.any(Number),
+      tier: 'basic',
+      kind: 'change',
+      rail: 'mana',
+      amountMana: 0,
+      status: 'paid',
+      purchasedTime: Date.UTC(2026, 10, 2),
+      periodStart: Date.UTC(2026, 10, 2),
+      periodEnd: Date.UTC(2026, 11, 2),
+    },
+    expect.objectContaining({ tier: 'plus', kind: 'start', amountMana: 2500 }),
+  ])
+})
 
 it('records tier changes at the price after credit, including fully credited changes', async () => {
   jest.spyOn(Date, 'now').mockReturnValue(Date.now())

@@ -1,3 +1,4 @@
+import { GiftIcon } from '@heroicons/react/outline'
 import { useEffect } from 'react'
 import { uniq } from 'lodash'
 
@@ -17,7 +18,7 @@ import {
 } from 'common/supporter-config'
 import { User } from 'common/user'
 import { DAY_MS } from 'common/util/time'
-import { Button } from 'web/components/buttons/button'
+import { MembershipDetails } from './membership-details'
 import { getUserSafe } from 'web/lib/supabase/users'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 
@@ -77,19 +78,18 @@ export function useMembershipGrants(user: User | null | undefined) {
 
 export function MembershipGrantsPanel({
   view,
-  cancelling,
-  turnOffRenewal,
 }: {
   view?: MembershipGrantView
-  cancelling: boolean
-  turnOffRenewal: () => void
 }) {
   if (
     !view ||
-    (!view.active && !view.banked.length && !view.recentAdditions?.length)
+    (!view.active &&
+      !view.banked.length &&
+      !view.recentAdditions?.length &&
+      !view.remainingFreeMs)
   )
     return null
-  const { active, paid } = view
+  const { active } = view
   const banked = groupBankedDays(view.banked)
   // One shared reason is said once, under the list.
   const reasons = uniq(banked.map((b) => b.reason))
@@ -101,7 +101,10 @@ export function MembershipGrantsPanel({
       ? 'the Manifold team'
       : null
   return (
-    <section className="border-ink-200 bg-canvas-0 text-ink-700 space-y-2 rounded-xl border p-4 text-sm">
+    <MembershipDetails
+      title="Free membership days"
+      icon={<GiftIcon className="h-5 w-5 text-amber-600 dark:text-amber-400" />}
+    >
       {active && (
         <p>
           <strong>
@@ -109,33 +112,17 @@ export function MembershipGrantsPanel({
               ? membershipUpgradeMessage(active, active.endsTime, view.next)
               : `${
                   SUPPORTER_TIERS[active.tier].name
-                } (free) until ${formatMembershipDate(active.endsTime)}.`}
+                } until ${formatMembershipDate(active.endsTime)}.`}
           </strong>
           {source && ` From ${source}.`}
         </p>
       )}
       {view.next && !view.upgrade && <p>{nextMembershipMessage(view.next)}</p>}
-      {paid && (
+      {view.remainingFreeMs > 0 && (
         <p>
-          Paid {SUPPORTER_TIERS[paid.tier].name} is paused with{' '}
-          {paid.remainingMs > 0
-            ? `${formatMembershipDays(paid.remainingMs)} left`
-            : paid.autoRenew
-            ? 'renewal due'
-            : 'no paid time left'}
-          . {paid.autoRenew ? 'It renews automatically.' : "It doesn't renew."}
+          Your plan includes{' '}
+          {formatMembershipDays(view.remainingFreeMs, 'free')} still to use.
         </p>
-      )}
-      {paid?.autoRenew && (
-        <Button
-          size="sm"
-          color="gray-outline"
-          loading={cancelling}
-          disabled={cancelling}
-          onClick={turnOffRenewal}
-        >
-          Turn off renewal
-        </Button>
       )}
       {banked.length > 0 && (
         <div>
@@ -154,15 +141,19 @@ export function MembershipGrantsPanel({
       {!!view.recentAdditions?.length && (
         <div>
           <h3 className="font-semibold">Recent additions</h3>
-          <ul>
+          <ul className="divide-ink-100 mt-1 divide-y">
             {view.recentAdditions.map(
               ({ id, appliedTier, appliedMs, appliedTime }) => {
                 const name = SUPPORTER_TIERS[appliedTier].name
                 return (
-                  <li key={id}>
-                    Added to your {name} membership:{' '}
-                    {formatMembershipDays(appliedMs, name)},{' '}
-                    {formatMembershipDay(appliedTime)}
+                  <li
+                    key={id}
+                    className="flex flex-wrap items-center justify-between gap-x-3 py-1.5"
+                  >
+                    <span>+{formatMembershipDays(appliedMs, name)}</span>
+                    <span className="text-ink-600 text-xs">
+                      {formatMembershipDay(appliedTime)}
+                    </span>
                   </li>
                 )
               }
@@ -170,7 +161,7 @@ export function MembershipGrantsPanel({
           </ul>
         </div>
       )}
-    </section>
+    </MembershipDetails>
   )
 }
 

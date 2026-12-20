@@ -9,6 +9,12 @@ import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { TierBadge } from './tier-badge'
 
+const planText: Record<SupporterTier, string> = {
+  basic: 'text-ink-700',
+  plus: 'text-indigo-700 dark:text-indigo-300',
+  premium: 'text-amber-800 dark:text-amber-300',
+}
+
 /**
  * Benefits comparison table for supporter tiers.
  *
@@ -31,15 +37,19 @@ export function BenefitsTable({
   const isFreeUser = currentTier === null
 
   return (
-    <div className="bg-canvas-0 border-ink-200 rounded-xl border">
+    <section className="bg-canvas-0 border-ink-200 overflow-hidden rounded-xl border">
+      <h2 className="px-3 pt-3 text-lg font-semibold sm:px-4 sm:pt-4">
+        Compare benefits
+      </h2>
       <div className="overflow-x-auto">
-        <table className="w-full border-separate border-spacing-0">
+        <table
+          aria-label="Membership benefits"
+          className="w-full border-separate border-spacing-0 tabular-nums"
+        >
           <thead>
-            {/* Header row with title and CURRENT badge */}
+            {/* The current plan badge sits directly above its column. */}
             <tr>
-              <th className="p-4 text-left">
-                <h2 className="text-lg font-semibold">Benefits Comparison</h2>
-              </th>
+              <th />
               {/* Free column header - CURRENT badge */}
               {showFreeColumn && (
                 <th className="px-2 pb-0 pt-2 align-bottom sm:px-4">
@@ -103,7 +113,7 @@ export function BenefitsTable({
                     !isFreeUser && 'border-ink-200 border-b'
                   )}
                 >
-                  <span className="text-ink-500">Free</span>
+                  <span className="text-ink-600 text-xs sm:text-sm">Free</span>
                 </th>
               )}
               {TIER_ORDER.map((tier) => {
@@ -129,12 +139,11 @@ export function BenefitsTable({
                     )}
                   >
                     <Row className="items-center justify-center gap-1">
-                      <TierBadge tier={tier} animate={tier === 'premium'} />
+                      <span className="hidden sm:inline-flex">
+                        <TierBadge tier={tier} />
+                      </span>
                       <span
-                        className={clsx(
-                          'hidden sm:inline',
-                          SUPPORTER_TIERS[tier].textColor
-                        )}
+                        className={clsx('text-xs sm:text-sm', planText[tier])}
                       >
                         {SUPPORTER_TIERS[tier].name}
                       </span>
@@ -157,7 +166,7 @@ export function BenefitsTable({
                     )}
                   >
                     <Row className="items-center gap-1 sm:gap-2">
-                      <span className="text-base sm:text-lg">
+                      <span className="hidden text-lg sm:block">
                         {benefit.icon}
                       </span>
                       <Col>
@@ -185,7 +194,7 @@ export function BenefitsTable({
                   {showFreeColumn && (
                     <td
                       className={clsx(
-                        'text-ink-400 p-2 text-center text-sm font-semibold transition-all duration-200 sm:p-3',
+                        'text-ink-600 p-2 text-center text-sm font-semibold transition-all duration-200 sm:p-3',
                         isFreeUser &&
                           'border-ink-300 border-l border-r sm:border-l-2 sm:border-r-2',
                         isFreeUser &&
@@ -222,9 +231,7 @@ export function BenefitsTable({
                             isLastRow &&
                             'rounded-b-lg border-b sm:border-b-2',
                           // Text colors - keep tier colors even when active for better visibility
-                          benefit.isUniform
-                            ? 'text-green-600'
-                            : SUPPORTER_TIERS[tier].textColor
+                          benefit.isUniform ? 'text-green-600' : planText[tier]
                         )}
                       >
                         {benefit.id === 'badge' ? (
@@ -246,6 +253,6 @@ export function BenefitsTable({
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
   )
 }

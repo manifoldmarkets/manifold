@@ -2,7 +2,7 @@ export { TierBadge, getTierStarClasses } from './tier-badge'
 export { BenefitsTable } from './benefits-table'
 export { TierSelector } from './tier-selector'
 export type { TierSelectorVariant } from './tier-selector'
-export { OverdueRenewal, SubscribeButton } from './subscribe-button'
+export { MembershipRenewal, SubscribeButton } from './subscribe-button'
 export {
   MembershipCheckoutStatus,
   PurchaseConfirmation,

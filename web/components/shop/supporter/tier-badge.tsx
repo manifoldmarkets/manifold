@@ -28,7 +28,7 @@ export function TierBadge({
       {showAnimation && (
         <FaStar
           className={clsx(
-            'absolute inset-0 animate-pulse opacity-50 blur-[1px]',
+            'absolute inset-0 opacity-50 blur-[1px] motion-safe:animate-pulse',
             sizeClass,
             'text-amber-500'
           )}

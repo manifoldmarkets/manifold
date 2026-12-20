@@ -3,6 +3,7 @@ import {
   wrappedCurrentYear,
   type WrappedStats,
 } from 'common/wrapped'
+import type { SupporterTier } from 'common/supporter-config'
 import type {
   MembershipGrantResult,
   MembershipGrantView,
@@ -4984,6 +4985,23 @@ export const API = (_apiTypeCheck = {
     authed: true,
     props: z.object({ userId: z.string().optional() }).strict(),
     returns: {} as MembershipGrantView & { userId: string },
+  },
+  'get-membership-history': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.object({ userId: z.string().min(1) }).strict(),
+    returns: [] as {
+      id: number
+      tier: SupporterTier
+      kind: 'start' | 'change' | 'renewal'
+      rail: 'mana' | 'stripe'
+      amountMana: number | null
+      status: 'paid' | 'refunded' | 'disputed'
+      purchasedTime: number
+      periodStart: number
+      periodEnd: number
+    }[],
   },
   'admin-grant-membership-days': {
     method: 'POST',
