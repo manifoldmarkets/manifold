@@ -37,7 +37,7 @@ import { rate, tradeCues, tradePreview, TradeSounds } from './sound'
 import assert from 'node:assert/strict'
 import { flagKey, plainLabel } from './replay-flags'
 import { answerTrails, boardResult, capacity } from './leaderboard'
-import { palette, presets } from './themes'
+import { defaultTheme, palette, presets } from './themes'
 import { canCreateReplay } from './eligible'
 import {
   assertMarket,
@@ -544,6 +544,14 @@ test('a crowded field rotates the lower ranks and always keeps the leaders visib
     f.rows.forEach((r) => seen.add(r.answer.id))
   }
   assert.equal(seen.size, field.length)
+})
+test('replays start with Manifold and no template supplies a theme', () => {
+  assert.equal(defaultTheme.palette, 'Manifold')
+  assert.ok(presets.includes(defaultTheme))
+  for (const match of [false, true]) {
+    const cards = replayTemplates({ board: match, percent: true, match })
+    for (const card of cards) assert.ok(!('theme' in card.settings), card.name)
+  }
 })
 test('theme settings are independent and never change the side colors', () => {
   for (const preset of presets) {

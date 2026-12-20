@@ -8,7 +8,7 @@ The editor is a client-only dynamic import. It reads the active environment’s 
 
 Pick a template, preview it and choose **Export MP4**. **Market story** is the default, called **Leaderboard** on multiple-choice markets. **Quick recap** prioritizes chart history in a 20-second cut. **Trader spotlight** follows one trader’s P&L. **Bet log** makes room for the largest trades. Percentage markets also offer **Crowd conviction** and **Turning points**. On eligible sports matches **Match recap** takes the place of **Turning points** in the gallery. The replay mode selector still offers all supported modes.
 
-Choose a template to set the mode, theme, cut, crowd, log, emphasis and pauses. Adjust **Length**, **Trader bubbles**, **Theme**, **Animated bet log** and **Linger on large trades** directly below the templates. **Trader spotlight** also shows a trader search there. You can type a name while the market loads. Total runtime includes chart pauses.
+Choose a template to set the mode, cut, crowd, log, emphasis and pauses. Adjust **Length**, **Trader bubbles**, **Theme**, **Animated bet log** and **Linger on large trades** directly below the templates. **Trader spotlight** also shows a trader search there. You can type a name while the market loads. Total runtime includes chart pauses.
 
 Open **Advanced** to rename the replay, change the replay mode, choose an answer, customize charts, events, privacy and audio, or adjust export settings. Switching templates preserves your title, event edits, trader selection, privacy preferences, credit, sound and frame rate. Whole-market templates return to all answers on a leaderboard. Signed-in creators can switch off the closing credit. Anonymous mode and guest sessions omit the credit.
 
@@ -28,7 +28,7 @@ Resolved outcomes take center stage. Crowd conviction shows the share and counts
 
 ### Timing and appearance
 
-Choose **Manifold**, **Press**, **Midnight** or **Courtside**. Switching themes preserves the playhead. The preview and MP4 share the same renderer and logo. The opening card identifies the play-money market. The trade log carries the site address, with a separate signature when the log is hidden.
+Every new replay starts with **Manifold**. Choose **Press**, **Midnight** or **Courtside** to change the look. Switching templates keeps your chosen theme. Switching themes preserves the active template and playhead. The preview and MP4 share the same renderer and logo. The opening card identifies the play-money market. The trade log carries the site address, with a separate signature when the log is hidden.
 
 **% smoothing** starts on. The headline samples observed quotes about three times per second during busy stretches, with priority for highlighted trades, turning points, chart events and the final quote. Leaderboard labels update with the ranked rows. The chart and trade log keep the underlying data. Sales use the direction of their effect on YES. Selling YES is red and selling NO is green.
 
@@ -38,7 +38,7 @@ Choose **Manifold**, **Press**, **Midnight** or **Courtside**. Switching themes 
 
 **Trader bubbles** defaults to **All**. Each holder has a persistent identity, with one shared bubble size across both sides or across the visible leaderboard. Portraits blend into colored dots as the crowd grows. A short trail follows each switch. Selling out and re-entering on the opposite side counts as a switch. Buying the opposite outcome while retaining the original net side does not. Very rapid reversals by a single account can queue for up to 160 ms. The replay retimes the trades and, in extreme cases, extends the cut so each crossing gets at least two frames at 30 fps. **Representative** keeps the earlier sampled layout with up to 72 profiles on a two-sided market, or 144 with the log hidden.
 
-On desktop, export sits below the player while controls scroll independently. On mobile, use **Templates** and **Preview** in the header to jump between them. **Trader bubbles** sits below **Length** in every mode.
+On desktop, export sits below the player while controls scroll independently. **Advanced** opens in place, and its heading stays in reach as you scroll through the settings. On mobile, use **Templates** and **Preview** in the header to jump between them. **Trader bubbles** sits below **Length** in every mode.
 
 Choose **Trader bubbles → None** to remove the crowd from the entire film, including the opening and closing cards. In Market history, with **Animated bet log** enabled, choose **Chart** (or **Rankings**) to emphasize the market or **Bet log** for up to six visible trades. The editor still loads portraits for visible trades. Hide the log as well for a full-height chart. Trader spotlight still uses the selected trader’s profile. On two- and three-answer leaderboards, each answer gets its own full-width price history. Larger boards use a small price chart beside each answer.
 

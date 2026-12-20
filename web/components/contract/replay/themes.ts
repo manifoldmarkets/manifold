@@ -4,8 +4,14 @@ export type Theme = {
   backdrop: 'Plain' | 'Glow' | 'Grid'
   accent: 'Indigo' | 'Ocean' | 'Amber'
 }
+export const defaultTheme: Theme = {
+  palette: 'Manifold',
+  type: 'Modern',
+  backdrop: 'Glow',
+  accent: 'Indigo',
+}
 export const presets: Theme[] = [
-  { palette: 'Manifold', type: 'Modern', backdrop: 'Glow', accent: 'Indigo' },
+  defaultTheme,
   { palette: 'Press', type: 'Serif', backdrop: 'Plain', accent: 'Ocean' },
   { palette: 'Midnight', type: 'Modern', backdrop: 'Grid', accent: 'Indigo' },
   { palette: 'Courtside', type: 'Modern', backdrop: 'Plain', accent: 'Amber' },

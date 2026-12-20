@@ -1,12 +1,10 @@
 import type { Crowd } from './crowd'
 import type { ReplayMode } from './replay-stories'
-import { presets, type Theme } from './themes'
 
-// Templates own the presentation. Keep trader selection, attribution,
-// privacy, sound and any authored text independent of template changes.
+// Templates control layout and timing. The editor owns the theme, trader,
+// attribution, privacy, sound and authored text independently.
 export type ReplaySettings = {
   mode: ReplayMode
-  theme: Theme
   cut: string
   crowd: Crowd
   showFeed: boolean
@@ -16,10 +14,8 @@ export type ReplaySettings = {
   profitFocus: boolean
 }
 
-const [manifold, press, midnight, courtside] = presets
 export const defaultSettings: ReplaySettings = {
   mode: 'history',
-  theme: manifold,
   cut: '37',
   crowd: 'all',
   showFeed: true,
@@ -33,7 +29,6 @@ const templates = {
   story: defaultSettings,
   quick: {
     ...defaultSettings,
-    theme: press,
     cut: '20',
     crowd: 'none',
     showFeed: false,
@@ -43,12 +38,10 @@ const templates = {
   trader: {
     ...defaultSettings,
     mode: 'spotlight',
-    theme: midnight,
     profitFocus: true,
   },
   log: {
     ...defaultSettings,
-    theme: courtside,
     cut: '60',
     crowd: 'none',
     tradeFocus: true,
@@ -56,7 +49,6 @@ const templates = {
   turns: {
     ...defaultSettings,
     mode: 'turns',
-    theme: midnight,
     cut: '20',
     crowd: 'none',
     showFeed: false,
@@ -65,7 +57,6 @@ const templates = {
   match: {
     ...defaultSettings,
     mode: 'match',
-    theme: courtside,
     showFeed: false,
   },
 } satisfies Record<string, ReplaySettings>

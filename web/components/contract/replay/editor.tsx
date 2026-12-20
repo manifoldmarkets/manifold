@@ -42,7 +42,7 @@ import {
   type ChartNote,
 } from './chart-events'
 import { copyToClipboard } from 'web/lib/util/copy'
-import { palette, presets, type Theme } from './themes'
+import { defaultTheme, palette, presets, type Theme } from './themes'
 import {
   flagParts,
   flagKey,
@@ -169,7 +169,7 @@ export default function ReplayEditor({
     }
   }, [id, initialAnswer, attempt])
   return (
-    <section className="flex max-h-[calc(100dvh-5rem)] flex-col">
+    <section className="flex h-[calc(100dvh-5rem)] flex-col md:max-h-[53rem]">
       <div className="flex shrink-0 items-center gap-2 px-4 pb-3 pt-4 sm:px-6 sm:pt-5">
         <FilmIcon className="text-primary-600 h-6 w-6" aria-hidden />
         <h2 className="text-ink-1000 text-xl font-semibold">Create replay</h2>
@@ -191,7 +191,7 @@ export default function ReplayEditor({
             e.currentTarget.scrollTop > e.currentTarget.clientHeight * 0.25
           )
         }
-        className="min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 pt-1 sm:px-6 sm:pb-6"
+        className="sidebar-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4 pt-1 sm:px-6 sm:pb-6 md:[scrollbar-gutter:auto]"
       >
         <Studio
           controls={controls}
@@ -628,11 +628,11 @@ function Studio({
   const board = source
     ? !!source.data.book
     : contract.outcomeType === 'MULTIPLE_CHOICE' && options.length > 1
+  const [theme, setTheme] = useState(defaultTheme)
   const [settings, setSettings] = useState<ReplaySettings>(defaultSettings)
   const {
     mode,
     cut,
-    theme,
     showFeed,
     linger,
     showEvents,
@@ -675,7 +675,6 @@ function Studio({
   const [title, setTitle] = useState(contract.question)
   const [credit, setCredit] = useState(true)
   const [extra, setExtra] = useState(false)
-  const [advanced, setAdvanced] = useState(false)
   const [skipped, setSkipped] = useState(false)
   const [resume, setResume] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -1113,7 +1112,7 @@ function Studio({
   }
   const canShare = !!file && !!navigator.canShare?.({ files: [file] })
   return (
-    <div className="grid min-w-0 items-start gap-4 md:grid-cols-2 md:grid-rows-[auto_1fr] md:gap-x-7">
+    <div className="grid min-w-0 items-start gap-4 md:h-full md:grid-cols-2 md:grid-rows-[auto_minmax(0,1fr)] md:gap-x-7">
       <div className="min-w-0">
         <div className="bg-canvas-100 flex justify-center rounded-xl p-3 sm:p-4">
           <canvas
@@ -1201,7 +1200,7 @@ function Studio({
           </>
         )}
       </div>
-      <div className="min-w-0 text-sm md:col-start-2 md:row-span-2 md:row-start-1 md:-mx-1 md:max-h-[max(14rem,calc(100dvh-11rem))] md:overflow-y-auto md:px-1 md:pt-0.5">
+      <div className="sidebar-scroll -mx-1 min-w-0 px-1 text-sm md:col-start-2 md:row-span-2 md:row-start-1 md:h-full md:overflow-y-auto md:overscroll-contain md:pt-0.5">
         <div className="mb-4 md:mb-3">
           <div
             className="text-ink-1000 line-clamp-2 break-words text-lg font-semibold leading-snug tracking-tight"
@@ -1292,7 +1291,7 @@ function Studio({
               ['all', 'All'],
             ]}
           />
-          <ThemePicker theme={theme} onChange={(theme) => adjust({ theme })} />
+          <ThemePicker theme={theme} onChange={setTheme} />
           <div className="border-ink-200 divide-ink-100 divide-y border-y">
             <Setting
               label="Animated bet log"
@@ -1315,10 +1314,7 @@ function Studio({
           <details
             className="group/advanced"
             onToggle={(e) => {
-              setAdvanced(e.currentTarget.open)
-              if (e.currentTarget.open) {
-                e.currentTarget.scrollIntoView({ block: 'start' })
-              } else stopSample()
+              if (!e.currentTarget.open) stopSample()
             }}
           >
             <summary className="bg-canvas-0 text-primary-600 hover:text-primary-700 focus-visible:ring-primary-500 sticky top-0 z-10 flex min-h-[44px] cursor-pointer list-none items-center gap-2 py-2 font-semibold focus-visible:ring-2 [&::-webkit-details-marker]:hidden">
@@ -1627,36 +1623,24 @@ function Studio({
                     setOn={setIdentities}
                   />
                   {identities &&
-                    (loading || skipped || (!extra && stats.remaining > 0)) && (
+                    !loading &&
+                    (skipped || (!extra && stats.remaining > 0)) && (
                       <div className={row + ' mb-1 text-xs'}>
-                        {loading ? (
-                          <>
-                            <span className="text-ink-600">{note}</span>
-                            <button
-                              type="button"
-                              className="text-primary-600 shrink-0 font-medium"
-                              onClick={skipImages}
-                            >
-                              Use loaded
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            className="text-primary-600 bg-canvas-50 border-ink-200 hover:bg-canvas-100 flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 font-medium"
-                            onClick={() => {
-                              if (skipped) setResume((v) => v + 1)
-                              else setExtra(true)
-                            }}
-                          >
-                            <span>Load more portraits</span>
-                            <span className="text-ink-600 font-normal">
-                              {skipped
-                                ? 'Resume'
-                                : 'Up to ' + num(stats.remaining)}
-                            </span>
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="text-primary-600 bg-canvas-50 border-ink-200 hover:bg-canvas-100 flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 font-medium"
+                          onClick={() => {
+                            if (skipped) setResume((v) => v + 1)
+                            else setExtra(true)
+                          }}
+                        >
+                          <span>Load more portraits</span>
+                          <span className="text-ink-600 font-normal">
+                            {skipped
+                              ? 'Resume'
+                              : 'Up to ' + num(stats.remaining)}
+                          </span>
+                        </button>
                       </div>
                     )}
                   {crowd !== 'none' && (
@@ -1946,7 +1930,7 @@ function Studio({
             Loading flags…
           </p>
         )}
-        {plan && loading && !advanced && (
+        {plan && loading && (
           <div role="status" className={row + ' text-ink-600 mt-3 text-xs'}>
             <span>{note}</span>
             <button className="text-primary-600 shrink-0" onClick={skipImages}>
