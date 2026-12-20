@@ -17,7 +17,62 @@ type Change = {
   price?: number
   resolution?: number | 'CANCEL'
 }
-type Mark = { at: number; profit?: number; peak: number }
+type Mark = {
+  at: number
+  profit?: number
+  peak: number
+  high: number
+  low: number
+}
+
+// Four equal intervals, with at least one on either side of break-even.
+// Only the running extremes are used, so a later windfall cannot flatten
+// the early part of the story or leak the result on a backwards seek.
+export function profitAxis({ high, low }: Pick<Mark, 'high' | 'low'>) {
+  const gains = high > -2 * low ? 3 : -low > 2 * high ? 1 : 2
+  const need = Math.max(0.5, high / gains, -low / (4 - gains))
+  const unit = 10 ** Math.floor(Math.log10(need))
+  const step =
+    ([1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((n) => n * unit >= need) ?? 10) *
+    unit
+  return { top: gains * step, bottom: (gains - 4) * step, step }
+}
+
+// Preserve a spike and its recovery even if both are inside one output
+// pixel. Keep gaps explicit rather than connecting across missing quotes.
+function chartPoints(marks: Mark[], start: number, end: number) {
+  const points: Mark[] = []
+  let bucket = -1,
+    first = 0,
+    lo = 0,
+    hi = 0
+  const flush = (last: number) => {
+    if (bucket < 0) return
+    points.push(marks[first])
+    for (const i of [Math.min(lo, hi), Math.max(lo, hi)]) {
+      if (i > first && i < last && points.at(-1) !== marks[i])
+        points.push(marks[i])
+    }
+    if (last > first) points.push(marks[last])
+  }
+  for (const [i, mark] of marks.entries()) {
+    const ix = Math.floor((834 * (mark.at - start)) / (end - start))
+    if (mark.profit == null) {
+      flush(i - 1)
+      points.push(mark)
+      bucket = -1
+    } else if (ix !== bucket) {
+      flush(i - 1)
+      bucket = ix
+      first = lo = hi = i
+    } else {
+      if (mark.profit < marks[lo].profit!) lo = i
+      if (mark.profit > marks[hi].profit!) hi = i
+    }
+  }
+  flush(marks.length - 1)
+  return points
+}
 
 function value(h: Holding) {
   if (h.canceled) return 0
@@ -36,7 +91,8 @@ function value(h: Holding) {
 export function spotlightProfit(
   p: Plan,
   uid: string,
-  trails?: ReturnType<typeof answerTrails>
+  trails?: ReturnType<typeof answerTrails>,
+  large = false
 ) {
   const { tape, moments } = p
   const { book, trades } = tape
@@ -103,7 +159,8 @@ export function spotlightProfit(
   const timestamps: number[] = []
   let total = 0,
     unpriced = 0,
-    peak = 1
+    high = 0,
+    low = 0
   // Only the changed answer needs repricing. Changes at the same instant
   // are atomic, so scrubbing cannot reveal half of a conversion.
   for (let i = 0; i < changes.length; ) {
@@ -131,22 +188,26 @@ export function spotlightProfit(
     }
     const profit = unpriced || !valid(total) ? undefined : total
     if (marks.length && marks.at(-1)?.profit === profit) continue
-    if (profit != null) peak = Math.max(peak, Math.abs(profit))
-    marks.push({ at, profit, peak })
+    if (profit != null) {
+      high = Math.max(high, profit)
+      low = Math.min(low, profit)
+    }
+    marks.push({ at, profit, high, low, peak: Math.max(1, high, -low) })
     timestamps.push(at)
   }
   // Keep the full history for the figure and bounded samples for the small
   // trend line. Scaling uses only prices observed by the current frame.
   const points: Mark[] = []
   let bucket = -1
-  for (const mark of marks) {
-    const ix = Math.floor((240 * (mark.at - p.start)) / (p.end - p.start))
-    if (ix === bucket) points.pop()
-    points.push(mark)
-    bucket = ix
-  }
+  if (!large)
+    for (const mark of marks) {
+      const ix = Math.floor((240 * (mark.at - p.start)) / (p.end - p.start))
+      if (ix === bucket) points.pop()
+      points.push(mark)
+      bucket = ix
+    }
   return {
-    points,
+    points: large ? chartPoints(marks, p.start, p.end) : points,
     at: (time: number): Mark | undefined => marks[upper(timestamps, time) - 1],
   }
 }

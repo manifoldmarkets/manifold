@@ -1,5 +1,5 @@
 import { test } from 'node:test'
-import { spotlightProfit } from './spotlight-profit'
+import { profitAxis, spotlightProfit } from './spotlight-profit'
 import {
   chooseTrader,
   traderCounts,
@@ -1409,6 +1409,54 @@ test('spotlight reprices on other traders’ fills, locks in sale proceeds and s
   assert.equal(read(plan.moments[1] - 0.001), 0)
   assert.equal(track.at(plan.moments[0])?.peak, 1)
   assert.equal(read(plan.moments[1]), 6)
+})
+test('the main P&L chart keeps break-even and both running extremes on its axis', () => {
+  for (const [low, high] of [
+    [0, 0],
+    [-0.065, 0.002],
+    [0, 100],
+    [-4720, 1],
+    [-905, 4169],
+    [-1.3e6, 9.5e5],
+  ]) {
+    const axis = profitAxis({ high, low })
+    assert.ok(axis.top > 0 && axis.bottom < 0)
+    assert.ok(axis.top >= high && axis.bottom <= low)
+    assert.equal(axis.top - axis.bottom, 4 * axis.step)
+    assert.equal(axis.top % axis.step, 0)
+  }
+})
+test('swapping spotlight charts preserves the current value, with highs and lows only up to the playhead', () => {
+  const { plan, track } = profitAtTrades(m, [
+    bet(1, { probAfter: 0.5 }),
+    bet(2, { probAfter: 0.7 }),
+    bet(3, { probAfter: 0.2 }),
+    bet(4, { probAfter: 0.95 }),
+  ])
+  const big = spotlightProfit(plan, 'u1', undefined, true)
+  for (const i of [3, 0, 2, 1]) {
+    const at = plan.moments[i]
+    const mark = big.at(at)!
+    assert.deepEqual(mark, track.at(at))
+    assert.equal(mark.high, [0, 4, 4, 9][i])
+    assert.equal(mark.low, [0, 0, -6, -6][i])
+  }
+})
+test('the main P&L chart keeps a spike and a reversal inside one pixel in chronological order', () => {
+  const { plan } = profitAtTrades(
+    m,
+    [0.5, 0.6, 0.1, 0.95, 0.35, 0.5].map((probAfter, i) =>
+      bet(i + 1, { probAfter })
+    )
+  )
+  const moments = plan.moments.map((_, i) => plan.start + 0.0001 * i)
+  const big = spotlightProfit({ ...plan, moments }, 'u1', undefined, true)
+  assert.deepEqual(
+    big.points.map((e) => e.profit),
+    [0, -8, 9, 0]
+  )
+  assert.equal(big.at(moments[1])?.profit, 2)
+  assert.equal(big.at(moments[1])?.low, 0)
 })
 test('spotlight values NO at the complement and a hedged position at its guaranteed payout', () => {
   const { marks } = profitAtTrades(m, [

@@ -66,6 +66,7 @@ export const amount = (v: number) =>
 export type Style = {
   mode?: ReplayMode
   profit?: number
+  profitFocus?: boolean
   showLastTrade?: boolean
   turns?: Move[]
   markers?: ChartEvent[]

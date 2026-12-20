@@ -23,7 +23,7 @@ import { eventLines } from './event-lines'
 import { answerLabel, boardResult } from './leaderboard'
 import { plainLabel } from './replay-flags'
 import { holdersAt } from './holders'
-import { spotlightProfit } from './spotlight-profit'
+import { profitAxis, spotlightProfit } from './spotlight-profit'
 
 type Line = [number, number][]
 const ease = (v: number) => clamp(v) ** 2 * (3 - 2 * clamp(v))
@@ -40,6 +40,13 @@ const mana = (v: number) =>
   'M' + (Math.abs(v) < 1 ? Number(Math.abs(v).toFixed(2)) : num(Math.abs(v)))
 const signedMana = (v: number) =>
   (v >= 0.005 ? '+' : v <= -0.005 ? '−' : '') + mana(v)
+
+const compactMana = new Intl.NumberFormat('en-US', {
+  notation: 'compact',
+  maximumFractionDigits: 2,
+})
+const profitTick = (n: number) =>
+  (n > 0 ? '+' : n < 0 ? '−' : '') + 'M' + compactMana.format(Math.abs(n))
 
 function latest(line: Line, t: number) {
   let a = 0,
@@ -90,12 +97,16 @@ export class StoryPicture {
       p.moments[p.moments.length - 1],
     ].sort((a, b) => a - b)
     this.stepTimes = this.steps.map((s) => p.moments[s.i])
-    if (p.trader) this.profit = spotlightProfit(p, p.trader, pic.trails)
+    if (p.trader)
+      this.profit = spotlightProfit(p, p.trader, pic.trails, style.profitFocus)
     this.scores = (style.scores ?? []).filter((e) => goal(e.caption))
   }
   private x = (at: number) =>
     163 + (834 * (at - this.range[0])) / (this.range[1] - this.range[0])
-  private top = 541
+  // Put event captions in a separate strip so they cannot cover a profit swing.
+  private get top() {
+    return this.pic.style.profitFocus && this.pic.markers.length ? 588 : 541
+  }
   // Keep the event labels above the crowd. With the log enabled the
   // third log row makes room for the traders.
   get band() {
@@ -168,21 +179,30 @@ export class StoryPicture {
   private y(q: number) {
     return this.bottom - (this.bottom - this.top) * q
   }
-  private grid(t: number) {
+  private grid(t: number, axis?: ReturnType<typeof profitAxis>) {
     const pic = this.pic
     for (const v of [0, 0.25, 0.5, 0.75, 1]) {
+      const amount = axis && axis.bottom + v * 4 * axis.step
+      const zero = amount === 0
       pic.text(
-        priceLabel(pic.p.tape.market, v),
+        amount == null ? priceLabel(pic.p.tape.market, v) : profitTick(amount),
         139,
         this.y(v) + 9,
         27,
-        pic.colors.slate,
-        520,
+        zero ? pic.colors.ink : pic.colors.slate,
+        zero ? 650 : 520,
         'right',
-        84
+        axis ? 104 : 84
       )
-      if (v > 0 && v < 1) pic.c.setLineDash([7, 7])
-      pic.line(163, this.y(v), 997, this.y(v), pic.colors.rule, 1.9)
+      if (v > 0 && v < 1 && !zero) pic.c.setLineDash([7, 7])
+      pic.line(
+        163,
+        this.y(v),
+        997,
+        this.y(v),
+        zero ? pic.colors.slate + 'a0' : pic.colors.rule,
+        zero ? 2.5 : 1.9
+      )
       pic.c.setLineDash([])
     }
     pic.with(0.069, () =>
@@ -257,15 +277,11 @@ export class StoryPicture {
       this.pic.dot(this.x(t), this.y(last), 10, color)
     }
   }
-  private drawProfit(at: number) {
+  private miniProfit(at: number, v: number | undefined, color: string) {
     const pic = this.pic,
       { colors, c, p } = pic
     const current = this.profit?.at(at)
     const start = this.stepTimes[0]
-    const profit = at >= start ? current?.profit : undefined
-    const v = profit != null && Math.abs(profit) < 0.005 ? 0 : profit
-    const color =
-      v == null || v === 0 ? colors.slate : v > 0 ? colors.yes : colors.no
     // Expand the history since entry to fill the available width. Give the
     // first few seconds room to build before scrolling the trace.
     const span = Math.max(at - start, Math.min(3, p.end - p.start))
@@ -300,6 +316,128 @@ export class StoryPicture {
       pic.dot(x(at), y(v), 8, color)
     }
     c.restore()
+  }
+
+  private miniOdds(
+    line: Line,
+    at: number,
+    price: number | undefined,
+    label: string
+  ) {
+    const pic = this.pic,
+      { c, colors, p } = pic
+    const y = (q: number) => 454 - 74 * q
+    const start = p.start
+    const span = Math.max(at - start, Math.min(3, p.end - p.start))
+    const x = (time: number) => 539 + (181 * (time - start)) / span
+    c.save()
+    c.setLineDash([6, 6])
+    pic.line(539, y(0.5), 720, y(0.5), colors.slate + '80', 2)
+    c.setLineDash([])
+    c.beginPath()
+    // Sample by screen position so an answer with thousands of quote changes
+    // costs the same to draw as a short market. Never look beyond this frame.
+    for (let k = 0; k < 120; k++) {
+      const time = start + (span * k) / 120
+      if (time >= at) break
+      const q = latest(line, time)
+      if (q != null) c.lineTo(x(time), y(q))
+    }
+    if (price != null) c.lineTo(x(at), y(price))
+    c.strokeStyle = colors.accent
+    c.lineWidth = 5
+    c.stroke()
+    if (price != null) pic.dot(x(at), y(price), 8, colors.accent)
+    c.restore()
+    pic.text(label, 630, 486, 31, colors.accent, 632, 'center', 185)
+  }
+
+  private profitChart(t: number, at: number) {
+    const pic = this.pic,
+      { c, colors } = pic
+    const current = this.profit?.at(at)
+    const axis = profitAxis(current ?? { high: 0, low: 0 })
+    this.grid(t, axis)
+    const start = this.stepTimes[0]
+    if (!this.profit || !current || at < start) return
+    const y = (v: number) =>
+      this.y((v - axis.bottom) / (axis.top - axis.bottom))
+    const zero = y(0)
+    const stroke = new Path2D()
+    const area = new Path2D()
+    let drawing = false,
+      right = 0,
+      previous = 0
+    const close = () => {
+      if (!drawing) return
+      area.lineTo(right, zero)
+      area.closePath()
+      drawing = false
+    }
+    const add = (time: number, v: number) => {
+      const px = this.x(time)
+      if (!drawing) {
+        stroke.moveTo(px, y(v))
+        area.moveTo(px, zero)
+      } else {
+        // A quote that holds for a long time stays flat until the next move.
+        if (px - right > 3) {
+          stroke.lineTo(px - 2, previous)
+          area.lineTo(px - 2, previous)
+        }
+        stroke.lineTo(px, y(v))
+      }
+      area.lineTo(px, y(v))
+      previous = y(v)
+      right = px
+      drawing = true
+    }
+    for (const mark of this.profit.points) {
+      if (mark.at > at) break
+      if (mark.at < start) continue
+      if (mark.profit == null) close()
+      else add(mark.at, mark.profit)
+    }
+    const v = current.profit
+    if (v != null) {
+      add(Math.max(start, current.at), v)
+      add(t, v)
+    }
+    close()
+    const split = (zero - this.top) / (this.bottom - this.top)
+    const fill = c.createLinearGradient(0, this.top, 0, this.bottom)
+    fill.addColorStop(0, colors.yes + '50')
+    fill.addColorStop(split, colors.yes + '09')
+    fill.addColorStop(split, colors.no + '09')
+    fill.addColorStop(1, colors.no + '50')
+    const ink = c.createLinearGradient(0, this.top, 0, this.bottom)
+    ink.addColorStop(split - 0.004, colors.yes)
+    ink.addColorStop(split, colors.slate)
+    ink.addColorStop(split + 0.004, colors.no)
+    c.save()
+    c.fillStyle = fill
+    c.fill(area)
+    c.strokeStyle = ink
+    c.lineWidth = 6.5
+    c.stroke(stroke)
+    c.restore()
+    if (v != null) {
+      const color =
+        Math.abs(v) < 0.005 ? colors.slate : v > 0 ? colors.yes : colors.no
+      pic.dot(right, y(v), 15, colors.paper)
+      pic.dot(right, y(v), 10, color)
+    }
+  }
+
+  private drawProfit(at: number, showMini: boolean) {
+    const pic = this.pic,
+      { colors } = pic
+    const profit =
+      at >= this.stepTimes[0] ? this.profit?.at(at)?.profit : undefined
+    const v = profit != null && Math.abs(profit) < 0.005 ? 0 : profit
+    const color =
+      v == null || v === 0 ? colors.slate : v > 0 ? colors.yes : colors.no
+    if (showMini) this.miniProfit(at, v, color)
     pic.text(
       v == null ? '—' : signedMana(v),
       1012,
@@ -378,7 +516,9 @@ export class StoryPicture {
         lerp(p.end, Math.min(p.end, Math.max(t, b + pad)), zoom),
       ]
     }
-    this.grid(t)
+    const profitFocus =
+      selected === 'spotlight' && style.profitFocus && !!p.trader
+    if (!profitFocus) this.grid(t)
     let footer = ''
     if (selected === 'match' && book) {
       const teams = book.answers
@@ -472,20 +612,7 @@ export class StoryPicture {
         'left',
         334
       )
-      this.drawProfit(at)
-      this.trace(base, t, quote, accent, true)
-      let x0 = -Infinity
-      for (let k = 0; k < n; k++) {
-        const step = this.steps[k]
-        if (book && step.trade.answerId !== option) continue
-        const px = this.x(p.moments[step.i])
-        if (px - x0 < 6 && k < n - 1) continue
-        const y = this.y(step.trade.price),
-          r = k === n - 1 ? 12 : 7
-        pic.dot(px, y, r + 3, colors.paper)
-        pic.dot(px, y, r, tradeRaisesYes(step.trade) ? yes : no)
-        x0 = px
-      }
+      this.drawProfit(at, !profitFocus)
       const trade = last?.trade
       const readout = book
         ? event?.board?.rows.find((r) => r.answer.id === option)?.price ??
@@ -493,20 +620,65 @@ export class StoryPicture {
         : event
         ? raw
         : ts[upper(p.moments, at) - 1]?.price ?? p.tape.open
-      const metric = hasPercent(m) ? 'YES now ' : 'Price now '
-      footer = trade
+      const value =
+        readout == null
+          ? '—'
+          : event
+          ? eventOdds(m, readout)
+          : priceLabel(m, readout)
+      const action = trade
         ? (trade.amount < 0 ? 'Last trade · sold ' : 'Last trade · bought ') +
           (trade.side > 0 ? 'YES' : 'NO') +
           ' · ' +
-          mana(trade.amount) +
-          '   /   ' +
-          metric +
-          (readout != null
-            ? event
-              ? eventOdds(m, readout)
-              : priceLabel(m, readout)
-            : '—')
+          mana(trade.amount)
         : 'Waiting for first trade'
+      if (profitFocus) {
+        this.miniOdds(
+          base,
+          at,
+          readout,
+          (hasPercent(m) ? 'YES ' : 'Price ') + value
+        )
+        this.profitChart(t, at)
+        footer = action
+        const mark = last && this.profit?.at(at)
+        if (mark?.profit != null) {
+          const y = this.bottom + (this.band ? 49 : 62)
+          pic.text(
+            'High ' +
+              signedMana(mark.high) +
+              '   /   Low ' +
+              signedMana(mark.low),
+            1012,
+            y,
+            32,
+            slate,
+            570,
+            'right',
+            430
+          )
+        }
+      } else {
+        this.trace(base, t, quote, accent, true)
+        let x0 = -Infinity
+        for (let k = 0; k < n; k++) {
+          const step = this.steps[k]
+          if (book && step.trade.answerId !== option) continue
+          const px = this.x(p.moments[step.i])
+          if (px - x0 < 6 && k < n - 1) continue
+          const y = this.y(step.trade.price),
+            r = k === n - 1 ? 12 : 7
+          pic.dot(px, y, r + 3, colors.paper)
+          pic.dot(px, y, r, tradeRaisesYes(step.trade) ? yes : no)
+          x0 = px
+        }
+        footer = trade
+          ? action +
+            '   /   ' +
+            (hasPercent(m) ? 'YES now ' : 'Price now ') +
+            value
+          : action
+      }
     } else if (selected === 'conviction') {
       const count = p.counts[i]
       const people = count ? shareYes(count) : undefined
@@ -617,12 +789,12 @@ export class StoryPicture {
     eventLines(
       pic,
       t,
-      this.top,
+      profitFocus ? 501 : this.top,
       this.bottom,
       163,
       997,
       this.x,
-      selected === 'spotlight' ? option : undefined
+      selected === 'spotlight' && !profitFocus ? option : undefined
     )
     pic.text(
       footer,
@@ -632,7 +804,11 @@ export class StoryPicture {
       ink,
       550,
       'left',
-      selected === 'match' && book?.answers.length === 3 ? 627 : 943
+      profitFocus
+        ? 494
+        : selected === 'match' && book?.answers.length === 3
+        ? 627
+        : 943
     )
     this.crowd(t, i, option)
     if (style.showFeed) pic.feed(t, i)

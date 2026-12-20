@@ -634,6 +634,7 @@ function Studio({
   const [crowd, setCrowd] = useState<Crowd>('all')
   const [tradeFocus, setTradeFocus] = useState(false)
   const [showLastTrade, setShowLastTrade] = useState(false)
+  const [profitFocus, setProfitFocus] = useState(false)
   const showPeople = crowd !== 'none' || showFeed || active === 'spotlight'
   const [identities, setIdentities] = useState(true)
   const [enlargeSwitches, setEnlargeSwitches] = useState(true)
@@ -744,6 +745,7 @@ function Studio({
       mode: active,
       turns,
       profit: trader.profit,
+      profitFocus: active === 'spotlight' && profitFocus,
       showLastTrade,
       markers: selectedEvents,
       scores: events,
@@ -765,6 +767,7 @@ function Studio({
       turns,
       showLastTrade,
       trader.profit,
+      profitFocus,
       selectedEvents,
       events,
       tradeFocus,
@@ -1374,6 +1377,13 @@ function Studio({
             />
           )}
           <div className="border-ink-200 divide-ink-100 divide-y border-y py-0.5">
+            {active === 'spotlight' && (
+              <Setting
+                label="Make P&L the main chart"
+                on={profitFocus}
+                setOn={setProfitFocus}
+              />
+            )}
             {hasPercent(market) && (
               <Setting label="% smoothing" on={smooth} setOn={setSmooth} />
             )}
@@ -1418,12 +1428,18 @@ function Studio({
             className="group/advanced"
             onToggle={(e) => {
               setAdvanced(e.currentTarget.open)
-              if (!e.currentTarget.open) stopSample()
+              if (e.currentTarget.open) {
+                e.currentTarget.scrollIntoView({ block: 'start' })
+              } else stopSample()
             }}
           >
-            <summary className="bg-canvas-0 text-ink-700 hover:text-primary-600 sticky top-0 z-10 flex min-h-[40px] cursor-pointer list-none items-center gap-2 py-1.5 font-medium [&::-webkit-details-marker]:hidden">
-              <AdjustmentsIcon className="h-4 w-4" /> Advanced
-              <ChevronDownIcon className="ml-auto h-4 w-4 transition-transform group-open/advanced:rotate-180 motion-reduce:transition-none" />
+            <summary className="bg-canvas-0 text-primary-600 hover:text-primary-700 focus-visible:ring-primary-500 sticky top-0 z-10 flex min-h-[44px] cursor-pointer list-none items-center gap-2 py-2 font-semibold focus-visible:ring-2 [&::-webkit-details-marker]:hidden">
+              <AdjustmentsIcon className="h-5 w-5" aria-hidden />
+              Advanced
+              <ChevronDownIcon
+                aria-hidden
+                className="ml-auto h-4 w-4 transition-transform group-open/advanced:rotate-180 motion-reduce:transition-none"
+              />
             </summary>
             <div className="mt-3 space-y-3">
               <label className="flex items-center justify-between gap-3 font-medium">
