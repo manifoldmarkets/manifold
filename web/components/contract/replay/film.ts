@@ -1,12 +1,15 @@
 import type { StreamTargetChunk } from 'mediabunny'
 import type { Plan } from './model'
-import { clamp, upper } from './model'
+import { clamp } from './model'
+import { StoryMusic, detectStory } from './story'
+import { rate, tradeCues, TradeSounds } from './sound'
 import { Picture, type Style } from './picture'
 
-const rate = 48000
 export const music = {
   score: 'Original · Chamber',
-  afterhours: 'After Hours · Lo-fi',
+  story: 'Story score · Adaptive',
+  current: 'Current · Breakbeat',
+  arc: 'Arc · Cinematic',
   momentum: 'Momentum · House',
   horizon: 'Horizon · Ambient',
   none: 'No music',
@@ -14,7 +17,7 @@ export const music = {
 export type Track = keyof typeof music
 export type Sound = { track: Track; effects: boolean }
 export const trackUrl = (track: Exclude<Track, 'none'>) =>
-  '/replay/' + track + '.mp3'
+  '/replay/' + (track === 'story' ? 'instruments' : track) + '.mp3'
 let loaded: { track: Track; buffer: Promise<AudioBuffer> } | undefined
 function getMusic(track: Track) {
   if (track === 'none') return undefined
@@ -32,38 +35,14 @@ function getMusic(track: Track) {
 // Compose the preview and export from the same sample clock. A bounded buffer
 // keeps the full bet log playable even when it runs for many minutes.
 export class Score {
-  private readonly times: number[]
-  private readonly cues: { at: number; side: number; accent: boolean }[] = []
+  private readonly effects?: TradeSounds
   constructor(
     readonly p: Plan,
     readonly music: AudioBuffer | undefined,
-    effects: boolean
+    effects: boolean,
+    private readonly story?: StoryMusic
   ) {
-    if (!effects) {
-      this.times = []
-      return
-    }
-    let last = -1
-    for (const i of p.feed) {
-      const accent = p.stars.has(i),
-        at = p.moments[i]
-      if (!accent && at - last < 0.228) continue
-      this.cues.push({ at, side: p.tape.trades[i].side, accent })
-      last = at
-    }
-    if (p.swing) {
-      for (const i of [p.swing.from, p.swing.to]) {
-        const at = p.moments[i]
-        if (this.cues.every((c) => !c.accent || Math.abs(c.at - at) > 0.38))
-          this.cues.push({
-            at,
-            side: i === p.swing.from ? -1 : 1,
-            accent: true,
-          })
-      }
-      this.cues.sort((a, b) => a.at - b.at)
-    }
-    this.times = this.cues.map((v) => v.at)
+    if (effects) this.effects = new TradeSounds(tradeCues(p))
   }
   chunk(start: number, n: number) {
     const b = new AudioBuffer({
@@ -91,45 +70,55 @@ export class Score {
             tail * blend
           a[i] = v * 0.865 * Math.min(1, (len - t) * 4)
         }
-      for (
-        let c = upper(this.times, start - 1.5);
-        c < this.cues.length && this.times[c] < start + n;
-        c++
-      ) {
-        const { at, side, accent } = this.cues[c],
-          t0 = Math.round((at - start) * rate)
-        const pan = (j === 0 ? 1 : -1) * side
-        const f =
-          2 *
-          Math.PI *
-          (accent ? (side > 0 ? 622.254 : 466.16) : side > 0 ? 1920 : 1390)
-        const to = Math.min(
-          a.length,
-          t0 + Math.floor(rate * (accent ? 1.45 : 0.048))
-        )
-        for (let i = Math.max(0, t0); i < to; i++) {
-          const t = (i - t0) / rate
-          const note = accent
-            ? 0.105 *
-                (Math.sin(t * f) + 0.27 * Math.sin(t * f * 2.006)) *
-                Math.exp(-5.2 * t) *
-                Math.min(t * 400, 1) +
-              0.082 *
-                Math.sin(t * 477 + 2 * (1 - Math.exp(-66 * t))) *
-                Math.exp(-12 * t)
-            : 0.034 *
-              Math.sin(t * f + 0.7 * Math.sin(t * 3880)) *
-              Math.exp(-152 * t) *
-              Math.min(t * 2400, 1)
-          a[i] = clamp(a[i] + note * (1 + 0.2 * pan), -0.985, 0.985)
-        }
+      if (this.story) {
+        this.story.mix(a, start, j)
+        for (let i = 0; i < a.length; i++)
+          a[i] *= clamp((len - start - i / rate) * 2.7)
       }
+      this.effects?.mix(a, start, j)
     }
     return b
   }
 }
 async function score(p: Plan, sound: Sound) {
-  return new Score(p, await getMusic(sound.track), sound.effects)
+  const music = await getMusic(sound.track)
+  return sound.track === 'story' && music
+    ? new Score(p, undefined, sound.effects, new StoryMusic(p, music))
+    : new Score(p, music, sound.effects)
+}
+// Audition the actual score around this replay's turning point.
+export function listenStory(p: Plan, done: () => void, failed: () => void) {
+  const ctx = new AudioContext({ sampleRate: rate })
+  const src = ctx.createBufferSource()
+  src.connect(ctx.destination)
+  src.onended = done
+  void score(p, { track: 'story', effects: false })
+    .then((track) => {
+      if (ctx.state === 'closed') return
+      const n = Math.min(11, p.length)
+      const at = clamp(detectStory(p).at - 5.5, 0, p.length - n)
+      src.buffer = track.chunk(at, n)
+      for (let j = 0; j < 2; j++) {
+        const a = src.buffer.getChannelData(j)
+        for (let i = 0; i < a.length; i++)
+          a[i] *= Math.min(
+            1,
+            i / (rate * 0.13),
+            (a.length - 1 - i) / (rate * 0.48)
+          )
+      }
+      src.start()
+    })
+    .catch(() => {
+      if (ctx.state !== 'closed') failed()
+    })
+  return {
+    pause: () => {
+      src.onended = null
+      src.disconnect()
+      void ctx.close()
+    },
+  }
 }
 export class Player {
   ctx?: AudioContext

@@ -1,4 +1,9 @@
-import { answerLabel, capacity, type BoardFrame } from './leaderboard'
+import {
+  answerLabel,
+  capacity,
+  type BoardFrame,
+  type Ranked,
+} from './leaderboard'
 import { clamp, lerp, num, priceLabel } from './model'
 import type { Picture } from './picture'
 
@@ -12,26 +17,73 @@ const placeRows = (frame: BoardFrame, bottom: number) => {
     ])
   )
 }
-function placeFaces(rows: ReturnType<typeof placeRows>, anonymous: boolean) {
+function placeFaces(rows: ReturnType<typeof placeRows>, pic: Picture) {
+  const anonymous = pic.style.private
+  const all = pic.p.crowd === 'all'
   const points = new Map<
     string,
     { x: number; y: number; r: number; id: string; color: number }
   >()
   for (const [id, row] of rows) {
-    const people = anonymous ? row.people.slice(-5) : row.people
-    const r = clamp(row.gap * 0.323, 18, anonymous ? 24 : 29)
-    const step = Math.min(r * (anonymous ? 2.13 : 1.74), anonymous ? 50 : 37)
+    const people =
+      anonymous && !all && pic.style.showFeed
+        ? row.people.slice(-5)
+        : row.people
+    if (!people.length) continue
+    const more = all && row.count > people.length
+    const cols = Math.min(people.length, pic.style.showFeed ? 7 : 8)
+    const lines = Math.ceil(people.length / cols)
+    const height = Math.min(116, row.gap * 0.73)
+    const width = more ? 166 : 266
+    const r = Math.min(
+      29,
+      height / (lines * 2.08),
+      width / (cols * (lines === 1 ? 1.74 : 2.05))
+    )
+    const step = r * (lines === 1 ? 1.74 : 2.05)
     people.forEach((uid, k) => {
+      const i = people.length - 1 - k
       points.set(uid, {
         id,
-        x: 829 - (people.length - k - 1) * step,
-        y: row.y - row.gap * 0.055,
+        x: 849 - r - (i % cols) * step,
+        y:
+          row.y -
+          row.gap * 0.055 +
+          ((lines - 1) / 2 - Math.floor(i / cols)) * 2.08 * r,
         r,
         color: row.color,
       })
     })
   }
   return points
+}
+
+// The narrow strip next to each group of portraits holds the remaining
+// supporters, one dot per person, including on high-volume answers.
+function supportingDots(
+  pic: Picture,
+  row: Ranked & { y: number; gap: number },
+  color: string
+) {
+  const n = row.count - row.people.length
+  if (n <= 0) return
+  const height = Math.min(112, row.gap * 0.7)
+  const rows = Math.max(1, Math.ceil(Math.sqrt((n * height) / 88)))
+  const cols = Math.ceil(n / rows)
+  const step = Math.min(11, height / rows, 88 / cols)
+  const c = pic.c
+  c.beginPath()
+  for (let i = 0; i < n; i++) {
+    const x =
+      668 - step * ((i % cols) + 0.5 + 0.38 * (Math.floor(i / cols) % 2))
+    const y =
+      row.y - row.gap * 0.055 + (Math.floor(i / cols) - (rows - 1) / 2) * step
+    const r = step * 0.38
+    c.moveTo(x + r, y)
+    c.arc(x, y, r, 0, 2 * Math.PI)
+  }
+  c.fillStyle = color
+  c.fill()
 }
 
 export function drawBoard(
@@ -81,8 +133,33 @@ export function drawBoard(
     const price =
       a.price == null || b.price == null ? row.price : lerp(a.price, b.price, u)
     const color = colors.series[row.color % colors.series.length]
+    const showCount = pic.p.crowd === 'all' && (a.count || b.count)
+    if (showCount) {
+      supportingDots(pic, row, color)
+      // A small person glyph keeps the supporter total distinct from the quote.
+      const cy = row.y - row.gap * 0.055
+      const text = num(row.count)
+      const size = Math.min(33, sz * 0.85)
+      pic.text(
+        text,
+        561,
+        cy + size * 0.34,
+        size,
+        colors.slate,
+        600,
+        'right',
+        80
+      )
+      const x = 542 - Math.min(80, pic.c.measureText(text).width)
+      pic.dot(x, cy - 6, 5.4, colors.slate)
+      pic.line(x - 5, cy + 7, x + 5, cy + 7, colors.slate, 10)
+    }
     const weight = rank === 1 ? 710 : 560
-    const width = a.people.length || b.people.length ? 428 : 698
+    const width = showCount
+      ? 298
+      : a.people.length || b.people.length
+      ? 428
+      : 698
     pic.text(
       String(rank),
       89,
@@ -124,8 +201,8 @@ export function drawBoard(
       pic.dot(125 + direction * 10 * h, markerY, 7 * h, color)
     }
   }
-  const before = placeFaces(from, pic.style.private),
-    after = placeFaces(to, pic.style.private)
+  const before = placeFaces(from, pic),
+    after = placeFaces(to, pic)
   const faces = [...new Set([...before.keys(), ...after.keys()])]
   const switched = (uid: string) =>
     before.has(uid) &&
@@ -150,7 +227,9 @@ export function drawBoard(
   }
   const caption =
     (frame.total > capacity ? num(frame.total) + ' answers · ' : '') +
-    'Profiles by largest YES position'
+    (pic.p.crowd === 'all'
+      ? 'Holders by largest YES position'
+      : 'Profiles by largest YES position')
   if (pic.style.showFeed)
     pic.cap(caption, 540, bottom + 46, 21, colors.slate, 'center')
   else pic.signature(bottom + 47, caption)

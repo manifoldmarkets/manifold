@@ -1,3 +1,10 @@
+import {
+  placeCrowd,
+  portraitLimit,
+  type Crowd,
+  type Point,
+  type Snapshot,
+} from './crowd'
 import type { Bet as MarketBet } from 'common/bet'
 import { boardFrames, type BoardFrame, type Book } from './leaderboard'
 export type Answer = {
@@ -447,9 +454,15 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     loaded: Date.now(),
   }
 }
-type Point = { x: number; y: number; r: number; side: number }
-type Snapshot = { at: number; points: Map<string, Point> }
+export type ReplayOptions = {
+  linger?: boolean
+  crowd?: Crowd
+  showFeed?: boolean
+}
 export type Plan = {
+  crowd: Crowd
+  showFeed: boolean
+  linger: boolean
   tape: Tape
   board?: BoardFrame[]
   counts: { yes: number; no: number }[]
@@ -478,7 +491,7 @@ export function upper(xs: number[], v: number) {
 }
 const hash = (s: string) =>
   [...s].reduce((a, b) => (Math.imul(31, a) + b.charCodeAt(0)) | 0, 0) >>> 0
-function selection(t: Tape) {
+function selection(t: Tape, limit: number) {
   const acc = new Map<
     string,
     { net: number; swaps: number; last: number; first: number; vol: number }
@@ -495,7 +508,7 @@ function selection(t: Tape) {
     acc.set(e.uid, a)
   }
   const all = [...acc.keys()]
-  if (all.length <= 72) return all
+  if (all.length <= limit) return all
   const rank = (id: string) => {
     const a = acc.get(id)!
     return (
@@ -525,62 +538,33 @@ function selection(t: Tape) {
       )
       .filter((id) => !pick.has(id))
     slice.sort((a, b) => (hash(a) % 431) - (hash(b) % 431))
-    for (const id of slice.slice(0, 3)) pick.add(id)
+    for (const id of slice.slice(0, Math.floor((limit - 36) / 12))) pick.add(id)
   }
   for (const id of order) {
-    if (pick.size >= 72) break
+    if (pick.size >= limit) break
     pick.add(id)
   }
   return all.filter((id) => pick.has(id))
 }
-function grid(
-  ids: string[],
-  side: number,
-  prev: Map<string, Point>,
-  points: Map<string, Point>
-) {
-  if (!ids.length) return
-  const lattice: { x: number; y: number }[] = []
-  for (let b = -5; b <= 5; b++)
-    for (let a = -6; a <= 6; a++)
-      lattice.push({ x: a + 0.5 * (b % 2), y: b * 0.885 })
-  const cost = (a: { x: number; y: number }) => a.x * a.x + 1.88 * a.y * a.y
-  const cells = lattice.sort((a, b) => cost(a) - cost(b)).slice(0, ids.length)
-  const x = cells.map((c) => c.x),
-    y = cells.map((c) => c.y)
-  const lo = Math.min(...x),
-    hi = Math.max(...x),
-    top = Math.min(...y),
-    btm = Math.max(...y)
-  const step = Math.min(128, 431 / (hi - lo + 1), 271 / (btm - top + 1))
-  const places = cells.map((c) => ({
-    x: 540 - 260 * side + (c.x - (lo + hi) / 2) * step,
-    y: 719 + (c.y - (btm + top) / 2) * step,
-    r: step * 0.465,
-    side,
-  }))
-  ids.sort(
-    (a, b) =>
-      Number(prev.get(b)?.side === side) - Number(prev.get(a)?.side === side)
+// Always seek inside a visible log row, including at full speed.
+export function highlightTime(p: Plan, index: number) {
+  const time = p.moments[index]
+  const next = p.feed[upper(p.feed, index)]
+  return (
+    time +
+    Math.min(0.45, ((next == null ? p.end : p.moments[next]) - time) * 0.85)
   )
-  for (const id of ids) {
-    const old = prev.get(id) ?? {
-      x: 540 - side * 490,
-      y: 674 + (hash(id) % 100),
-    }
-    let best = Infinity,
-      idx = 0
-    for (let j = 0; j < places.length; j++) {
-      const d = (places[j].x - old.x) ** 2 + (places[j].y - old.y) ** 2
-      if (d < best) {
-        idx = j
-        best = d
-      }
-    }
-    points.set(id, places.splice(idx, 1)[0])
-  }
 }
-export function makePlan(t: Tape, seconds: number, all = false): Plan {
+export function makePlan(
+  t: Tape,
+  seconds: number,
+  all = false,
+  {
+    linger = true,
+    crowd = 'representative',
+    showFeed = true,
+  }: ReplayOptions = {}
+): Plan {
   const ts = t.trades,
     n = ts.length,
     swing = turningPoint(t)
@@ -639,12 +623,17 @@ export function makePlan(t: Tape, seconds: number, all = false): Plan {
   }
   const ids = new Set([...stars].map((i) => ts[i].uid))
   const fixed = all ? 1 / 22 : 0
-  const hold = Math.min(
-    1.32,
-    Math.min((end - start) * 0.26, (end - start - 0.73 - fixed * n) * 0.76) /
-      Math.max(1, stars.size)
-  )
-  const pause = swing && !all ? Math.min(0.7, (end - start) * 0.052) : 0
+  const hold = !linger
+    ? 0
+    : Math.min(
+        1.32,
+        Math.min(
+          (end - start) * 0.26,
+          (end - start - 0.73 - fixed * n) * 0.76
+        ) / Math.max(1, stars.size)
+      )
+  const pause =
+    swing && !all && linger ? Math.min(0.7, (end - start) * 0.052) : 0
   const flex = end - start - 0.73 - hold * stars.size - fixed * n - pause * 2
   let clock = start
   const moments = weight.map((w, i) => {
@@ -693,11 +682,22 @@ export function makePlan(t: Tape, seconds: number, all = false): Plan {
   )
   for (const i of marks)
     path.push([(moments[i] - start) / (end - start), ts[i].price])
-  const snaps: Snapshot[] = [{ at: start - 0.2, points: new Map() }],
+  const snaps: Snapshot[] = [
+      { at: start - 0.2, points: new Map(), dots: [0, 0] },
+    ],
     net = new Map<string, number>()
   const counts: Plan['counts'] = []
   if (t.book) {
-    const board = boardFrames(t.book, ts, moments, stars, start, end)
+    const board = boardFrames(
+      t.book,
+      ts,
+      moments,
+      stars,
+      start,
+      end,
+      crowd,
+      showFeed
+    )
     const extra = Math.max(0, Math.ceil(board.at(-1)!.at + 0.73 - end - 1e-6))
     // Budget image downloads by screen time across the whole replay. A
     // first-come cutoff leaves only numbered placeholders in the last act.
@@ -714,6 +714,9 @@ export function makePlan(t: Tape, seconds: number, all = false): Plan {
     ]
     return {
       tape: t,
+      crowd,
+      linger,
+      showFeed,
       board,
       counts,
       length: length + extra,
@@ -729,7 +732,7 @@ export function makePlan(t: Tape, seconds: number, all = false): Plan {
       all,
     }
   }
-  const selected = selection(t)
+  const selected = selection(t, portraitLimit(crowd, showFeed, t.count))
   for (const id of ids) {
     if (selected.includes(id)) continue
     const j = selected.findLastIndex((s) => !ids.has(s))
@@ -755,19 +758,24 @@ export function makePlan(t: Tape, seconds: number, all = false): Plan {
     counts.push({ yes, no })
     if (!cutoff.has(i)) continue
     const points = new Map<string, Point>()
-    for (const side of [1, -1])
-      grid(
-        selected.filter((id) => (net.get(id) ?? 0) * side > 0.01),
-        side,
-        snaps.at(-1)!.points,
-        points
-      )
+    const dots: [number, number] = [0, 0]
+    for (const side of [1, -1]) {
+      const active = selected.filter((id) => (net.get(id) ?? 0) * side > 0.01)
+      if (crowd === 'all') {
+        if (side === 1) dots[0] = yes - active.length
+        else dots[1] = no - active.length
+      }
+      placeCrowd(active, side, snaps.at(-1)!.points, points, showFeed)
+    }
     const at = moments[i] + (moments[i] < start + 0.16 ? 0.06 : 0.18)
     if (snaps.length > 1 && at - snaps.at(-1)!.at < 0.16) snaps.pop()
-    snaps.push({ at, points })
+    snaps.push({ at, points, dots })
   }
   return {
     tape: t,
+    crowd,
+    linger,
+    showFeed,
     counts,
     swing,
     length,

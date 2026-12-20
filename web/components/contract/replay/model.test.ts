@@ -1,10 +1,15 @@
 import { test } from 'node:test'
+import { detectStory, StoryMusic } from './story'
+import { bounds, dotField } from './crowd'
+import { rate, tradeCues, TradeSounds } from './sound'
 import assert from 'node:assert/strict'
 import { boardResult, capacity } from './leaderboard'
 import { palette, presets } from './themes'
 import { canCreateReplay } from './eligible'
 import {
   assertMarket,
+  highlightTime,
+  upper,
   impactLabel,
   impactOdds,
   choices,
@@ -588,4 +593,251 @@ test('taker legs timestamped before order creation share exactly one impact', ()
   assert.equal(impactOdds(trade.impact!), '70.3% → 77.9%')
   assert.equal(impactLabel(trade.impact!), '↑ 7.6 pts')
   assert.equal(impactOdds({ before: 0.8003, after: 0.80031 }), 'YES chance')
+})
+
+test('lingering changes pacing independently of length, log, crowd and large-trade selection', () => {
+  const t = tape(
+    m,
+    Array.from({ length: 480 }, (_, i) =>
+      bet(i + 1, { amount: i === 240 ? 10000 : 5 })
+    )
+  )
+  for (const seconds of [20, 37, 60, 'all'] as const) {
+    const all = seconds === 'all'
+    const len = seconds === 'all' ? 20 : seconds
+    const slow = makePlan(t, len, all, { showFeed: false })
+    const fast = makePlan(t, len, all, { linger: false, crowd: 'all' })
+    assert.equal(slow.length, fast.length)
+    assert.deepEqual([...slow.stars], [240])
+    assert.deepEqual(fast.stars, slow.stars)
+    assert.ok(slow.moments[241] - slow.moments[240] > 1)
+    assert.ok(fast.moments[241] - fast.moments[240] < 0.14)
+    for (const p of [slow, fast]) {
+      const at = highlightTime(p, 240)
+      assert.equal(
+        p.feed[
+          upper(
+            p.feed.map((i) => p.moments[i]),
+            at
+          ) - 1
+        ],
+        240
+      )
+      if (all) {
+        assert.equal(p.feed.length, t.trades.length)
+        assert.ok(
+          p.moments.every((v, i) => !i || v - p.moments[i - 1] > 1 / 30)
+        )
+      }
+    }
+  }
+})
+test('250 one-sided positions fit the available space with or without the log', () => {
+  const t = tape(
+    m,
+    Array.from({ length: 250 }, (_, i) => bet(i + 1))
+  )
+  for (const showFeed of [true, false]) {
+    const p = makePlan(t, 20, false, { crowd: 'all', showFeed })
+    const last = p.snaps.at(-1)!
+    assert.equal(last.points.size, 250)
+    assert.deepEqual(last.dots, [0, 0])
+    const { y, height } = bounds(showFeed)
+    const coords = new Set<string>()
+    for (const pos of last.points.values()) {
+      assert.ok(Number.isFinite(pos.r) && pos.r > 0)
+      assert.ok(pos.x - pos.r > 40 && pos.x + pos.r < 530)
+      assert.ok(Math.abs(pos.y - y) + pos.r <= height / 2)
+      coords.add(pos.x + ',' + pos.y)
+    }
+    assert.equal(coords.size, 250)
+    const rep = makePlan(t, 20, false, { showFeed })
+    assert.equal(rep.selected.length, showFeed ? 72 : 144)
+    assert.deepEqual(rep.counts, p.counts)
+  }
+})
+test('every active holder has exactly one face or dot after exits and side changes', () => {
+  const t = tape(m, [
+    ...Array.from({ length: 2500 }, (_, i) =>
+      bet(i + 1, { outcome: i % 2 ? 'YES' : 'NO' })
+    ),
+    bet(2501, { userId: 'u1', outcome: 'NO', amount: -10, shares: -20 }),
+    bet(2502, { userId: 'u2', outcome: 'NO', shares: 31 }),
+    bet(2503, { userId: 'u3', outcome: 'NO' }),
+  ])
+  for (const showFeed of [true, false]) {
+    const p = makePlan(t, 37, false, { crowd: 'all', showFeed })
+    const last = p.snaps.at(-1)!
+    const points = [...last.points.values()]
+    assert.equal(points.filter((x) => x.side === 1).length + last.dots[0], 1249)
+    assert.equal(
+      points.filter((x) => x.side === -1).length + last.dots[1],
+      1250
+    )
+    for (const n of last.dots) {
+      const field = dotField(n, showFeed)
+      assert.equal(field.dots.length, n)
+      assert.ok(field.dots.every((d) => d.distance <= 1 && d.distance > 0.65))
+    }
+    assert.equal(dotField(0, showFeed).dots.length, 0)
+  }
+})
+test('all mode on a leaderboard groups positive holders under one answer and expands with the log hidden', () => {
+  const t = tape(multi, [
+    ...Array.from({ length: 250 }, (_, i) => bet(i + 1, { answerId: 'x' })),
+    bet(251, { userId: 'u12', answerId: 'y', shares: 24 }),
+    bet(252, { userId: 'outsider', answerId: 'z', outcome: 'NO' }),
+  ])
+  for (const showFeed of [true, false]) {
+    const p = makePlan(t, 37, false, { crowd: 'all', showFeed })
+    const rows = p.board!.at(-1)!.rows
+    const x = rows.find((r) => r.answer.id === 'x')!
+    assert.equal(x.count, 249)
+    assert.equal(x.people.length, showFeed ? 14 : 24)
+    assert.equal(
+      rows.reduce((s, r) => s + r.count, 0),
+      250
+    )
+    assert.ok(!x.people.includes('u12'))
+    assert.deepEqual(rows.find((r) => r.answer.id === 'y')?.people, ['u12'])
+  }
+})
+test('trade accents follow executed direction, distinguish the largest order and leave room for its tail', () => {
+  const t = tape(
+    m,
+    Array.from({ length: 120 }, (_, i) =>
+      bet(
+        i + 1,
+        i === 40
+          ? { amount: -1000, shares: -1600 }
+          : i === 80
+          ? { amount: 750 }
+          : {}
+      )
+    )
+  )
+  for (const linger of [true, false]) {
+    const p = makePlan(t, 20, false, { linger, showFeed: false })
+    const cues = tradeCues(p)
+    const headline = cues.find((c) => c.kind === 'largest')!
+    assert.equal(headline.direction, -1)
+    assert.equal(headline.at, p.moments[40])
+    assert.equal(cues.find((c) => c.kind === 'large')?.direction, 1)
+    assert.ok(
+      cues
+        .filter((c) => c.kind === 'tap')
+        .every((c) => c.at < headline.at - 0.18 || c.at > headline.at + 0.62)
+    )
+  }
+})
+test('event sound is identical across random seeks, preview chunks and export boundaries', () => {
+  const mix = new TradeSounds([
+    { at: 1.037, direction: 1, kind: 'largest', gain: 1 },
+    { at: 2.358, direction: -1, kind: 'tap', gain: 0.95 },
+  ])
+  const whole = new Float32Array(3 * rate)
+  mix.mix(whole, 0, 0)
+  const split = new Float32Array(whole.length)
+  for (const i of [2, 0, 1])
+    mix.mix(split.subarray(rate * i, rate * (i + 1)), i, 0)
+  assert.deepEqual(whole, split)
+  assert.ok(whole.every((x) => Number.isFinite(x) && Math.abs(x) < 1))
+  assert.ok(whole.slice(0, rate).some((x) => x !== 0))
+  assert.ok(whole.slice(rate, 2 * rate).some((x) => x > 0.22))
+})
+
+const recoveryTrades = [
+  0.52, 0.7, 0.83, 0.42, 0.19, 0.35, 0.55, 0.48, 0.51, 0.66, 0.79,
+]
+const curve = (quotes: number[], resolution?: string) =>
+  tape(
+    { ...m, resolution },
+    quotes.map((price, i) =>
+      bet(i + 1, {
+        probBefore: quotes[i - 1] ?? 0.5,
+        probAfter: price,
+        amount: i === 5 ? 1000 : 5,
+      })
+    )
+  )
+
+test('comeback tracks the eventual winner and the same sustained recovery at each edit length', () => {
+  for (const winner of ['YES', 'NO']) {
+    const t = curve(
+      winner === 'YES' ? recoveryTrades : recoveryTrades.map((v) => 1 - v),
+      winner
+    )
+    for (const seconds of [20, 37, 60, 'all'] as const) {
+      for (const linger of [true, false]) {
+        const p = makePlan(
+          t,
+          seconds === 'all' ? 20 : seconds,
+          seconds === 'all',
+          { linger }
+        )
+        const story = detectStory(p)
+        assert.ok(story.kind === 'Comeback')
+        assert.equal(story.subject, winner)
+        assert.equal(story.at, p.moments[8])
+        assert.equal(story.lowAt, p.moments[4])
+        assert.equal(Math.round(story.high * 100), 83)
+        assert.equal(Math.round(story.low * 100), 19)
+      }
+    }
+  }
+})
+test('do not infer a comeback from a resolution, a drop without recovery, an underdog rising or a temporary lead', () => {
+  for (const t of [
+    curve(recoveryTrades),
+    curve(recoveryTrades, 'CANCEL'),
+    curve([0.7, 0.1, 0.44], 'YES'),
+    curve([0.1, 0.51, 0.72], 'YES'),
+    curve([0.8, 0.23, 0.77, 0.35], 'YES'),
+  ]) {
+    assert.notEqual(detectStory(makePlan(t, 20)).kind, 'Comeback')
+  }
+  assert.equal(
+    detectStory(makePlan(curve(Array(22).fill(0.63)), 20)).kind,
+    'Market pulse'
+  )
+  assert.equal(detectStory(makePlan(curve(recoveryTrades), 20)).kind, 'Drop')
+  assert.equal(
+    detectStory(makePlan(curve([...Array(10).fill(0.12), 0.93]), 20)).kind,
+    'Surge'
+  )
+})
+test('winning linked answer has its own comeback score, independent sets do not infer a winner', () => {
+  const rows = recoveryTrades.map((price, i) =>
+    bet(i + 1, {
+      answerId: 'x',
+      probBefore: recoveryTrades[i - 1] ?? 0.5,
+      probAfter: price,
+    })
+  )
+  for (const linked of [true, false]) {
+    const p = makePlan(
+      tape({ ...multi, shouldAnswersSumToOne: linked, resolution: 'x' }, rows),
+      37
+    )
+    const story = detectStory(p)
+    if (linked) {
+      assert.ok(story.kind === 'Comeback')
+      assert.equal(story.subject, 'Apple')
+      assert.equal(story.at, p.moments[8])
+    } else assert.equal(story.kind, 'Market pulse')
+  }
+})
+test('generated music stays sample-aligned when seeking, including across the comeback', () => {
+  const p = makePlan(curve(recoveryTrades, 'YES'), 20)
+  const samples = new Float32Array(36 * rate).fill(0.08)
+  const music = new StoryMusic(p, { getChannelData: () => samples })
+  const full = new Float32Array(rate * 3)
+  const t = Math.floor(detectStory(p).at) - 1
+  music.mix(full, t, 0)
+  assert.ok(full.every((v) => Number.isFinite(v) && Math.abs(v) <= 1))
+  assert.ok(full.some((v) => v > 0.01))
+  const check = new Float32Array(full.length)
+  for (const i of [2, 0, 1])
+    music.mix(check.subarray(i * rate, (i + 1) * rate), t + i, 0)
+  assert.deepEqual(check, full)
 })

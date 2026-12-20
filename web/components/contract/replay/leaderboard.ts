@@ -1,3 +1,4 @@
+import type { Crowd } from './crowd'
 import type { Answer, Market, Trade } from './model'
 
 export type Quote = { time: number; id: string; price: number }
@@ -81,8 +82,11 @@ export function boardFrames(
   moments: number[],
   stars: Set<number>,
   start: number,
-  end: number
+  end: number,
+  crowd: Crowd = 'representative',
+  showFeed = true
 ) {
+  const limit = crowd === 'all' ? (showFeed ? 14 : 24) : showFeed ? 7 : 12
   const net = new Map<string, Map<string, number>>()
   const pick = new Map<string, string>()
   const fans = new Map<string, Set<string>>()
@@ -133,20 +137,20 @@ export function boardFrames(
         .at(-1)
         ?.rows.find((r) => r.answer.id === row.answer.id)
       const keep = prev?.people.filter((uid) => holders.has(uid)) ?? []
-      const latest = [...holders].slice(-7)
+      const latest = [...holders].slice(-limit)
       const arrivals = latest.filter((uid) => !keep.includes(uid))
       const newcomers = arrivals.filter(
         (uid) => previous.has(uid) && previous.get(uid) !== row.answer.id
       )
-      const slots = Math.max(7 - keep.length, Math.min(2, newcomers.length))
+      const slots = Math.max(limit - keep.length, Math.min(2, newcomers.length))
       const people = slots
-        ? keep.concat(arrivals.slice(-slots)).slice(-7)
+        ? keep.concat(arrivals.slice(-slots)).slice(-limit)
         : keep
       return { ...row, people, count: holders.size }
     })
   const pin = (row: Ranked, uid: string) => {
     if (row.people.includes(uid)) return
-    if (row.people.length === 7) row.people.shift()
+    if (row.people.length === limit) row.people.shift()
     row.people.push(uid)
   }
   for (const at of times) {

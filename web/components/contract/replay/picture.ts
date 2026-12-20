@@ -10,6 +10,7 @@ import {
   type Plan,
   type Trade,
 } from './model'
+import { bounds, center, dotField, type Point } from './crowd'
 import { cache } from './market'
 import { MANIFOLD_LOGO_PATH } from 'web/components/icons/logo-icon'
 import { answerLabel, boardResult } from './leaderboard'
@@ -315,6 +316,7 @@ export class Picture extends ReplayArt {
   labels = new Map<string, string>()
   feedT: number[]
   snapT: number[]
+  fields: ReturnType<typeof dotField>[]
   nameIds: Map<string, number>
   discs = new Map<
     string,
@@ -328,6 +330,12 @@ export class Picture extends ReplayArt {
       this.labels.set(a.id, answerLabel(a))
     this.feedT = p.feed.map((i) => p.moments[i])
     this.snapT = p.snaps.map((s) => s.at)
+    this.fields = [0, 1].map((i) =>
+      dotField(
+        p.snaps.reduce((max, s) => Math.max(max, s.dots[i]), 0),
+        style.showFeed
+      )
+    )
     this.nameIds = new Map(
       [...new Set(p.tape.trades.map((t) => t.uid))].map((id, i) => [id, i + 1])
     )
@@ -630,7 +638,7 @@ export class Picture extends ReplayArt {
     const { accent, slate } = this.colors
     this.mark(89, y - 10, 47, accent)
     this.text('manifold.markets', 122, y, 35, accent, 660, 'left', 277)
-    if (caption) this.cap(caption, 1013, y - 2, 21, slate, 'right', 522)
+    if (caption) this.cap(caption, 1013, y - 2, 24, slate, 'right', 553)
   }
   graph(t: number, idx: number, quote: number, y: number) {
     const c = this.c,
@@ -686,7 +694,28 @@ export class Picture extends ReplayArt {
     if (mark)
       this.dot(x, ey, 27 + 6 * Math.cos(t * 7), this.colors.accent + '13')
   }
-  bubbles(t: number, scale = 1) {
+  // Dots are drawn in a single path for each side. Fade only the newly
+  // occupied edge while the portrait group contracts to make room.
+  surround(index: number, count: number) {
+    const { dots, radius } = this.fields[index]
+    if (count < 0.01 || !dots.length) return 1
+    const { y } = bounds(this.style.showFeed)
+    const cx = center(index === 0 ? 1 : -1)
+    const color = index === 0 ? this.colors.yes : this.colors.no
+    const c = this.c
+    const n = Math.min(dots.length, Math.ceil(count))
+    c.fillStyle = color + 'B8'
+    c.beginPath()
+    for (let i = 0; i < n; i++) {
+      const pt = dots[i]
+      const r = radius * Math.min(1, count - i)
+      c.moveTo(cx + pt.x + r, y + pt.y)
+      c.arc(cx + pt.x, y + pt.y, r, 0, tau)
+    }
+    c.fill()
+    return lerp(1, dots[n - 1].distance - 0.085, clamp(count / 4))
+  }
+  bubbles(t: number) {
     const p = this.p,
       c = this.c
     const j = clamp(upper(this.snapT, t - 0.11), 1, p.snaps.length - 1)
@@ -697,6 +726,19 @@ export class Picture extends ReplayArt {
       (t - (cur.at - Math.min(0.5, delta * 0.75) + 0.11)) /
         Math.min(0.49, delta * 0.75)
     )
+    const { y: middle, height } = bounds(this.style.showFeed)
+    const scales = [0, 1].map((i) =>
+      this.surround(i, lerp(prev.dots[i], cur.dots[i], ease(phase)))
+    )
+    const project = (point: Point) => {
+      const s = scales[point.side > 0 ? 0 : 1]
+      return {
+        x: lerp(center(point.side), point.x, s),
+        y: lerp(middle, point.y, s),
+        r: point.r * s,
+        side: point.side,
+      }
+    }
     const entries: Array<{
       id: string
       r: number
@@ -715,18 +757,24 @@ export class Picture extends ReplayArt {
       const old = prev.points.get(id),
         next = cur.points.get(id)
       if (!old && !next) continue
-      const a = old ?? next!,
-        b = next ?? old!
+      const a = project(old ?? next!),
+        b = project(next ?? old!)
       const w = clamp((phase - 0.15 * ((hash(id) % 43) / 43)) / 0.85)
       const u = ease(w),
         cross = a.side !== b.side,
         h = cross ? Math.sin(Math.PI * w) : 0
-      const k = u + (cross ? -0.044 * Math.sin(tau * w) : 0)
-      const dy = (b.side === 1 ? 659 : 776) - (a.y + b.y) * 0.5
+      const k = u + (cross ? -0.027 * Math.sin(tau * w) : 0)
+      const dy = middle - b.side * height * 0.215 - (a.y + b.y) * 0.5
       const distance = !old ? 1 - u : !next ? u : 0
       const x =
         lerp(a.x, b.x, k) -
-        b.side * distance * 152 +
+        b.side *
+          distance *
+          Math.min(
+            86,
+            b.r * 2,
+            Math.max(0, Math.min(b.x, 1080 - b.x) - b.r - 30)
+          ) +
         1.5 * Math.sin(t * 1.8 + (hash(id) % 73))
       const y =
         lerp(a.y, b.y, k) + dy * h + 1.65 * Math.cos(t * 2 + (hash(id) % 63))
@@ -760,23 +808,24 @@ export class Picture extends ReplayArt {
         (a, b) => Number(a.id === featured) - Number(b.id === featured)
       )
     c.save()
-    c.translate(540, 719 + (scale - 1) * 142)
-    c.scale(scale, scale)
-    c.translate(-540, -719)
     for (const it of entries) {
       const hero = it === best && it.h > 0.01
       const spotlight = featured === it.id ? hi : 0
       const size =
         it.r + 24 * spotlight + (hero ? Math.min(23, it.r * 0.78) * it.h : 0)
       const rim = spotlight > 0.01 ? 14 : hero ? 5 : 0
-      const cy = clamp(it.y, 578 + size + rim, 850 - size - rim)
+      const cy = clamp(
+        it.y,
+        middle - height / 2 + size + rim,
+        middle + height / 2 - size - rim
+      )
       if (hero) {
         const col = it.sign === 1 ? this.colors.yes : this.colors.no
         let x = it.ox,
           y = it.oy
         for (let j = 0; j <= 12; j++) {
           const w = clamp(it.w - 0.241 + (0.241 * j) / 12),
-            k = ease(w) - 0.044 * Math.sin(tau * w)
+            k = ease(w) - 0.027 * Math.sin(tau * w)
           const xx = lerp(it.ox, it.xx, k),
             yy = lerp(it.oy, it.yy, k) + it.dy * Math.sin(w * Math.PI)
           if (j)
@@ -906,6 +955,13 @@ export class Picture extends ReplayArt {
       )
     })
   }
+  logSpeed(j: number) {
+    return clamp(
+      0.32 / ((this.feedT[j + 1] ?? this.p.end) - this.feedT[j]),
+      1,
+      10
+    )
+  }
   feed(t: number, idx: number) {
     const c = this.c,
       p = this.p,
@@ -917,7 +973,9 @@ export class Picture extends ReplayArt {
     const impact = strike ? ts[p.feed[j]].impact : undefined
     if (impact) {
       const up = impact.after > impact.before
-      const enter = clamp(pop(t - this.feedT[j], 190, 22, 1))
+      const enter = clamp(
+        pop((t - this.feedT[j]) * this.logSpeed(j), 190, 22, 1)
+      )
       this.with(enter, () => {
         this.text(
           impactOdds(impact),
@@ -962,7 +1020,9 @@ export class Picture extends ReplayArt {
         j + 1 < this.feedT.length ? this.feedT[j + 1] - this.feedT[j] : 1
       const q = clamp(wait / Math.min(0.17, gap * 0.82)),
         f = 1 - (1 - q) ** 3
-      const L = strike ? clamp(pop(wait, 203, 23, 1), 0, 1) : 0
+      const L = strike
+        ? clamp(pop(wait * this.logSpeed(j), 203, 23, 1), 0, 1)
+        : 0
       for (let back = 3; back >= 0; back--) {
         if (j < back) continue
         const e = ts[p.feed[j - back]]
@@ -1011,7 +1071,6 @@ export class Picture extends ReplayArt {
       ts = p.tape.trades,
       m = p.tape.market,
       q = idx < 0 ? p.tape.open : ts[idx].price
-    const c = this.c
     this.title(this.style.title || m.question, 207, 53, 3)
     if (p.board) {
       const now = ts[Math.max(0, idx)].time
@@ -1121,21 +1180,15 @@ export class Picture extends ReplayArt {
       437
     )
     this.line(540, 539 + fy * 0.35, 540, 842 + fy * 1.86, this.colors.rule, 2)
-    c.save()
-    c.translate(0, fy)
-    this.bubbles(t, this.style.showFeed ? 1 : 1.094)
-    c.restore()
+    this.bubbles(t)
+    const caption =
+      p.crowd === 'all'
+        ? 'One bubble per holder'
+        : p.tape.count > p.selected.length
+        ? 'All holders counted · Selected profiles'
+        : 'Trader positions'
     if (this.style.showFeed) {
-      this.cap(
-        p.tape.count > p.selected.length
-          ? 'All holders counted · Selected profiles'
-          : 'Trader positions',
-        540,
-        888,
-        20,
-        this.colors.slate,
-        'center'
-      )
+      this.cap(caption, 540, 888, 24, this.colors.slate, 'center')
       this.feed(t, idx)
     } else {
       this.text(
@@ -1147,12 +1200,7 @@ export class Picture extends ReplayArt {
         590,
         'center'
       )
-      this.signature(
-        1230,
-        p.tape.count > p.selected.length
-          ? 'All holders counted · Selected profiles'
-          : 'Trader positions'
-      )
+      this.signature(1230, caption)
     }
     this.ticks(t, 1301)
   }

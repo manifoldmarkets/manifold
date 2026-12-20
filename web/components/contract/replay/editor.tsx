@@ -15,7 +15,16 @@ import { useUser } from 'web/hooks/use-user'
 import { copyToClipboard } from 'web/lib/util/copy'
 import { palette, presets, type Theme } from './themes'
 import { answerLabel, capacity } from './leaderboard'
-import { encode, Player, music, trackUrl, type Sound, type Track } from './film'
+import { detectStory } from './story'
+import {
+  encode,
+  listenStory,
+  Player,
+  music,
+  trackUrl,
+  type Sound,
+  type Track,
+} from './film'
 import {
   replayView,
   clearPortraits,
@@ -23,7 +32,18 @@ import {
   portraits,
   type Source,
 } from './market'
-import { clamp, makePlan, num, priceLabel, tape, type Plan } from './model'
+import { auditionTrades } from './sound'
+import { portraitLimit, type Crowd } from './crowd'
+import {
+  clamp,
+  highlightTime,
+  upper,
+  makePlan,
+  num,
+  priceLabel,
+  tape,
+  type Plan,
+} from './model'
 import {
   amount,
   day,
@@ -117,9 +137,7 @@ function poster(p: Plan) {
       .find(
         (i) => p.moments[i] > p.length * 0.35 && p.tape.trades[i].amount > 0
       ) ?? [...p.stars][0]
-  return i == null
-    ? p.length * 0.65
-    : Math.min(p.end - 0.08, p.moments[i] + 0.48)
+  return i == null ? p.length * 0.65 : highlightTime(p, i)
 }
 
 function usePreview(
@@ -161,8 +179,21 @@ function usePreview(
     }
     if (previous.current !== plan) {
       pause()
-      initial.current = true
-      at.current = poster(plan)
+      const old = previous.current
+      if (
+        old?.tape === plan.tape &&
+        old.length === plan.length &&
+        !initial.current
+      ) {
+        if (old.linger !== plan.linger) {
+          const i = upper(old.moments, at.current) - 1
+          if (i >= 0 && at.current < old.end)
+            at.current = highlightTime(plan, i)
+        }
+      } else {
+        initial.current = true
+        at.current = poster(plan)
+      }
       previous.current = plan
     }
     picture.current = new Picture(canvas.current, plan, style)
@@ -332,10 +363,13 @@ function Studio({
   const [theme, setTheme] = useState<Theme>(presets[0])
   const [fps, setFps] = useState(60)
   const [showFeed, setFeed] = useState(true)
+  const [linger, setLinger] = useState(true)
+  const [crowd, setCrowd] = useState<Crowd>('representative')
   const [identities, setIdentities] = useState(true)
   const [sound, setSound] = useState<Sound>({ track: 'score', effects: true })
-  const sample = useRef<HTMLAudioElement>()
-  const [listening, setListening] = useState(false)
+  const sample = useRef<{ pause: () => void }>()
+  const [preview, setPreview] = useState<'music' | 'effects'>()
+  const listening = preview === 'music'
   const [title, setTitle] = useState('')
   const [extra, setExtra] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -365,19 +399,22 @@ function Studio({
     [source, answer]
   )
   const plan = useMemo(
-    () => data && makePlan(data, all ? 20 : Number(cut), all),
-    [data, cut, all]
+    () =>
+      data &&
+      makePlan(data, all ? 20 : Number(cut), all, { linger, crowd, showFeed }),
+    [data, cut, all, linger, crowd, showFeed]
   )
+  const story = useMemo(() => plan && detectStory(plan), [plan])
   const market = source?.market ?? contract
   const trades = data?.trades ?? []
   const style = useMemo(
     () => ({
       theme,
       private: !identities,
-      showFeed: all || showFeed,
+      showFeed,
       title: title.trim().replace(/\s+/g, ' '),
     }),
-    [all, identities, showFeed, title, theme]
+    [identities, showFeed, title, theme]
   )
   const {
     canvas,
@@ -422,7 +459,7 @@ function Studio({
   const stopSample = () => {
     sample.current?.pause()
     sample.current = undefined
-    setListening(false)
+    setPreview(undefined)
   }
   useEffect(
     () => () => {
@@ -431,16 +468,37 @@ function Studio({
     },
     []
   )
-  const listen = () => {
-    if (sample.current) {
-      stopSample()
-      return
+  useEffect(() => {
+    if (sound.track === 'story') {
+      sample.current?.pause()
+      sample.current = undefined
+      setPreview(undefined)
     }
+  }, [plan, sound.track])
+  const listen = () => {
+    stopSample()
+    if (listening) return
     if (sound.track === 'none') return
     pause()
+    if (sound.track === 'story') {
+      if (!plan) return
+      const failed = () => {
+        stopSample()
+        setError(
+          'Could not play this score. Try again or choose a different track.'
+        )
+      }
+      try {
+        sample.current = listenStory(plan, stopSample, failed)
+        setPreview('music')
+      } catch {
+        failed()
+      }
+      return
+    }
     const el = new Audio(trackUrl(sound.track))
     sample.current = el
-    setListening(true)
+    setPreview('music')
     el.onended = () => {
       if (sample.current === el) stopSample()
     }
@@ -450,6 +508,17 @@ function Studio({
         setError('Could not play this soundtrack. Please try again.')
       }
     })
+  }
+  const listenEffects = () => {
+    stopSample()
+    if (preview === 'effects') return
+    pause()
+    try {
+      sample.current = auditionTrades(stopSample)
+      setPreview('effects')
+    } catch {
+      setError('Could not preview the trade sounds in this browser.')
+    }
   }
   const playVideo = () => {
     stopSample()
@@ -689,7 +758,7 @@ function Studio({
                     key={i}
                     disabled={rendering}
                     title={day(trades[i].time)}
-                    onClick={() => seek(plan.moments[i] + 0.45)}
+                    onClick={() => seek(highlightTime(plan, i))}
                   >
                     {amount(trades[i].amount)}
                   </button>
@@ -800,7 +869,7 @@ function Studio({
             {!plan
               ? all
                 ? 'Runtime depends on the number of trades.'
-                : 'Highlights slow down for large trades.'
+                : 'Highlights follow the full market history.'
               : all
               ? 'Every trade gets screen time. ' +
                 clock(plan.length) +
@@ -811,19 +880,65 @@ function Studio({
                 num(plan.feed.length) +
                 ' of ' +
                 num(trades.length) +
-                ' entries. Large trades linger.'
+                ' bet log entries.'
               : 'All trades count toward the replay.'}
           </p>
+          <label className={row}>
+            Linger on large trades
+            <input
+              type="checkbox"
+              className={toggle}
+              checked={linger}
+              onChange={(e) => setLinger(e.target.checked)}
+            />
+          </label>
           <label className={row}>
             Animated bet log
             <input
               type="checkbox"
               className={toggle}
-              disabled={all}
               checked={style.showFeed}
               onChange={(e) => setFeed(e.target.checked)}
             />
           </label>
+          <div>
+            <div className={row}>
+              <span>Trader bubbles</span>
+              <div
+                role="group"
+                aria-label="Trader bubbles"
+                className="bg-canvas-100 flex gap-0.5 rounded-lg p-0.5"
+              >
+                {(['representative', 'all'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={mode === crowd}
+                    onClick={() => setCrowd(mode)}
+                    className={
+                      'rounded-md px-2 py-1.5 text-xs font-medium ' +
+                      (mode === crowd
+                        ? 'bg-canvas-0 text-primary-600 shadow-sm'
+                        : 'text-ink-600 hover:text-ink-900')
+                    }
+                  >
+                    {mode === 'all' ? 'All' : 'Representative'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="text-ink-600 mt-1 text-xs">
+              {crowd === 'all'
+                ? board && !answer
+                  ? 'One bubble per holder on each visible row. Small dots fill in the crowd.'
+                  : 'One bubble per current holder. Large crowds use faces and dots.'
+                : board && !answer
+                ? 'A sample of profiles for each answer.'
+                : 'Up to ' +
+                  portraitLimit(crowd, showFeed, 0) +
+                  ' profiles. Everyone counts toward the totals.'}
+            </p>
+          </div>
           <label className={row}>
             Public names and avatars
             <input
@@ -847,7 +962,9 @@ function Studio({
               >
                 {Object.entries(music).map(([id, name]) => (
                   <option key={id} value={id}>
-                    {name}
+                    {id === 'story' && story
+                      ? 'Story score · ' + story.kind
+                      : name}
                   </option>
                 ))}
               </select>
@@ -856,7 +973,9 @@ function Studio({
               type="button"
               className="border-ink-300 text-primary-600 hover:bg-canvas-100 flex h-[38px] w-24 items-center justify-center gap-1 rounded-lg border font-medium disabled:opacity-40"
               onClick={listen}
-              disabled={sound.track === 'none'}
+              disabled={
+                sound.track === 'none' || (sound.track === 'story' && !plan)
+              }
               aria-label={
                 listening ? 'Stop soundtrack preview' : 'Listen to soundtrack'
               }
@@ -869,18 +988,58 @@ function Studio({
               {listening ? 'Stop' : 'Listen'}
             </button>
           </div>
-          <label className={row}>
-            Trade sounds
-            <input
-              type="checkbox"
-              className={toggle}
-              checked={sound.effects}
-              onChange={(e) => {
-                pause()
-                setSound({ ...sound, effects: e.target.checked })
-              }}
-            />
-          </label>
+          {sound.track === 'story' && (
+            <p className="text-ink-600 text-xs">
+              {!story
+                ? 'Your score will be ready to preview once the trades load.'
+                : story.kind === 'Comeback'
+                ? story.subject +
+                  ' fell from ' +
+                  Math.round(story.high * 100) +
+                  '% to ' +
+                  Math.round(story.low * 100) +
+                  '%. The music lifts when it crosses 50% again at ' +
+                  clock(story.at) +
+                  '.'
+                : story.kind === 'Market pulse'
+                ? 'The rhythm follows trading activity and builds toward the biggest order.'
+                : 'The score follows the biggest odds swing, with a change at ' +
+                  clock(story.at) +
+                  '.'}
+            </p>
+          )}
+          <div className={row}>
+            <label className="flex flex-1 items-center gap-2">
+              Trade sounds
+              <input
+                type="checkbox"
+                className={toggle}
+                checked={sound.effects}
+                onChange={(e) => {
+                  pause()
+                  if (preview === 'effects') stopSample()
+                  setSound({ ...sound, effects: e.target.checked })
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={listenEffects}
+              className="text-primary-600 hover:bg-canvas-100 flex h-7 w-24 items-center justify-center gap-1 rounded-md text-xs font-medium"
+              aria-label={
+                preview === 'effects'
+                  ? 'Stop trade sound preview'
+                  : 'Preview trade sounds'
+              }
+            >
+              {preview === 'effects' ? (
+                <PauseIcon className="h-4 w-4" />
+              ) : (
+                <PlayIcon className="h-4 w-4" />
+              )}
+              {preview === 'effects' ? 'Stop' : 'Preview'}
+            </button>
+          </div>
           <details className="border-ink-200 border-t pt-3">
             <summary className="text-ink-700 cursor-pointer font-medium">
               Customize title and view details
@@ -897,11 +1056,9 @@ function Studio({
             </label>
             <p className="text-ink-600 mt-2 text-xs">
               All times are UTC.{' '}
-              {board
-                ? 'Each profile follows its largest net YES position by shares. NO trades appear in the log. Up to ' +
-                  (identities ? 'seven' : 'five') +
-                  ' profiles fit per row.'
-                : 'Side counts include every account with a net position from public trades. Up to 72 profiles are shown.'}{' '}
+              {board && !answer
+                ? 'Each holder follows their largest positive YES position by shares.'
+                : 'Side counts include every account with a net position from public trades.'}{' '}
               Positions are estimates. Trades at the same instant can share a
               quote.
             </p>
@@ -955,7 +1112,7 @@ function Studio({
                 return (
                   <button
                     key={i}
-                    onClick={() => seek(plan.moments[i] + 0.45)}
+                    onClick={() => seek(highlightTime(plan, i))}
                     className="hover:bg-canvas-100 flex w-full items-center justify-between gap-2 rounded-md py-1.5 text-sm tabular-nums"
                   >
                     <span className="flex min-w-0 items-center gap-2">
