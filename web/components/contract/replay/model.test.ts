@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { defaultSettings, matchesTemplate, replayTemplates } from './templates'
 import { profitAxis, spotlightProfit } from './spotlight-profit'
 import {
   chooseTrader,
@@ -77,6 +78,46 @@ const bet = (id: number, d: Partial<Bet> = {}): Bet => ({
   probBefore: 0.48,
   probAfter: 0.52,
   ...d,
+})
+test('templates open on market history and each selects a distinct, complete layout', () => {
+  const cards = replayTemplates({ board: false, percent: true, match: false })
+  assert.equal(cards[0].settings, defaultSettings)
+  assert.equal(cards.length, 6)
+  for (const item of cards) {
+    assert.deepEqual(
+      cards.filter((choice) => matchesTemplate({ ...item.settings }, choice)),
+      [item]
+    )
+  }
+  const preset = (key: string) => cards.find((t) => t.id === key)!.settings
+  assert.equal(preset('trader').mode, 'spotlight')
+  assert.equal(preset('trader').profitFocus, true)
+  assert.equal(preset('quick').showEvents, false)
+  assert.equal(preset('quick').cut, '20')
+  assert.equal(preset('quick').crowd, 'none')
+  assert.equal(preset('quick').showFeed, false)
+  assert.equal(preset('log').tradeFocus, true)
+  assert.equal(preset('log').showFeed, true)
+  assert.equal(preset('log').crowd, 'none')
+  assert.ok(
+    !cards.some((card) =>
+      matchesTemplate({ ...defaultSettings, cut: 'all' }, card)
+    )
+  )
+})
+test('templates respect ranking, score and percentage capabilities', () => {
+  const match = replayTemplates({ board: true, percent: true, match: true })
+  assert.equal(match[0].name, 'Leaderboard')
+  assert.ok(match.some((card) => card.settings.mode === 'match'))
+  assert.equal(matchesTemplate(defaultSettings, match[0], true), false)
+  const board = replayTemplates({ board: true, percent: true, match: false })
+  assert.ok(!board.some((card) => card.settings.mode === 'match'))
+  const prices = replayTemplates({ board: false, percent: false, match: false })
+  assert.ok(
+    prices.every(({ settings }) =>
+      ['history', 'spotlight'].includes(settings.mode)
+    )
+  )
 })
 test('offer replay on public markets with play-money activity only', () => {
   const q = {

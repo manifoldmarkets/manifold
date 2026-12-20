@@ -6,7 +6,9 @@ The editor is a client-only dynamic import. It reads the active environment’s 
 
 ## Customizing a replay
 
-Click the title or its pencil to rename a replay. Pick a theme, length and switches, then choose **Export MP4**. The total duration includes chart pauses. **Replay mode**, **Replay view**, **Trader bubbles** and **Focus** appear on the main panel when applicable. **Advanced** holds frame rate, event selection, profiles, sound and jump controls. Signed-in creators can switch off the closing credit there. Anonymous mode and guest sessions omit the credit.
+Pick a template, preview it and choose **Export MP4**. **Market story** is the default, called **Leaderboard** on multiple-choice markets. **Quick recap** prioritizes chart history in a 20-second cut. **Trader spotlight** follows one trader’s P&L. **Bet log** makes room for the largest trades. Percentage markets also offer **Crowd conviction** and **Turning points**. On eligible sports matches **Match recap** takes the place of **Turning points** in the gallery. The replay mode selector still offers all supported modes.
+
+Open **Advanced** to rename the replay, choose a trader or answer, customize the theme, length, crowd, chart, events and audio, or adjust export settings. A template sets the mode, theme, cut, crowd, log, emphasis and pauses. Switching templates preserves your title, event edits, trader selection, privacy preferences, credit, sound and frame rate. Whole-market templates return to all answers on a leaderboard. Total runtime includes chart pauses. Signed-in creators can switch off the closing credit. Anonymous mode and guest sessions omit the credit.
 
 The editor opens with a theme preview drawn from the market page while public trades load. Settings survive retries. An answer selected during loading is matched by ID. If it has no executed trades, the editor explains the fallback. Playback starts paused. Export requires the history and either loaded portraits, skipped portraits or anonymous mode. The MP4 encoder loads on demand.
 
@@ -34,7 +36,7 @@ Choose **Manifold**, **Press**, **Midnight** or **Courtside**. Switching themes 
 
 **Trader bubbles** defaults to **All**. Each holder has a persistent identity, with one shared bubble size across both sides or across the visible leaderboard. Portraits blend into colored dots as the crowd grows. A short trail follows each switch. Selling out and re-entering on the opposite side counts as a switch. Buying the opposite outcome while retaining the original net side does not. Very rapid reversals by a single account can queue for up to 160 ms. The replay retimes the trades and, in extreme cases, extends the cut so each crossing gets at least two frames at 30 fps. **Representative** keeps the earlier sampled layout with up to 72 profiles on a two-sided market, or 144 with the log hidden.
 
-On desktop, export sits below the player while controls scroll independently. On mobile, use **Controls** and **Preview** in the header to jump between them. **Trader bubbles** sits below **Length** in every mode.
+On desktop, export sits below the player while controls scroll independently. On mobile, use **Templates** and **Preview** in the header to jump between them. **Trader bubbles** sits below **Length** in every mode.
 
 Choose **Trader bubbles → None** to remove the crowd from the entire film, including the opening and closing cards. In Market history, with **Animated bet log** enabled, choose **Chart** (or **Rankings**) to emphasize the market or **Bet log** for up to six visible trades. The editor still loads portraits for visible trades. Hide the log as well for a full-height chart. Trader spotlight still uses the selected trader’s profile. On two- and three-answer leaderboards, each answer gets its own full-width price history. Larger boards use a small price chart beside each answer.
 

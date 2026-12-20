@@ -15,6 +15,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Button } from 'web/components/buttons/button'
 import { TraderChooser, useTrader } from './trader-chooser'
+import { TemplatePicker } from './template-picker'
+import {
+  defaultSettings,
+  replayTemplates,
+  type ReplaySettings,
+  type ReplayTemplate,
+} from './templates'
 import {
   modes,
   hasMatch,
@@ -165,7 +172,7 @@ export default function ReplayEditor({
             else controls.current?.scrollIntoView({ block: 'start' })
           }}
         >
-          {showPreviewLink ? 'Preview' : 'Controls'}
+          {showPreviewLink ? 'Preview' : 'Templates'}
         </button>
       </div>
       <div
@@ -428,6 +435,11 @@ function usePreview(
     playing,
     play,
     seek,
+    resetPreview: () => {
+      pause()
+      previous.current = undefined
+      initial.current = true
+    },
   }
 }
 
@@ -607,7 +619,20 @@ function Studio({
   const board = source
     ? !!source.data.book
     : contract.outcomeType === 'MULTIPLE_CHOICE' && options.length > 1
-  const [mode, setMode] = useState<ReplayMode>('history')
+  const [settings, setSettings] = useState<ReplaySettings>(defaultSettings)
+  const {
+    mode,
+    cut,
+    theme,
+    showFeed,
+    linger,
+    showEvents,
+    crowd,
+    tradeFocus,
+    profitFocus,
+  } = settings
+  const adjust = (patch: Partial<ReplaySettings>) =>
+    setSettings((current) => ({ ...current, ...patch }))
   const canMatch =
     source && hasMatch(source.market, notes ?? [], source.data.loaded)
   const active: ReplayMode =
@@ -622,19 +647,11 @@ function Studio({
     single
   )
   const answer = view.answer?.id ?? ''
-  const [cut, setCut] = useState('37')
-  const [theme, setTheme] = useState<Theme>(presets[0])
   const [fps, setFps] = useState(60)
-  const [showFeed, setFeed] = useState(true)
-  const [linger, setLinger] = useState(true)
   const [smooth, setSmooth] = useState(true)
-  const [showEvents, setShowEvents] = useState(true)
   const [hidden, setHidden] = useState<Set<number>>(new Set())
   const [captions, setCaptions] = useState<Record<number, string>>({})
-  const [crowd, setCrowd] = useState<Crowd>('all')
-  const [tradeFocus, setTradeFocus] = useState(false)
   const [showLastTrade, setShowLastTrade] = useState(false)
-  const [profitFocus, setProfitFocus] = useState(false)
   const showPeople = crowd !== 'none' || showFeed || active === 'spotlight'
   const [identities, setIdentities] = useState(true)
   const [enlargeSwitches, setEnlargeSwitches] = useState(true)
@@ -794,6 +811,7 @@ function Studio({
     playing,
     play,
     seek,
+    resetPreview,
   } = usePreview(plan, style, sound, setError)
   const previewAt = (time: number) => {
     stopSample()
@@ -901,6 +919,20 @@ function Studio({
     } catch {
       setError('Could not preview the trade sounds in this browser.')
     }
+  }
+  const templates = replayTemplates({
+    board,
+    percent: hasPercent(market),
+    match: !!canMatch,
+  })
+  const chooseTemplate = ({ settings: next }: ReplayTemplate) => {
+    if (settings === next && !(board && next.mode === 'history' && requested))
+      return
+    stopSample()
+    resetPreview()
+    setExtra(false)
+    if (board && next.mode === 'history') setAnswer(undefined)
+    setSettings(next)
   }
   const playVideo = () => {
     stopSample()
@@ -1162,51 +1194,12 @@ function Studio({
           className="min-w-0 scroll-mt-1 space-y-4 md:space-y-3"
         >
           <div>
-            <label className="hover:bg-canvas-100 focus-within:ring-primary-400 group relative -mx-1 grid cursor-text rounded-lg px-1 py-1 pr-7 text-lg font-semibold leading-snug tracking-tight focus-within:ring-2">
-              <span
-                aria-hidden
-                className="invisible col-start-1 row-start-1 whitespace-pre-wrap break-words"
-              >
-                {(title || market.question) + ' '}
-              </span>
-              {hasFlag(title || market.question) && (
-                <span
-                  aria-hidden
-                  className="text-ink-1000 pointer-events-none col-start-1 row-start-1 break-words group-focus-within:invisible"
-                >
-                  <FlagLabel value={title || market.question} flags={flags} />
-                </span>
-              )}
-              <textarea
-                aria-label="Replay title"
-                className={
-                  'text-ink-1000 placeholder:text-ink-500 col-start-1 row-start-1 h-full min-w-0 resize-none overflow-hidden border-0 bg-transparent p-0 text-lg font-semibold leading-snug tracking-tight focus:ring-0' +
-                  (hasFlag(title || market.question)
-                    ? ' opacity-0 focus:opacity-100'
-                    : '')
-                }
-                rows={1}
-                maxLength={160}
-                value={title}
-                placeholder={market.question}
-                onChange={(e) =>
-                  setTitle(e.target.value.replace(/[\n\r]+/g, ' '))
-                }
-                onBlur={() => {
-                  if (!title.trim()) setTitle(market.question)
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                    e.preventDefault()
-                    e.currentTarget.blur()
-                  }
-                }}
-              />
-              <PencilIcon
-                aria-hidden
-                className="text-ink-400 group-hover:text-primary-600 pointer-events-none absolute right-1.5 top-2 h-4 w-4"
-              />
-            </label>
+            <div
+              className="text-ink-1000 line-clamp-2 break-words text-lg font-semibold leading-snug tracking-tight"
+              title={style.title || market.question}
+            >
+              <FlagLabel value={style.title || market.question} flags={flags} />
+            </div>
             <div className="text-ink-500 mt-0.5 text-xs">
               {plan ? (
                 <>
@@ -1218,205 +1211,17 @@ function Studio({
                   {trades.length === 1 ? 'trade' : 'trades'}
                 </>
               ) : (
-                'Customize your replay while the trades load.'
+                'Pick a template while the trades load.'
               )}
             </div>
           </div>
-          <div className="space-y-2">
-            <label className={row + ' font-medium'}>
-              Replay mode
-              <select
-                aria-label="Replay mode"
-                value={active}
-                className={
-                  field + ' !mt-0 min-h-[40px] max-w-[65%] truncate !pr-8'
-                }
-                onChange={(e) => {
-                  setMode(e.target.value as ReplayMode)
-                  setExtra(false)
-                }}
-              >
-                {(Object.keys(modes) as ReplayMode[])
-                  .filter((key) =>
-                    key === 'match'
-                      ? canMatch
-                      : key === 'turns' || key === 'conviction'
-                      ? hasPercent(market)
-                      : true
-                  )
-                  .map((key) => (
-                    <option value={key} key={key}>
-                      {modes[key]}
-                    </option>
-                  ))}
-              </select>
-            </label>
-            {active === 'spotlight' && (
-              <TraderChooser
-                trader={trader}
-                username={username}
-                viewSwitch={
-                  crowd !== 'none' && switchAt != null && plan
-                    ? () => previewAt(filmTime(plan, switchAt))
-                    : undefined
-                }
-              />
-            )}
-            {active === 'turns' && (
-              <p className="text-ink-600 text-xs">
-                {data && !turns.length
-                  ? 'No distinct price swings in this history. Showing the full chart.'
-                  : 'Zoom in on the largest moves within 48 hours.'}
-              </p>
-            )}
-            {active === 'conviction' && (
-              <p className="text-ink-600 text-xs">
-                Compare the YES price with the share of holders on YES. Each
-                trader counts once.
-              </p>
-            )}
-            {active === 'match' && (
-              <p className="text-ink-600 text-xs">
-                Scores follow recorded goals and VAR. Elapsed time includes
-                breaks and starts at scheduled kickoff.
-              </p>
-            )}
-            {!whole && options.length > 0 && (
-              <label className={row + ' font-medium'}>
-                {board ? 'Replay view' : 'Follow an answer'}
-                <select
-                  aria-label={board ? 'Replay view' : 'Follow an answer'}
-                  value={answer}
-                  onChange={(e) => {
-                    setAnswer(e.target.value)
-                    setExtra(false)
-                  }}
-                  className={
-                    field + ' !mt-0 min-h-[40px] max-w-[65%] truncate !pr-8'
-                  }
-                >
-                  {board && !single && (
-                    <option value="">All answers · Leaderboard</option>
-                  )}
-                  {options.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {plainLabel(a.text)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {source && view.unavailable && (
-              <p role="status" className="text-ink-600 text-xs">
-                No public trades for that answer. Showing{' '}
-                {view.answer?.text ?? 'all answers'} instead.
-              </p>
-            )}
-            {!whole && !single && board && pendingAnswers.length > capacity && (
-              <p className="text-ink-600 text-xs">
-                All {pendingAnswers.length} answers are ranked. The top three
-                stay on screen while the other ranks rotate.
-              </p>
-            )}
-          </div>
-          <ThemePicker theme={theme} onChange={setTheme} />
-          <ReplayChoices
-            label="Length"
-            hint={plan ? clock(plan.length) + ' total' : undefined}
-            value={cut}
-            change={(v) => {
-              if (cut !== v) {
-                setExtra(false)
-                setCut(v)
-              }
-            }}
-            options={[
-              ['20', '20s'],
-              ['37', '37s'],
-              ['60', '60s'],
-              ['all', 'Every trade'],
-            ]}
+          <TemplatePicker
+            choices={templates}
+            settings={settings}
+            board={board}
+            singleAnswer={board && !!answer}
+            choose={chooseTemplate}
           />
-          {plan && plan.length > 150 && (
-            <p className="text-ink-600 text-xs">
-              This replay saves directly to disk.
-            </p>
-          )}
-          <ReplayChoices<Crowd>
-            label="Trader bubbles"
-            hint={
-              crowd === 'none'
-                ? active === 'history' && showFeed && tradeFocus
-                  ? 'Larger bet log'
-                  : board && !answer && active === 'history'
-                  ? 'Larger rankings'
-                  : 'Larger chart'
-                : crowd === 'all'
-                ? 'One per holder'
-                : board && !answer
-                ? 'Sample per answer'
-                : 'Up to ' + portraitLimit(showFeed) + ' profiles'
-            }
-            value={crowd}
-            change={setCrowd}
-            options={[
-              ['none', 'None'],
-              ['representative', 'Representative'],
-              ['all', 'All'],
-            ]}
-          />
-          {active === 'history' && crowd === 'none' && showFeed && (
-            <ReplayChoices<'odds' | 'trades'>
-              label="Focus"
-              value={tradeFocus ? 'trades' : 'odds'}
-              change={(v) => setTradeFocus(v === 'trades')}
-              options={[
-                ['odds', board && !answer ? 'Rankings' : 'Chart'],
-                ['trades', 'Bet log'],
-              ]}
-            />
-          )}
-          <div className="border-ink-200 divide-ink-100 divide-y border-y py-0.5">
-            {active === 'spotlight' && (
-              <Setting
-                label="Make P&L the main chart"
-                on={profitFocus}
-                setOn={setProfitFocus}
-              />
-            )}
-            {hasPercent(market) && (
-              <Setting label="% smoothing" on={smooth} setOn={setSmooth} />
-            )}
-            <Setting
-              label="Linger on large trades"
-              on={linger}
-              setOn={setLinger}
-            />
-            <Setting label="Animated bet log" on={showFeed} setOn={setFeed} />
-            {data?.status === 'Resolved' && !data.book && plan && (
-              <Setting
-                label="Show last traded price"
-                on={showLastTrade}
-                setOn={setShowLastTrade}
-                action={{
-                  text: 'View result',
-                  onClick: () => previewAt(plan.length - 1.5),
-                }}
-              />
-            )}
-            {!!events.length && (
-              <Setting
-                label="Pause for chart events"
-                on={showEvents}
-                setOn={setShowEvents}
-                hint={
-                  showEvents && selectedEvents.length
-                    ? '+' + selectedEvents.length + 's'
-                    : undefined
-                }
-              />
-            )}
-          </div>
           {notes === null && (
             <p role="status" className="text-ink-600 text-xs">
               Chart events couldn't load. Reopen the editor to retry, or export
@@ -1442,6 +1247,264 @@ function Studio({
               />
             </summary>
             <div className="mt-3 space-y-3">
+              <div>
+                <div className="text-ink-600 mb-1 text-xs font-medium">
+                  Replay title
+                </div>
+                <label className="hover:bg-canvas-100 focus-within:ring-primary-400 group relative -mx-1 grid cursor-text rounded-lg px-1 py-1 pr-7 text-lg font-semibold leading-snug tracking-tight focus-within:ring-2">
+                  <span
+                    aria-hidden
+                    className="invisible col-start-1 row-start-1 whitespace-pre-wrap break-words"
+                  >
+                    {(title || market.question) + ' '}
+                  </span>
+                  {hasFlag(title || market.question) && (
+                    <span
+                      aria-hidden
+                      className="text-ink-1000 pointer-events-none col-start-1 row-start-1 break-words group-focus-within:invisible"
+                    >
+                      <FlagLabel
+                        value={title || market.question}
+                        flags={flags}
+                      />
+                    </span>
+                  )}
+                  <textarea
+                    aria-label="Replay title"
+                    className={
+                      'text-ink-1000 placeholder:text-ink-500 col-start-1 row-start-1 h-full min-w-0 resize-none overflow-hidden border-0 bg-transparent p-0 text-lg font-semibold leading-snug tracking-tight focus:ring-0' +
+                      (hasFlag(title || market.question)
+                        ? ' opacity-0 focus:opacity-100'
+                        : '')
+                    }
+                    rows={1}
+                    maxLength={160}
+                    value={title}
+                    placeholder={market.question}
+                    onChange={(e) =>
+                      setTitle(e.target.value.replace(/[\n\r]+/g, ' '))
+                    }
+                    onBlur={() => {
+                      if (!title.trim()) setTitle(market.question)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault()
+                        e.currentTarget.blur()
+                      }
+                    }}
+                  />
+                  <PencilIcon
+                    aria-hidden
+                    className="text-ink-400 group-hover:text-primary-600 pointer-events-none absolute right-1.5 top-2 h-4 w-4"
+                  />
+                </label>
+              </div>
+              <div className="space-y-2">
+                <label className={row + ' font-medium'}>
+                  Replay mode
+                  <select
+                    aria-label="Replay mode"
+                    value={active}
+                    className={
+                      field + ' !mt-0 min-h-[40px] max-w-[65%] truncate !pr-8'
+                    }
+                    onChange={(e) => {
+                      adjust({ mode: e.target.value as ReplayMode })
+                      setExtra(false)
+                    }}
+                  >
+                    {(Object.keys(modes) as ReplayMode[])
+                      .filter((key) =>
+                        key === 'match'
+                          ? canMatch
+                          : key === 'turns' || key === 'conviction'
+                          ? hasPercent(market)
+                          : true
+                      )
+                      .map((key) => (
+                        <option value={key} key={key}>
+                          {modes[key]}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                {active === 'spotlight' && (
+                  <TraderChooser
+                    trader={trader}
+                    username={username}
+                    viewSwitch={
+                      crowd !== 'none' && switchAt != null && plan
+                        ? () => previewAt(filmTime(plan, switchAt))
+                        : undefined
+                    }
+                  />
+                )}
+                {active === 'turns' && (
+                  <p className="text-ink-600 text-xs">
+                    {data && !turns.length
+                      ? 'No distinct price swings in this history. Showing the full chart.'
+                      : 'Zoom in on the largest moves within 48 hours.'}
+                  </p>
+                )}
+                {active === 'conviction' && (
+                  <p className="text-ink-600 text-xs">
+                    Compare the YES price with the share of holders on YES. Each
+                    trader counts once.
+                  </p>
+                )}
+                {active === 'match' && (
+                  <p className="text-ink-600 text-xs">
+                    Scores follow recorded goals and VAR. Elapsed time includes
+                    breaks and starts at scheduled kickoff.
+                  </p>
+                )}
+                {!whole && options.length > 0 && (
+                  <label className={row + ' font-medium'}>
+                    {board ? 'Replay view' : 'Follow an answer'}
+                    <select
+                      aria-label={board ? 'Replay view' : 'Follow an answer'}
+                      value={answer}
+                      onChange={(e) => {
+                        setAnswer(e.target.value)
+                        setExtra(false)
+                      }}
+                      className={
+                        field + ' !mt-0 min-h-[40px] max-w-[65%] truncate !pr-8'
+                      }
+                    >
+                      {board && !single && (
+                        <option value="">All answers · Leaderboard</option>
+                      )}
+                      {options.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {plainLabel(a.text)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {source && view.unavailable && (
+                  <p role="status" className="text-ink-600 text-xs">
+                    No public trades for that answer. Showing{' '}
+                    {view.answer?.text ?? 'all answers'} instead.
+                  </p>
+                )}
+                {!whole &&
+                  !single &&
+                  board &&
+                  pendingAnswers.length > capacity && (
+                    <p className="text-ink-600 text-xs">
+                      All {pendingAnswers.length} answers are ranked. The top
+                      three stay on screen while the other ranks rotate.
+                    </p>
+                  )}
+              </div>
+              <ThemePicker
+                theme={theme}
+                onChange={(theme) => adjust({ theme })}
+              />
+              <ReplayChoices
+                label="Length"
+                hint={plan ? clock(plan.length) + ' total' : undefined}
+                value={cut}
+                change={(v) => {
+                  if (cut !== v) {
+                    setExtra(false)
+                    adjust({ cut: v })
+                  }
+                }}
+                options={[
+                  ['20', '20s'],
+                  ['37', '37s'],
+                  ['60', '60s'],
+                  ['all', 'Every trade'],
+                ]}
+              />
+              {plan && plan.length > 150 && (
+                <p className="text-ink-600 text-xs">
+                  This replay saves directly to disk.
+                </p>
+              )}
+              <ReplayChoices<Crowd>
+                label="Trader bubbles"
+                hint={
+                  crowd === 'none'
+                    ? active === 'history' && showFeed && tradeFocus
+                      ? 'Larger bet log'
+                      : board && !answer && active === 'history'
+                      ? 'Larger rankings'
+                      : 'Larger chart'
+                    : crowd === 'all'
+                    ? 'One per holder'
+                    : board && !answer
+                    ? 'Sample per answer'
+                    : 'Up to ' + portraitLimit(showFeed) + ' profiles'
+                }
+                value={crowd}
+                change={(crowd) => adjust({ crowd })}
+                options={[
+                  ['none', 'None'],
+                  ['representative', 'Representative'],
+                  ['all', 'All'],
+                ]}
+              />
+              {active === 'history' && crowd === 'none' && showFeed && (
+                <ReplayChoices<'odds' | 'trades'>
+                  label="Focus"
+                  value={tradeFocus ? 'trades' : 'odds'}
+                  change={(v) => adjust({ tradeFocus: v === 'trades' })}
+                  options={[
+                    ['odds', board && !answer ? 'Rankings' : 'Chart'],
+                    ['trades', 'Bet log'],
+                  ]}
+                />
+              )}
+              <div className="border-ink-200 divide-ink-100 divide-y border-y py-0.5">
+                {active === 'spotlight' && (
+                  <Setting
+                    label="Make P&L the main chart"
+                    on={profitFocus}
+                    setOn={(profitFocus) => adjust({ profitFocus })}
+                  />
+                )}
+                {hasPercent(market) && (
+                  <Setting label="% smoothing" on={smooth} setOn={setSmooth} />
+                )}
+                <Setting
+                  label="Linger on large trades"
+                  on={linger}
+                  setOn={(linger) => adjust({ linger })}
+                />
+                <Setting
+                  label="Animated bet log"
+                  on={showFeed}
+                  setOn={(showFeed) => adjust({ showFeed })}
+                />
+                {data?.status === 'Resolved' && !data.book && plan && (
+                  <Setting
+                    label="Show last traded price"
+                    on={showLastTrade}
+                    setOn={setShowLastTrade}
+                    action={{
+                      text: 'View result',
+                      onClick: () => previewAt(plan.length - 1.5),
+                    }}
+                  />
+                )}
+                {!!events.length && (
+                  <Setting
+                    label="Pause for chart events"
+                    on={showEvents}
+                    setOn={(showEvents) => adjust({ showEvents })}
+                    hint={
+                      showEvents && selectedEvents.length
+                        ? '+' + selectedEvents.length + 's'
+                        : undefined
+                    }
+                  />
+                )}
+              </div>
               <label className="flex items-center justify-between gap-3 font-medium">
                 Frame rate
                 <select
