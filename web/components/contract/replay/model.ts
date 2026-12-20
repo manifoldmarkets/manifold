@@ -5,6 +5,7 @@ import {
   type Point,
   type Snapshot,
 } from './crowd'
+import { scanMoves, storyWeights, type Move } from './replay-stories'
 import type { ChartTimeline } from './chart-events'
 import type { Bet as MarketBet } from 'common/bet'
 import { holderTracks, timeCrossings, type Holders } from './holders'
@@ -25,6 +26,8 @@ export type Answer = {
   resolutionTime?: number
 }
 export type Market = {
+  sportsStartTimestamp?: string
+  sportsEventId?: string
   id: string
   uniqueBettorCount?: number
   addAnswersMode?: string
@@ -176,31 +179,16 @@ export function turningPoint(t: Tape): Swing | undefined {
     t.market.outcomeType === 'STONK'
   )
     return
-  const mins: number[] = [],
-    maxs: number[] = []
-  let l = 0,
-    h = 0,
-    best = 0.199999,
+  let best = 0.199999,
     from = -1,
     to = -1
-  for (let j = 0; j < a.length; j++) {
-    const oldest = a[j].time - 48 * 3600000
-    while (l < mins.length && a[mins[l]].time < oldest) l++
-    while (h < maxs.length && a[maxs[h]].time < oldest) h++
-    for (const k of [mins[l], maxs[h]]) {
-      if (k === undefined || a[k].time === a[j].time) continue
-      const delta = Math.abs(a[k].price - a[j].price)
-      if (delta > best) {
-        best = delta
-        from = k
-        to = j
-      }
+  scanMoves(a, (lo, hi, delta) => {
+    if (delta > best) {
+      best = delta
+      from = lo
+      to = hi
     }
-    while (mins.length > l && a[mins.at(-1)!].price > a[j].price) mins.pop()
-    while (maxs.length > h && a[maxs.at(-1)!].price < a[j].price) maxs.pop()
-    mins.push(j)
-    maxs.push(j)
-  }
+  })
   if (from < 0) return
   const seconds = (a[to].time - a[from].time) / 1000
   const n =
@@ -217,7 +205,7 @@ export function totalTraders(t: Tape) {
   const n = t.market.uniqueBettorCount
   return (!t.answer || versus(t.market)) && valid(n) && n > 0 ? n : t.count
 }
-function versus(m: Market) {
+export function versus(m: Market) {
   return (
     m.outcomeType === 'MULTIPLE_CHOICE' &&
     m.answers?.length === 2 &&
@@ -305,7 +293,9 @@ export function hasBoard(m: Market) {
 export function tape(m: Market, all: Bet[], a?: Answer): Tape {
   assertMarket(m)
   const book: Book | undefined =
-    !a && hasBoard(m)
+    // Numeric and date markets normally follow one bucket. A spotlight
+    // without an answer follows that account through every traded bucket.
+    !a && (m.answers?.length ?? 0) > 1
       ? {
           answers: m.answers!,
           opening: new Map(),
@@ -475,11 +465,15 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
   }
 }
 export type ReplayOptions = {
+  turns?: Move[]
+  trader?: string
+  matchStart?: number
   linger?: boolean
   crowd?: Crowd
   showFeed?: boolean
 }
 export type Plan = {
+  trader?: string
   chart?: ChartTimeline
   crowd: Crowd
   showFeed: boolean
@@ -628,13 +622,17 @@ export function makePlan(
   all = false,
   {
     linger = true,
+    turns = [],
+    trader,
+    matchStart,
     crowd = 'representative',
     showFeed = true,
   }: ReplayOptions = {}
 ): Plan {
   const ts = t.trades,
     n = ts.length,
-    swing = turningPoint(t)
+    swing =
+      trader || turns.length || matchStart != null ? undefined : turningPoint(t)
   if (!valid(seconds) || seconds < 12 || !n)
     throw Error('Choose a longer film and a market with trades.')
   const start = 2.7
@@ -652,6 +650,7 @@ export function makePlan(
         (e.movement ?? Math.abs(e.price - (ts[k - 1]?.price ?? t.open))) * 38
       )
   )
+  if (!all) storyWeights(t, weight, turns, trader, matchStart)
   const raw = weight.reduce((a, b) => a + b, 0)
   if (swing && !all) {
     const { from, to } = swing
@@ -665,7 +664,10 @@ export function makePlan(
   }
   const sum = weight.reduce((a, b) => a + b, 0),
     mag = (i: number) => Math.abs(ts[i].amount)
-  const ranked = ts.map((e, i) => i).sort((a, b) => mag(b) - mag(a))
+  const ranked = ts
+    .map((e, i) => i)
+    .filter((i) => !trader || ts[i].uid === trader)
+    .sort((a, b) => mag(b) - mag(a))
   // The full tape can afford more holds. Reserve at least one complete
   // rendered frame for every execution, including in the densest burst.
   const stars = new Set<number>()
@@ -701,12 +703,24 @@ export function makePlan(
       )
   const pause =
     swing && !all && linger ? Math.min(0.7, (end - start) * 0.052) : 0
-  const flex = end - start - 0.73 - hold * stars.size - fixed * n - pause * 2
+  const finish = new Set(turns.map((v) => v.to))
+  const holdMove = all
+    ? 0
+    : Math.min(0.97, ((end - start) * 0.18) / Math.max(1, finish.size))
+  const flex =
+    end -
+    start -
+    0.73 -
+    hold * stars.size -
+    fixed * n -
+    pause * 2 -
+    holdMove * finish.size
   let clock = start
   const moments = weight.map((w, i) => {
     clock += (w * flex) / sum + fixed
     const s = clock
     if (stars.has(i)) clock += hold
+    if (finish.has(i)) clock += holdMove
     if (swing && (i === swing.from || i === swing.to)) clock += pause
     return s
   })
@@ -749,6 +763,10 @@ export function makePlan(
   }
   const feed: number[] = []
   for (let i = 0; i < n; i++) {
+    if (trader) {
+      if (ts[i].uid === trader) feed.push(i)
+      continue
+    }
     const old = feed.at(-1)
     if (all || old === undefined || moments[i] - moments[old] > 0.144)
       feed.push(i)
@@ -834,6 +852,7 @@ export function makePlan(
     ]
     return {
       tape: t,
+      trader,
       holders,
       crowd,
       linger,
@@ -856,6 +875,7 @@ export function makePlan(
   if (cast)
     return {
       tape: t,
+      trader,
       holders,
       crowd,
       linger,
@@ -906,6 +926,7 @@ export function makePlan(
   }
   return {
     tape: t,
+    trader,
     crowd,
     linger,
     showFeed,

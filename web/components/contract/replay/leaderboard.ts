@@ -10,14 +10,15 @@ export type Book = {
   matchup: boolean
 }
 
-// Sample at most one quote per horizontal pixel per answer. These histories
-// travel with their answer through rank changes and hidden leaderboard pages.
+// Small leaderboard trails only need one point per pixel. Full-width stories
+// also read the exact odds at arbitrary timestamps, so keep those quotes.
 export function answerTrails(
   book: Book,
   trades: Trade[],
   moments: number[],
   start: number,
-  end: number
+  end: number,
+  precise = false
 ) {
   const paths = new Map<string, [number, number][]>()
   const put = (id: string, at: number, price: number) => {
@@ -28,6 +29,7 @@ export function answerTrails(
     }
     const bucket = Math.floor((250 * (at - start)) / (end - start))
     if (
+      !precise &&
       line.length &&
       Math.floor((250 * (line.at(-1)![0] - start)) / (end - start)) === bucket
     )

@@ -18,6 +18,14 @@ import {
   type ChartEvent,
   type ChartTimeline,
 } from './chart-events'
+import { eventLines } from './event-lines'
+import { StoryPicture } from './story-picture'
+import {
+  goalReversals,
+  modes,
+  type Move,
+  type ReplayMode,
+} from './replay-stories'
 import { day, formatTime, zone } from './pacific'
 import { bounds } from './crowd'
 import { crossingRadius } from './holders'
@@ -55,6 +63,11 @@ export const amount = (v: number) =>
         maximumFractionDigits: Math.abs(v) < 10 ? 2 : 0,
       })
 export type Style = {
+  mode?: ReplayMode
+  profit?: number
+  turns?: Move[]
+  markers?: ChartEvent[]
+  scores?: ChartEvent[]
   flags?: FlagImages
   noBubbles?: boolean
   tradeFocus?: boolean
@@ -328,8 +341,12 @@ export class ReplayArt {
 export class Picture extends ReplayArt {
   p: Plan
   readonly length: number
+  private feature?: StoryPicture
+  readonly markers: ChartEvent[]
   private chart?: ChartTimeline
   private event?: ChartEvent
+  reversedAt: Map<number, number>
+  private markerTimes: number[]
   private elapsed = 0
   private readout?: (t: number) => number
   private path: Plan['path']
@@ -348,13 +365,16 @@ export class Picture extends ReplayArt {
     super(canvas, style)
     this.length = plan.length
     this.chart = plan.chart
+    this.markers = style.markers ?? plan.chart?.events ?? []
+    this.markerTimes = this.markers.map((e) => e.cursor)
+    this.reversedAt = goalReversals(style.scores ?? this.markers)
     const p = plan.chart?.base ?? plan
     this.p = p
     if (style.smooth && !p.board) this.readout = readableOdds(p, this.chart)
     this.path = p.path
-    if (this.chart && !p.board) {
+    if (this.markers.length && !p.board) {
       this.path = [...p.path]
-      for (const e of this.chart.events)
+      for (const e of this.markers)
         if (e.price != null)
           this.path.push([(e.cursor - p.start) / (p.end - p.start), e.price])
       this.path.sort((a, b) => a[0] - b[0])
@@ -365,8 +385,11 @@ export class Picture extends ReplayArt {
         p.tape.trades,
         p.moments,
         p.start,
-        p.end
+        p.end,
+        style.mode === 'match' || style.mode === 'spotlight'
       )
+    if (style.mode && style.mode !== 'history')
+      this.feature = new StoryPicture(this)
     this.boardT = p.board?.map((s) => s.at) ?? []
     for (const a of p.tape.market.answers ?? [])
       this.labels.set(a.id, answerLabel(a))
@@ -398,15 +421,16 @@ export class Picture extends ReplayArt {
   face(id: string, x: number, y: number, r: number) {
     if (!(r > 1)) return
     const src = this.style.private ? undefined : cache.get(id)?.img
-    const tag = String(this.style.private) + id
+    const tag = this.handle(id) + ':' + id
     const small = r < 24
     const store = small ? this.smallDiscs : this.discs
     let disc = store.get(tag)
     if (!disc || disc.im !== src) {
       const d = document.createElement('canvas')
-      d.width = d.height = small ? 54 : 216
+      const scale = small ? 0.25 : id === this.p.trader ? 2 : 1
+      d.width = d.height = 216 * scale
       const c = d.getContext('2d')!
-      if (small) c.scale(0.25, 0.25)
+      c.scale(scale, scale)
       c.translate(108, 103)
       c.beginPath()
       c.arc(0, 0, 84, 0, tau)
@@ -482,7 +506,7 @@ export class Picture extends ReplayArt {
       { market: m, answer: a, resolution } = p.tape
     const c = this.c,
       head = this.style.title || m.question
-    const swing = closing ? undefined : p.swing,
+    const swing = closing || this.feature ? undefined : p.swing,
       ts = p.tape.trades,
       dt = t - (closing ? p.end : 0)
     const from = swing ? ts[swing.from].price : p.tape.open,
@@ -506,8 +530,12 @@ export class Picture extends ReplayArt {
     const count = totalTraders(p.tape)
     const ids = p.selected.slice(0, 23),
       y = a ? 718 : 691
-    const mt = closing ? p.tape.trades.at(-1)!.time : p.tape.trades[0].time
     this.heading(head, a?.text)
+    if (this.feature?.cover(closing, dt)) {
+      if (closing) this.credit()
+      return
+    }
+    const mt = closing ? p.tape.trades.at(-1)!.time : p.tape.trades[0].time
     const orbit = (front: boolean) => {
       ids.forEach((id, i) => {
         const angle = (i / ids.length) * tau + 0.37 * dt + 0.31
@@ -615,7 +643,11 @@ export class Picture extends ReplayArt {
         927
       )
       this.cap(
-        book ? 'Watch the rankings change' : 'Watch the market move',
+        this.feature && this.style.mode
+          ? modes[this.style.mode]
+          : book
+          ? 'Watch the rankings change'
+          : 'Watch the market move',
         540,
         1280,
         26,
@@ -680,31 +712,34 @@ export class Picture extends ReplayArt {
         'center',
         933
       )
-      const credit = !this.style.private && this.style.credit
-      if (credit)
-        this.text(
-          'Replay by @' + credit,
-          540,
-          1233,
-          34,
-          this.colors.ink,
-          545,
-          'center',
-          885
-        )
-      const baseline = credit ? 1304 : 1283
-      this.mark(304, baseline - 18, 65, this.colors.accent)
-      this.text(
-        'manifold.markets',
-        567,
-        baseline,
-        54,
-        this.colors.accent,
-        651,
-        'center',
-        443
-      )
+      this.credit()
     }
+  }
+  credit() {
+    const credit = !this.style.private && this.style.credit
+    if (credit)
+      this.text(
+        'Replay by @' + credit,
+        540,
+        1233,
+        34,
+        this.colors.ink,
+        545,
+        'center',
+        885
+      )
+    const baseline = credit ? 1304 : 1283
+    this.mark(304, baseline - 18, 65, this.colors.accent)
+    this.text(
+      'manifold.markets',
+      567,
+      baseline,
+      54,
+      this.colors.accent,
+      651,
+      'center',
+      443
+    )
   }
   signature(y: number, caption?: string) {
     const { accent, slate } = this.colors
@@ -789,7 +824,16 @@ export class Picture extends ReplayArt {
     path.lineTo(x0, y0)
     path.closePath()
     c.fill(path)
-    for (const e of this.chart?.events ?? []) {
+    eventLines(
+      this,
+      t,
+      y0 - height,
+      y0,
+      x0,
+      x1,
+      (at) => x0 + ((x1 - x0) * (at - p.start)) / (p.end - p.start)
+    )
+    for (const e of this.markers) {
       if (e.cursor > t) break
       if (e.price == null) continue
       const px = x0 + ((x1 - x0) * (e.cursor - p.start)) / (p.end - p.start)
@@ -1094,7 +1138,11 @@ export class Picture extends ReplayArt {
       })
     } else
       this.cap(
-        p.feed.length < ts.length ? 'Selected trades' : 'Bet log',
+        p.trader
+          ? 'Trader activity'
+          : p.feed.length < ts.length
+          ? 'Selected trades'
+          : 'Bet log',
         589,
         958,
         23,
@@ -1102,7 +1150,9 @@ export class Picture extends ReplayArt {
         'center',
         315
       )
-    const count = num(idx + 1) + ' / ' + num(ts.length)
+    const count = p.trader
+      ? num(j + 1) + ' / ' + num(p.feed.length)
+      : num(idx + 1) + ' / ' + num(ts.length)
     this.text(count, 1012, 961, 33, this.colors.ink, 565, 'right', 217)
     c.beginPath()
     c.rect(45, 982, 982, 270 + offset)
@@ -1156,8 +1206,10 @@ export class Picture extends ReplayArt {
         2.25
       )
     }
-    for (const event of this.chart?.events ?? []) {
+    for (const event of this.markers) {
       const px = 67 + (945 * (event.cursor - p.start)) / (p.end - p.start)
+      if (event.cursor <= t)
+        this.line(px, y - 43, px, y + 4, this.colors.ink + '9a', 2.3)
       this.dot(
         px,
         y + 12,
@@ -1171,27 +1223,33 @@ export class Picture extends ReplayArt {
   eventCard(e: ChartEvent) {
     const { paper, accent } = this.colors
     const { elapsed } = this
-    const opacity = ease(Math.min(elapsed / 0.11, (1 - elapsed) / 0.09))
+    // The underlying log must be completely covered before any note text
+    // appears, including when the pause ends or the film is scrubbed.
+    const edge = Math.min(elapsed, 1 - elapsed)
+    const backdrop = ease(edge / 0.065)
+    const opacity = ease((edge - 0.065) / 0.095)
     const caption = this.style.captions[e.id]?.trim() || e.caption
     // With a taller crowd, share the footer between the signature and note.
     if (!this.style.showFeed && (!this.p.board || this.p.crowd === 'none')) {
-      this.with(opacity, () => {
+      this.with(backdrop, () => {
         this.c.fillStyle = paper
         this.c.fillRect(0, 1070, 1080, 180)
+      })
+      this.with(opacity, () => {
         this.signature(1170)
         this.c.translate(345, 0)
         this.title(caption, 1158, 41, 3, 605)
       })
       return
     }
-    this.with(opacity, () => {
+    this.with(backdrop, () => {
       const c = this.c
       c.fillStyle = paper
       const offset = 905 - this.feedTop
       c.translate(0, -offset)
-      c.fillRect(0, 901, 1080, 349 + offset)
+      c.fillRect(0, 901, 1080, 352 + offset)
       this.line(64, 905, 1016, 905, this.colors.rule)
-      this.with(ease(elapsed / 0.23), () => {
+      this.with(opacity, () => {
         c.translate(0, 12 * (1 - ease(elapsed / 0.19)))
         this.signature(963)
         const odds =
@@ -1291,8 +1349,7 @@ export class Picture extends ReplayArt {
       m = p.tape.market
     // A note may fall in a long gap. Don't jump the clock or an answer's
     // linked quote back to the previous fill when the pause ends.
-    const latest =
-      this.event ?? this.chart?.events[upper(this.chart.cursors, t) - 1]
+    const latest = this.event ?? this.markers[upper(this.markerTimes, t) - 1]
     const anchor =
       latest && (idx < 0 || latest.time >= ts[idx].time) ? latest : undefined
     const now =
@@ -1302,6 +1359,17 @@ export class Picture extends ReplayArt {
       m.createdTime
     const q = anchor?.price ?? (idx < 0 ? p.tape.open : ts[idx].price)
     this.title(this.style.title || m.question, 207, 53, 3)
+    if (this.feature) {
+      this.feature.draw(
+        t,
+        idx,
+        now,
+        q,
+        this.event ? q : this.readout?.(t) ?? q,
+        this.event
+      )
+      return
+    }
     if (p.board) {
       this.text(day(now), 64, 342, 55, this.colors.ink, 650, 'left', 334)
       this.text(
@@ -1451,6 +1519,8 @@ export class Picture extends ReplayArt {
         ? 'Market replay'
         : this.event
         ? 'Chart event ' + (index + 1) + ' / ' + this.chart!.events.length
+        : this.feature && this.style.mode
+        ? modes[this.style.mode]
         : turn
         ? p.swing!.duration + '  /  Price swing'
         : p.board

@@ -24,18 +24,23 @@ export function replayView(
   answers: Pick<Answer, 'id' | 'text'>[],
   board: boolean,
   requested: string | undefined,
-  initialAnswer?: string
+  initialAnswer?: string,
+  single = false
 ) {
   const id = requested ?? (board ? '' : initialAnswer)
   const match = answers.find((a) => a.id === id)
-  const answer = match ?? (board ? undefined : answers[0])
+  const answer = match ?? (board && !single ? undefined : answers[0])
   return { answer, unavailable: !!requested && !match }
 }
 type Progress = (v: string) => void
 const api = getApiUrl('v0/')
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 let next = 0
-export async function get<T>(path: string, signal: AbortSignal): Promise<T> {
+export async function get<T>(
+  path: string,
+  signal: AbortSignal,
+  base = api
+): Promise<T> {
   for (let retry = 0; retry < 4; retry++) {
     signal.throwIfAborted()
     const delay = Math.max(0, next - Date.now())
@@ -44,7 +49,7 @@ export async function get<T>(path: string, signal: AbortSignal): Promise<T> {
     signal.throwIfAborted()
     let r: Response
     try {
-      r = await fetch(api + path, {
+      r = await fetch(base + path, {
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
         signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
@@ -140,6 +145,7 @@ export async function loadMarket(
   }
 }
 export type Profile = {
+  name?: string
   id: string
   username: string
   avatarUrl?: string
@@ -209,6 +215,7 @@ export function portraitRoster(
   const log = plan.showFeed ? plan.feed.map((i) => plan.tape.trades[i].uid) : []
   const all = [
     ...new Set([
+      ...(plan.trader ? [plan.trader] : []),
       ...plan.selected,
       ...(plan.showFeed
         ? [...plan.stars].map((i) => plan.tape.trades[i].uid)
@@ -232,6 +239,32 @@ export function portraitRoster(
   const roster = plan.showFeed ? [...new Set([...photos, ...log])] : [...photos]
   return { high, photos, roster, total: all.length }
 }
+export async function lookupProfiles(ids: string[], signal: AbortSignal) {
+  if (!ids.length) return []
+  // A single query parameter decodes as a scalar, not the array required by users/by-id.
+  if (ids.length === 1)
+    return [
+      await get<Profile>(
+        'user/by-id/' + encodeURIComponent(ids[0]) + '/lite',
+        signal
+      ),
+    ]
+  const query = new URLSearchParams()
+  for (const id of ids) query.append('ids', id)
+  return get<Profile[]>('users/by-id?' + query, signal)
+}
+export function searchTraders(
+  contractId: string,
+  term: string,
+  signal: AbortSignal
+) {
+  const params = new URLSearchParams({ term, contractId, limit: '100' })
+  return get<Profile[]>(
+    '?' + params,
+    signal,
+    getApiUrl('search-contract-positions')
+  )
+}
 export async function portraits(
   plan: Plan,
   signal: AbortSignal,
@@ -247,13 +280,10 @@ export async function portraits(
   )
   const missing = roster.filter((id) => !profiles.has(id) && !prepared.has(id))
   for (let k = 0; k < missing.length; k += 55) {
-    const query = new URLSearchParams()
-    for (const id of missing.slice(k, k + 55)) query.append('ids', id)
     progress('Looking up ' + num(roster.length) + ' public profiles…')
-    const result = await get<Profile[]>(
-      'users/by-id?' + query.toString(),
-      signal
-    ).catch(() => [])
+    const result = await lookupProfiles(missing.slice(k, k + 55), signal).catch(
+      () => []
+    )
     signal.throwIfAborted()
     for (const u of result)
       if (u.id && u.username && !u.isBannedFromPosting) {
@@ -265,8 +295,9 @@ export async function portraits(
     complete = 0
   const ids = [...photos].filter(
     (id) =>
-      !prepared.has(id) &&
-      !cache.get(id)?.img &&
+      (id === plan.trader
+        ? (cache.get(id)?.img?.width ?? 0) < 360
+        : !prepared.has(id) && !cache.get(id)?.img) &&
       allowed(profiles.get(id)?.avatarUrl || '')
   )
   const work = async () => {
@@ -275,7 +306,11 @@ export async function portraits(
       const id = ids[cursor++],
         u = profiles.get(id)!
       try {
-        const img = await decode(u.avatarUrl!, signal, high.has(id) ? 168 : 72)
+        const img = await decode(
+          u.avatarUrl!,
+          signal,
+          id === plan.trader ? 360 : high.has(id) ? 168 : 72
+        )
         signal.throwIfAborted()
         cache.set(id, { name: u.username, img })
       } catch {

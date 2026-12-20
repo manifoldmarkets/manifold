@@ -1,3 +1,4 @@
+import { eventLines } from './event-lines'
 import { answerLabel, capacity, type BoardFrame } from './leaderboard'
 import { crossingRadius } from './holders'
 import { clamp, lerp, num, priceLabel } from './model'
@@ -110,6 +111,7 @@ function drawTrail(
     if (highlight) pic.dot(x(t), y(price), 21, color + '55')
     pic.dot(x(t), y(price), 12, pic.colors.paper)
   }
+  eventLines(pic, t, y(1), y(0), left, right, x, id, wide)
   pic.dot(x(t), y(price), wide ? 8 : 5.3, color)
 }
 export function drawBoard(

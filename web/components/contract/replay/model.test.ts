@@ -1,5 +1,18 @@
 import { test } from 'node:test'
 import {
+  chooseTrader,
+  traderCounts,
+  traderSteps,
+  marketProfit,
+  shareYes,
+  goal,
+  goalReversals,
+  hasMatch,
+  turningPoints,
+  elapsedClock,
+  compactNote,
+} from './replay-stories'
+import {
   captionFor,
   chartEvents,
   chartFrame,
@@ -1360,4 +1373,235 @@ test('sports flag codes cover full and abbreviated teams and never double up the
   assert.equal(flagKey(['🇬🇧WAL vs 🇬🇧NIR']), 'gb-nir,gb-wls')
   assert.equal(flagKey(['Manchester City vs Liverpool', '⚽ Goal!']), '')
   assert.equal(plainLabel('⚽ Egypt 0–2'), '⚽ Egypt 0–2')
+})
+
+test('spotlight starts on your trades, remembers a valid override and ignores nonparticipants', () => {
+  const counts = traderCounts(
+    tape(m, [
+      bet(1),
+      bet(2),
+      bet(3, { userId: 'u2' }),
+      bet(4, { visibility: 'unlisted' }),
+    ]).trades
+  )
+  assert.equal(chooseTrader(counts, 'u1'), 'u1')
+  assert.equal(chooseTrader(counts, 'u1', 'u2'), 'u2')
+  assert.equal(chooseTrader(counts, 'u1', 'u4'), 'u1')
+  assert.equal(chooseTrader(counts, 'u4'), 'u2')
+  assert.equal(chooseTrader(counts), 'u2')
+  assert.equal(chooseTrader(new Map()), undefined)
+})
+test('spotlight tracks signed shares and only loads the chosen profile, even without a feed', () => {
+  const t = tape(m, [
+    bet(1),
+    bet(2, { amount: 7000 }),
+    bet(3, { userId: 'u1', amount: -4, shares: -8 }),
+    bet(4, { userId: 'u1', outcome: 'NO', shares: 32 }),
+    bet(5, { userId: 'u1', outcome: 'NO', shares: -20, amount: -8 }),
+  ])
+  assert.deepEqual(
+    traderSteps(t.trades, 'u1').map((e) => e.shares),
+    [20, 12, -20, 0]
+  )
+  const p = makePlan(t, 20, false, {
+    crowd: 'none',
+    showFeed: false,
+    trader: 'u1',
+  })
+  assert.deepEqual(p.feed, [0, 2, 3, 4])
+  assert.ok([...p.stars].every((i) => p.feed.includes(i)))
+  assert.deepEqual(portraitRoster(p, false, true).roster, ['u1'])
+  assert.equal(p.moments.length, t.trades.length)
+  assert.ok(
+    p.moments.every((at, i) => at > (p.moments[i - 1] ?? p.start) && at < p.end)
+  )
+})
+test('multi-answer trades use separate exposures and only the official summary profit', () => {
+  const steps = traderSteps(tape(multi, records).trades, 'u1')
+  assert.equal(steps[0].shares, 20)
+  assert.equal(steps[1].shares, 33)
+  const summary = {
+    contractId: 'a',
+    userId: 'u1',
+    answerId: null,
+    profit: -15.9,
+  }
+  const other = [
+    { ...summary, userId: 'u2', profit: 55 },
+    { ...summary, answerId: 'x', profit: 100 },
+    { ...summary, contractId: 'b', profit: 7 },
+  ]
+  assert.equal(marketProfit([...other, summary], 'a', 'u1'), -15.9)
+  assert.equal(marketProfit(other, 'a', 'u1'), undefined)
+  assert.equal(
+    marketProfit([{ ...summary, profit: NaN }], 'a', 'u1'),
+    undefined
+  )
+  assert.equal(marketProfit([{ ...summary, profit: 0 }], 'a', 'u1'), 0)
+})
+test('conviction counts accounts once regardless of stake, ignores flat positions and keeps empty history undefined', () => {
+  const data = tape(m, [
+    bet(1, { shares: 2000 }),
+    bet(2, { userId: 'u1' }),
+    bet(3, { outcome: 'NO' }),
+    bet(4, { userId: 'u3', shares: -20, amount: -12, outcome: 'NO' }),
+  ])
+  assert.deepEqual(makePlan(data, 20).counts.map(shareYes), [1, 1, 0.5, 1])
+  assert.equal(shareYes({ yes: 0, no: 0 }), undefined)
+})
+test('turns are distinct, chronological, limited to 48 hours, and keep full trade order at both speeds', () => {
+  const data = tape(
+    m,
+    [0.09, 0.91, 0.7, 0.1, 0.33, 0.85, 0.39, 0.11].map((q, i) =>
+      bet(i + 1, {
+        probAfter: q,
+        createdTime: 10 + Math.floor(i / 2) * 50 * 3600000 + i,
+      })
+    )
+  )
+  const turns = turningPoints(data.trades)
+  assert.deepEqual(turns, [
+    { from: 0, to: 1 },
+    { from: 2, to: 3 },
+    { from: 4, to: 5 },
+  ])
+  for (const all of [true, false]) {
+    const p = makePlan(data, 20, all, { crowd: 'none', turns })
+    assert.ok(
+      p.moments.every((v, i) => v > (p.moments[i - 1] ?? p.start) && v < p.end)
+    )
+    assert.ok(
+      p.moments.every(
+        (v, i) => !all || i === 0 || v - p.moments[i - 1] >= 1 / 30
+      )
+    )
+  }
+  assert.deepEqual(turningPoints(tape(m, [bet(1), bet(2)]).trades), [])
+})
+test('match commentary requires a game with known kickoff and recognized score notes', () => {
+  const game = {
+    ...multi,
+    sportsStartTimestamp: '2026-07-07T16:00:00Z',
+    sportsEventId: 'fd-5',
+  }
+  const goalNote = { ...note(1, 2000, 'x'), text: "⚽ France 2–1 (67')" }
+  assert.ok(hasMatch(game, [goalNote], 2100))
+  assert.ok(!hasMatch(game, [goalNote], 1500))
+  assert.ok(!hasMatch(game, [note(1, 2000, 'x')], 2100))
+  assert.ok(
+    !hasMatch({ ...game, sportsStartTimestamp: 'unknown' }, [goalNote], 2100)
+  )
+  assert.equal(goal(goalNote.text)?.minute, '67')
+  assert.equal(goal('↩️ VAR: France goal disallowed → 1–1')?.score, '1–1')
+  assert.equal(goal('↩️ VAR: France goal disallowed → 1–1')?.reversed, true)
+  assert.equal(goal('The odds were 2-1'), undefined)
+  assert.equal(elapsedClock(999, 1000), 'Pre-match')
+  assert.equal(elapsedClock(1000 + 91 * 60000 + 23000, 1000), '+91:23')
+})
+test('short event labels survive on the chart, and long notes leave just the mark', () => {
+  assert.equal(compactNote("⚽ France 2–1 (67')"), '⚽ 2–1')
+  assert.equal(
+    compactNote('↩️ VAR: Argentina goal disallowed → 0–1'),
+    'VAR 0–1'
+  )
+  assert.equal(compactNote('Kickoff'), 'Kickoff')
+  assert.equal(
+    compactNote('Long explanation of why the pricing suddenly changed'),
+    ''
+  )
+  assert.equal(compactNote('https://test.org'), '')
+})
+test('a numeric spotlight spans traders across buckets even when history follows just one', () => {
+  const market = { ...multi, outcomeType: 'NUMBER' }
+  const bets = [...records, bet(7, { answerId: 'z' })]
+  const all = tape(market, bets)
+  assert.equal(all.book?.answers.length, 3)
+  assert.equal(chooseTrader(traderCounts(all.trades), 'u7'), 'u7')
+  assert.equal(
+    tape(market, bets, answers[0]).trades.some((t) => t.uid === 'u7'),
+    false
+  )
+})
+test('single-answer stories fall back to a traded answer after loading', () => {
+  assert.deepEqual(replayView([answers[0]], true, 'z', undefined, true), {
+    answer: answers[0],
+    unavailable: true,
+  })
+  assert.equal(replayView(answers, true, '', undefined, true).answer?.id, 'x')
+})
+
+test('spotlight nets opposite positions only for fixed two-way outcomes', () => {
+  const teams = {
+    ...multi,
+    answers: answers.slice(0, 2),
+    addAnswersMode: 'DISABLED',
+  }
+  const paired = tape(teams, records)
+  const independent = tape({ ...teams, shouldAnswersSumToOne: false }, records)
+  assert.deepEqual(
+    traderSteps(paired.trades, 'u1', paired.book).map((s) => s.shares),
+    [20, 13, -20]
+  )
+  assert.deepEqual(
+    traderSteps(independent.trades, 'u1', independent.book).map(
+      (s) => s.shares
+    ),
+    [20, 33, 0]
+  )
+})
+
+test('VAR marks only the last recorded goal on that team at the correction time', () => {
+  const e = (id: number, answerId: string, caption: string) => ({
+    id,
+    cursor: id + 5,
+    time: id * 1000,
+    answerId,
+    caption,
+  })
+  const reversed = goalReversals([
+    e(1, 'x', '⚽ France 1–0'),
+    e(2, 'x', '⚽ France 2–0'),
+    e(3, 'y', '⚽ Brazil 2–1'),
+    e(4, 'x', '↩️ VAR: France goal disallowed → 1–1'),
+    e(5, 'x', '⚽ France 2–1'),
+  ])
+  assert.deepEqual([...reversed], [[2, 9]])
+})
+test('match scoreboards keep quotes within the same chart pixel in timestamp order', () => {
+  const s = tape(multi, records)
+  const precise = answerTrails(
+    s.book!,
+    s.trades,
+    [1, 1.001, 1.002],
+    0,
+    20,
+    true
+  )
+  assert.deepEqual(precise.get('y'), [
+    [0, 0.5],
+    [1, 0.2],
+    [1.001, 0.55],
+    [1.002, 0.45],
+  ])
+})
+test('linked team charts show opposing goals at the selected team’s own odds', () => {
+  const match = {
+    ...multi,
+    answers: answers.slice(0, 2),
+    addAnswersMode: 'DISABLED',
+  }
+  const t = tape(
+    match,
+    [
+      bet(1, { answerId: 'x', probAfter: 0.23 }),
+      bet(2, { answerId: 'y', probAfter: 0.8 }),
+    ],
+    answers[0]
+  )
+  const marks = chartEvents(makePlan(t, 20), [
+    note(1, 2000, 'y'),
+    note(2, 2000, 'unknown'),
+  ])
+  assert.equal(marks.length, 1)
+  assert.ok(Math.abs(marks[0].price! - 0.2) < 1e-6)
 })

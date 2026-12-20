@@ -7,6 +7,7 @@ import {
   priceLabel,
   upper,
   valid,
+  versus,
   type Market,
   type Plan,
 } from './model'
@@ -95,7 +96,14 @@ export function chartEvents(p: Plan, notes: ChartNote[]): ChartEvent[] {
       !valid(time) ||
       time < market.createdTime ||
       time > tape.loaded ||
-      (answerId && !book && answerId !== answer?.id) ||
+      (answerId &&
+        !book &&
+        answerId !== answer?.id &&
+        !(
+          answer &&
+          versus(market) &&
+          market.answers?.some((a) => a.id === answerId)
+        )) ||
       (answer?.createdTime != null && time < answer.createdTime)
     )
       continue
@@ -127,7 +135,7 @@ export function chartEvents(p: Plan, notes: ChartNote[]): ChartEvent[] {
       cursor,
       caption: captionFor(note.text),
       answer: option && answerLabel(option),
-      answerId: option?.id,
+      answerId: answerId ?? undefined,
     })
   }
   if (book && events.length) {

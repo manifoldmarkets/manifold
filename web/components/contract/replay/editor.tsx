@@ -14,6 +14,14 @@ import { getShareUrl } from 'common/util/share'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Button } from 'web/components/buttons/button'
+import { TraderChooser, useTrader } from './trader-chooser'
+import {
+  modes,
+  hasMatch,
+  turningPoints,
+  kickoff,
+  type ReplayMode,
+} from './replay-stories'
 import { day, formatTime, zone } from './pacific'
 import ShortToggle from 'web/components/widgets/short-toggle'
 import { useUser } from 'web/hooks/use-user'
@@ -152,6 +160,7 @@ export default function ReplayEditor({
         source={source}
         notes={notes}
         username={user?.username}
+        selfId={user?.id}
         link={link}
         initialAnswer={initialAnswer}
         status={status}
@@ -305,7 +314,11 @@ function usePreview(
         old.length === plan.length &&
         !initial.current
       ) {
-        if (old.linger !== plan.linger || old.crowd !== plan.crowd) {
+        if (
+          old.linger !== plan.linger ||
+          old.crowd !== plan.crowd ||
+          old.trader !== plan.trader
+        ) {
           const i = upper(old.moments, at.current) - 1
           if (i >= 0 && at.current < old.end)
             at.current = highlightTime(plan, i)
@@ -493,6 +506,7 @@ function Setting({
 
 function Studio({
   username,
+  selfId,
   source,
   notes,
   contract,
@@ -504,6 +518,7 @@ function Studio({
 }: {
   source?: Source
   username?: string
+  selfId?: string
   notes: ChartNote[] | null
   contract: Contract
   link: string
@@ -518,7 +533,20 @@ function Studio({
   const board = source
     ? !!source.data.book
     : contract.outcomeType === 'MULTIPLE_CHOICE' && options.length > 1
-  const view = replayView(options, board, requested, initialAnswer)
+  const [mode, setMode] = useState<ReplayMode>('history')
+  const canMatch =
+    source && hasMatch(source.market, notes ?? [], source.data.loaded)
+  const active: ReplayMode =
+    mode === 'match' && source && !canMatch ? 'history' : mode
+  const single = active === 'turns' || active === 'conviction'
+  const whole = active === 'match' || active === 'spotlight'
+  const view = replayView(
+    options,
+    board || whole,
+    whole ? '' : requested,
+    initialAnswer,
+    single
+  )
   const answer = view.answer?.id ?? ''
   const [cut, setCut] = useState('37')
   const [theme, setTheme] = useState<Theme>(presets[0])
@@ -531,7 +559,8 @@ function Studio({
   const [captions, setCaptions] = useState<Record<number, string>>({})
   const [crowd, setCrowd] = useState<Crowd>('all')
   const [tradeFocus, setTradeFocus] = useState(false)
-  const showPeople = crowd !== 'none' || showFeed
+  const shownCrowd = active === 'history' ? crowd : 'none'
+  const showPeople = shownCrowd !== 'none' || showFeed || active === 'spotlight'
   const [identities, setIdentities] = useState(true)
   const [enlargeSwitches, setEnlargeSwitches] = useState(true)
   const [sound, setSound] = useState<Sound>({
@@ -565,6 +594,10 @@ function Studio({
     () =>
       !source
         ? undefined
+        : whole &&
+          source.data.answer &&
+          (source.market.answers?.length ?? 0) > 1
+        ? tape(source.market, source.bets)
         : source.data.answer?.id === answer || !answer
         ? source.data
         : tape(
@@ -572,13 +605,37 @@ function Studio({
             source.bets,
             source.options.find((v) => v.a.id === answer)?.a
           ),
-    [source, answer]
+    [source, answer, whole]
   )
+  const trader = useTrader(active === 'spotlight' ? data : undefined, selfId)
+  const turns = useMemo(
+    () => (active === 'turns' && data ? turningPoints(data.trades) : []),
+    [active, data]
+  )
+  const matchStart =
+    active === 'match' && source ? kickoff(source.market) : undefined
   const base = useMemo(
     () =>
       data &&
-      makePlan(data, all ? 20 : Number(cut), all, { linger, crowd, showFeed }),
-    [data, cut, all, linger, crowd, showFeed]
+      makePlan(data, all ? 20 : Number(cut), all, {
+        linger,
+        crowd: shownCrowd,
+        showFeed,
+        turns,
+        trader: trader.uid,
+        matchStart,
+      }),
+    [
+      data,
+      cut,
+      all,
+      linger,
+      shownCrowd,
+      showFeed,
+      turns,
+      trader.uid,
+      matchStart,
+    ]
   )
   const events = useMemo(
     () => (base && notes ? chartEvents(base, notes) : []),
@@ -608,19 +665,31 @@ function Studio({
   const style = useMemo(
     () => ({
       flags,
-      tradeFocus: tradeFocus && crowd === 'none' && showFeed,
-      noBubbles: crowd === 'none',
+      mode: active,
+      turns,
+      profit: trader.profit,
+      markers: selectedEvents,
+      scores: events,
+      tradeFocus:
+        active === 'history' && tradeFocus && crowd === 'none' && showFeed,
+      noBubbles: shownCrowd === 'none',
       theme,
       smooth: smooth && hasPercent(market),
       captions,
       private: !identities,
       credit: identities && credit ? username : undefined,
-      enlargeSwitches: crowd !== 'none' && identities && enlargeSwitches,
+      enlargeSwitches: shownCrowd !== 'none' && identities && enlargeSwitches,
       showFeed,
       title: title.trim().replace(/\s+/g, ' '),
     }),
     [
       flags,
+      active,
+      turns,
+      shownCrowd,
+      trader.profit,
+      selectedEvents,
+      events,
       tradeFocus,
       crowd,
       identities,
@@ -832,7 +901,8 @@ function Studio({
     redraw()
   }
   const download = async () => {
-    if (job.current || loading || flagsLoading || !plan) return
+    if (job.current || loading || flagsLoading || trader.pending || !plan)
+      return
     stopSample()
     pause()
     const task = new AbortController()
@@ -998,7 +1068,7 @@ function Studio({
         )}
       </div>
       <div className="min-w-0 text-sm">
-        <fieldset disabled={rendering} className="min-w-0 space-y-4">
+        <fieldset disabled={rendering} className="min-w-0 space-y-3">
           <div>
             <label className="hover:bg-canvas-100 focus-within:ring-primary-400 group relative -mx-1 grid cursor-text rounded-lg px-1 py-1 pr-7 text-lg font-semibold leading-snug tracking-tight focus-within:ring-2">
               <span
@@ -1059,6 +1129,135 @@ function Studio({
                 'Customize your replay while the trades load.'
               )}
             </div>
+          </div>
+          <div className="space-y-2">
+            <label className={row + ' font-medium'}>
+              Replay mode
+              <select
+                aria-label="Replay mode"
+                value={active}
+                className={field + ' !mt-0 max-w-[65%]'}
+                onChange={(e) => {
+                  setMode(e.target.value as ReplayMode)
+                  setExtra(false)
+                }}
+              >
+                {(Object.keys(modes) as ReplayMode[])
+                  .filter((key) =>
+                    key === 'match'
+                      ? canMatch
+                      : key === 'turns' || key === 'conviction'
+                      ? hasPercent(market)
+                      : true
+                  )
+                  .map((key) => (
+                    <option value={key} key={key}>
+                      {modes[key]}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {active === 'spotlight' && (
+              <TraderChooser trader={trader} username={username} />
+            )}
+            {active === 'turns' && (
+              <p className="text-ink-600 text-xs">
+                {data && !turns.length
+                  ? 'No distinct price swings in this history. Showing the full chart.'
+                  : 'Zoom in on the largest moves within 48 hours.'}
+              </p>
+            )}
+            {active === 'conviction' && (
+              <p className="text-ink-600 text-xs">
+                Compare the YES price with the share of holders on YES. Each
+                trader counts once.
+              </p>
+            )}
+            {active === 'match' && (
+              <p className="text-ink-600 text-xs">
+                Scores follow recorded goals and VAR. Elapsed time includes
+                breaks and starts at scheduled kickoff.
+              </p>
+            )}
+            {!whole && options.length > 0 && (
+              <label className={row + ' font-medium'}>
+                {board ? 'Replay view' : 'Follow an answer'}
+                <select
+                  aria-label={board ? 'Replay view' : 'Follow an answer'}
+                  value={answer}
+                  onChange={(e) => {
+                    setAnswer(e.target.value)
+                    setExtra(false)
+                  }}
+                  className={field + ' !mt-0 max-w-[65%]'}
+                >
+                  {board && !single && (
+                    <option value="">All answers · Leaderboard</option>
+                  )}
+                  {options.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {plainLabel(a.text)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {source && view.unavailable && (
+              <p role="status" className="text-ink-600 text-xs">
+                No public trades for that answer. Showing{' '}
+                {view.answer?.text ?? 'all answers'} instead.
+              </p>
+            )}
+            {!whole && !single && board && pendingAnswers.length > capacity && (
+              <p className="text-ink-600 text-xs">
+                All {pendingAnswers.length} answers are ranked. The top three
+                stay on screen while the other ranks rotate.
+              </p>
+            )}
+            {active === 'history' && (
+              <>
+                <div>
+                  <ReplayChoices<Crowd>
+                    label="Trader bubbles"
+                    value={crowd}
+                    change={setCrowd}
+                    options={[
+                      ['none', 'None'],
+                      ['representative', 'Representative'],
+                      ['all', 'All'],
+                    ]}
+                  />
+                  <p className="text-ink-600 mt-1 text-xs">
+                    {crowd === 'none'
+                      ? showFeed
+                        ? 'Show profiles only in the bet log.'
+                        : board && !answer
+                        ? 'Full-height rankings with price history.'
+                        : 'Full-height chart with holder totals.'
+                      : crowd === 'all'
+                      ? board && !answer
+                        ? 'Bubbles follow holders between visible answers.'
+                        : 'One bubble per holder. Every side change is animated.'
+                      : board && !answer
+                      ? 'A sample of profiles for each answer.'
+                      : 'Up to ' +
+                        portraitLimit(showFeed) +
+                        ' profiles. Everyone counts toward the totals.'}
+                  </p>
+                </div>
+                {crowd === 'none' && showFeed && (
+                  <ReplayChoices<'odds' | 'trades'>
+                    label="Focus"
+                    value={tradeFocus ? 'trades' : 'odds'}
+                    change={(v) => setTradeFocus(v === 'trades')}
+                    options={[
+                      ['odds', board && !answer ? 'Rankings' : 'Chart'],
+                      ['trades', 'Bet log'],
+                    ]}
+                  />
+                )}
+              </>
+            )}
           </div>
           <ThemePicker theme={theme} onChange={setTheme} />
           <div>
@@ -1145,40 +1344,6 @@ function Studio({
               <ChevronDownIcon className="ml-auto h-4 w-4 transition-transform group-open/advanced:rotate-180 motion-reduce:transition-none" />
             </summary>
             <div className="mt-3 space-y-3">
-              {options.length > 0 && (
-                <label className="block font-medium">
-                  {board ? 'Replay view' : 'Follow an answer'}
-                  <select
-                    value={answer}
-                    onChange={(e) => {
-                      setAnswer(e.target.value)
-                      setExtra(false)
-                    }}
-                    className={field}
-                  >
-                    {board && (
-                      <option value="">All answers · Leaderboard</option>
-                    )}
-                    {options.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {plainLabel(a.text)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {source && view.unavailable && (
-                <p role="status" className="text-ink-600 text-xs">
-                  No public trades for that answer. Showing{' '}
-                  {board ? 'all answers' : view.answer?.text} instead.
-                </p>
-              )}
-              {board && pendingAnswers.length > capacity && (
-                <p className="text-ink-600 text-xs">
-                  All {pendingAnswers.length} answers are ranked. The top three
-                  stay on screen while the other ranks rotate.
-                </p>
-              )}
               <label className="flex items-center justify-between gap-3 font-medium">
                 Frame rate
                 <select
@@ -1191,15 +1356,17 @@ function Studio({
                 </select>
               </label>
 
-              {showEvents && !!events.length && plan && (
+              {!!events.length && plan && (
                 <details className="text-sm">
                   <summary className="cursor-pointer font-medium">
                     Edit chart events · {selectedEvents.length} of{' '}
                     {events.length}
                   </summary>
                   <p className="text-ink-600 mt-2 text-xs">
-                    Each event adds one second. Keep captions short. Edits apply
-                    only to this replay.
+                    {showEvents
+                      ? 'Each event adds one second.'
+                      : 'Only markers will show.'}{' '}
+                    Keep captions short. Edits apply only to this replay.
                   </p>
                   <div className="mt-2 space-y-3 p-1 text-xs">
                     {events.map((event, i) => {
@@ -1230,8 +1397,12 @@ function Studio({
                               className="text-primary-600 font-medium disabled:opacity-40"
                               onClick={() => {
                                 stopSample()
-                                if (plan.chart) {
-                                  seek(plan.chart.starts[j] + 0.5)
+                                if (j >= 0) {
+                                  seek(
+                                    plan.chart
+                                      ? plan.chart.starts[j] + 0.5
+                                      : event.cursor
+                                  )
                                   canvas.current?.scrollIntoView({
                                     block: 'nearest',
                                   })
@@ -1275,46 +1446,6 @@ function Studio({
                 </details>
               )}
               <div className="border-ink-200 space-y-3 border-t pt-3">
-                <div>
-                  <ReplayChoices<Crowd>
-                    label="Trader bubbles"
-                    value={crowd}
-                    change={setCrowd}
-                    options={[
-                      ['none', 'None'],
-                      ['representative', 'Representative'],
-                      ['all', 'All'],
-                    ]}
-                  />
-                  <p className="text-ink-600 mt-1 text-xs">
-                    {crowd === 'none'
-                      ? showFeed
-                        ? 'Show profiles only in the bet log.'
-                        : board && !answer
-                        ? 'Full-height rankings with price history.'
-                        : 'Full-height chart with holder totals.'
-                      : crowd === 'all'
-                      ? board && !answer
-                        ? 'Bubbles follow holders between visible answers.'
-                        : 'One bubble per holder. Every side change is animated.'
-                      : board && !answer
-                      ? 'A sample of profiles for each answer.'
-                      : 'Up to ' +
-                        portraitLimit(showFeed) +
-                        ' profiles. Everyone counts toward the totals.'}
-                  </p>
-                </div>
-                {crowd === 'none' && showFeed && (
-                  <ReplayChoices<'odds' | 'trades'>
-                    label="Focus"
-                    value={tradeFocus ? 'trades' : 'odds'}
-                    change={(v) => setTradeFocus(v === 'trades')}
-                    options={[
-                      ['odds', board && !answer ? 'Rankings' : 'Chart'],
-                      ['trades', 'Bet log'],
-                    ]}
-                  />
-                )}
                 {showPeople && (
                   <label className={row}>
                     Public names and avatars
@@ -1360,7 +1491,7 @@ function Studio({
                       )}
                     </div>
                   )}
-                {crowd !== 'none' && (
+                {shownCrowd !== 'none' && (
                   <div className={row}>
                     <label
                       className={
@@ -1665,6 +1796,11 @@ function Studio({
             {error}
           </div>
         )}
+        {trader.pending && (
+          <p role="status" className="text-ink-600 mt-3 text-xs">
+            Checking market profit…
+          </p>
+        )}
         {plan && flagsLoading && !loading && (
           <p className="text-ink-600 mt-3 text-xs" role="status">
             Loading flags…
@@ -1699,7 +1835,7 @@ function Studio({
           ) : (
             <Button
               className="w-full gap-2"
-              disabled={!plan || loading || flagsLoading}
+              disabled={!plan || loading || flagsLoading || trader.pending}
               color="indigo"
               onClick={download}
             >
