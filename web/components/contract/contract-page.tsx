@@ -752,7 +752,7 @@ export function ContractPageContent(props: ContractParams) {
               />
             </div>
             {showExplainerPanel && (
-              <div className="bg-canvas-50 -mx-4 p-4 pb-0 md:-mx-8 xl:hidden">
+              <div className="bg-canvas-50 -mx-4 p-4 pb-0 lg:-mx-8 xl:hidden">
                 <ExplainerPanel showAccuracy={false} />
               </div>
             )}
