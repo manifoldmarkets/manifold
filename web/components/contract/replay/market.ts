@@ -1,4 +1,6 @@
 import { getApiUrl } from 'common/api/utils'
+import { NON_POINTS_BETS_LIMIT } from 'common/supabase/bets'
+import { checkReplayAbort, replaySignal } from './requests'
 import {
   assertMarket,
   choices,
@@ -42,20 +44,20 @@ export async function get<T>(
   base = api
 ): Promise<T> {
   for (let retry = 0; retry < 4; retry++) {
-    signal.throwIfAborted()
+    checkReplayAbort(signal)
     const delay = Math.max(0, next - Date.now())
     next = Date.now() + delay + 155
     if (delay) await sleep(delay)
-    signal.throwIfAborted()
+    checkReplayAbort(signal)
     let r: Response
     try {
       r = await fetch(base + path, {
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
+        signal: replaySignal(signal, 25000),
       })
     } catch {
-      signal.throwIfAborted()
+      checkReplayAbort(signal)
       if (retry < 2) {
         await sleep((retry + 1) * 700)
         continue
@@ -94,11 +96,12 @@ export async function historyBets(
   progress: Progress
 ) {
   const seen = new Map<string, Bet>()
+  // Spotlight values every linked bucket, including number and date markets.
+  const linked = (m.answers?.length ?? 0) > 1 && m.shouldAnswersSumToOne
+  const pageSize = linked ? 3000 : 1000
+  let limit = pageSize
   let before = Infinity
   while (true) {
-    // Spotlight values every linked bucket, including number and date markets.
-    const linked = (m.answers?.length ?? 0) > 1 && m.shouldAnswersSumToOne
-    const limit = linked ? 3000 : 1000
     const query = new URLSearchParams({
       contractId: m.id,
       limit: String(limit),
@@ -112,14 +115,51 @@ export async function historyBets(
     progress('Reading the market · ' + num(seen.size) + ' records')
     if (page.length < limit) break
     const nextTime = Math.min(...page.map((b) => b.createdTime)) + 1
+    // A block of redemptions can fill a whole page at the cursor. Retry
+    // the same boundary once at the API maximum. Never skip a millisecond.
+    if (nextTime === before && limit < NON_POINTS_BETS_LIMIT) {
+      limit = NON_POINTS_BETS_LIMIT
+      continue
+    }
     if (!valid(nextTime) || nextTime >= before)
       throw Error(
-        'The bet history could not be paged without a gap. Please retry.'
+        'Too many simultaneous trades to reconstruct the complete history.'
       )
+    limit = pageSize
     before = nextTime
   }
   return [...seen.values()].reverse()
 }
+// Reopening a resolved market should not download thousands of unchanged
+// trades again. Keep only one small, short-lived snapshot. Always recheck
+// the market itself, and read annotations and portraits separately.
+let recent:
+  | { key: string; bets: Bet[]; timer: ReturnType<typeof setTimeout> }
+  | undefined
+async function replayBets(m: Market, signal: AbortSignal, progress: Progress) {
+  checkReplayAbort(signal)
+  if (!m.isResolved || !valid(m.lastBetTime))
+    return historyBets(m, signal, progress)
+  const key = JSON.stringify([
+    m.id,
+    m.lastBetTime,
+    m.lastUpdatedTime,
+    m.resolutionTime,
+    m.shouldAnswersSumToOne,
+  ])
+  if (recent?.key === key) return recent.bets
+  const bets = await historyBets(m, signal, progress)
+  checkReplayAbort(signal)
+  if (bets.length && bets.length <= 20000) {
+    if (recent) clearTimeout(recent.timer)
+    const timer = setTimeout(() => {
+      recent = undefined
+    }, 60000)
+    recent = { key, bets, timer }
+  }
+  return bets
+}
+
 export async function loadMarket(
   contractId: string,
   answerId: string | undefined,
@@ -133,7 +173,7 @@ export async function loadMarket(
   )
   assertMarket(market)
   if (market.id !== contractId) throw Error('Could not verify the market.')
-  const bets = await historyBets(market, signal, progress)
+  const bets = await replayBets(market, signal, progress)
   const options = choices(market, bets)
   const selected = options.find((v) => v.a.id === answerId)?.a ?? options[0]?.a
   if (market.answers?.length && !selected)
@@ -179,7 +219,7 @@ export async function decode(raw: string, signal: AbortSignal, size = 168) {
     mode: 'cors',
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(5200)]),
+    signal: replaySignal(signal, 5200),
   })
   if (!r.ok || Number(r.headers.get('content-length')) > 9000000)
     throw Error('Image missing')
@@ -285,7 +325,7 @@ export async function portraits(
     const result = await lookupProfiles(missing.slice(k, k + 55), signal).catch(
       () => []
     )
-    signal.throwIfAborted()
+    checkReplayAbort(signal)
     for (const u of result)
       if (u.id && u.username && !u.isBannedFromPosting) {
         profiles.set(u.id, u)
@@ -303,7 +343,7 @@ export async function portraits(
   )
   const work = async () => {
     while (cursor < ids.length) {
-      signal.throwIfAborted()
+      checkReplayAbort(signal)
       const id = ids[cursor++],
         u = profiles.get(id)!
       try {
@@ -312,10 +352,10 @@ export async function portraits(
           signal,
           id === plan.trader ? 360 : high.has(id) ? 168 : 72
         )
-        signal.throwIfAborted()
+        checkReplayAbort(signal)
         cache.set(id, { name: u.username, img })
       } catch {
-        signal.throwIfAborted()
+        checkReplayAbort(signal)
       }
       prepared.add(id)
       complete++

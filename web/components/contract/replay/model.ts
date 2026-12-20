@@ -26,6 +26,8 @@ export type Answer = {
   resolutionTime?: number
 }
 export type Market = {
+  lastBetTime?: number
+  lastUpdatedTime?: number
   sportsStartTimestamp?: string
   sportsEventId?: string
   id: string

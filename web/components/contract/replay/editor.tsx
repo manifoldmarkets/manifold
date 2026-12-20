@@ -55,10 +55,13 @@ import {
 import { answerLabel, capacity } from './leaderboard'
 import { detectStory } from './story'
 import {
+  checkExport,
   encode,
   listenStory,
   Player,
   music,
+  savesToDisk,
+  touchDevice,
   trackUrl,
   type Sound,
   type Track,
@@ -71,6 +74,7 @@ import {
   type Source,
 } from './market'
 import { auditionTrades } from './sound'
+import { replaySignal } from './requests'
 import { portraitLimit, type Crowd } from './crowd'
 import {
   clamp,
@@ -153,7 +157,7 @@ export default function ReplayEditor({
         .select('id,contract_id,answer_id,event_time,text')
         .eq('contract_id', id)
         .order('event_time')
-        .abortSignal(AbortSignal.any([signal, AbortSignal.timeout(10000)])),
+        .abortSignal(replaySignal(signal, 10000)),
     ])
       .then(([s, , annotations]) => {
         if (!signal.aborted) {
@@ -272,10 +276,7 @@ function useFlagImages(key: string) {
   useEffect(() => {
     if (!key) return
     const controller = new AbortController()
-    const signal = AbortSignal.any([
-      controller.signal,
-      AbortSignal.timeout(6500),
-    ])
+    const signal = replaySignal(controller.signal, 6500)
     void loadFlags(key, signal).then((images) => {
       if (!controller.signal.aborted) setLoaded({ key, images })
     })
@@ -649,7 +650,7 @@ function Studio({
     single
   )
   const answer = view.answer?.id ?? ''
-  const [fps, setFps] = useState(60)
+  const [fps, setFps] = useState<number>(() => (touchDevice() ? 30 : 60))
   const [smooth, setSmooth] = useState(true)
   const [showLastTrade, setShowLastTrade] = useState(false)
   const showPeople = crowd !== 'none' || showFeed || active === 'spotlight'
@@ -1121,6 +1122,24 @@ function Studio({
     }
   }
   const canShare = !!file && !!navigator.canShare?.({ files: [file] })
+  const audible = sound.track !== 'none' || sound.effects
+  const direct = savesToDisk(plan?.length ?? 0)
+  const [exportWarning, setExportWarning] = useState<string>()
+  useEffect(() => {
+    let active = true
+    setExportWarning(undefined)
+    checkExport(fps, audible, direct).then(
+      () => {
+        if (active) setExportWarning('')
+      },
+      (e: unknown) => {
+        if (active) setExportWarning(problem(e))
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [fps, audible, direct])
   return (
     <div className="grid min-w-0 items-start gap-4 md:h-full md:grid-cols-2 md:grid-rows-[auto_minmax(0,1fr)] md:gap-x-7">
       <div className="min-w-0">
@@ -1287,7 +1306,7 @@ function Studio({
               ['all', 'Every trade'],
             ]}
           />
-          {plan && plan.length > 150 && (
+          {direct && exportWarning === '' && (
             <p className="text-ink-600 text-xs">
               This replay saves directly to disk.
             </p>
@@ -1812,7 +1831,9 @@ function Studio({
                     ? 'Every trade gets screen time. ' +
                       clock(plan.length) +
                       ' runtime.' +
-                      (plan.length > 150 ? ' Saves directly to disk.' : '')
+                      (direct && exportWarning === ''
+                        ? ' Saves directly to disk.'
+                        : '')
                     : showFeed
                     ? 'Showing ' +
                       num(plan.feed.length) +
@@ -1856,6 +1877,11 @@ function Studio({
           <div className="text-scarlet-600 mt-3" role="alert">
             {error}
           </div>
+        )}
+        {exportWarning && (
+          <p className="text-ink-600 mt-2 text-xs" role="status">
+            {exportWarning}
+          </p>
         )}
         {trader.pending && (
           <p role="status" className="text-ink-600 mt-3 text-xs">
@@ -1903,6 +1929,7 @@ function Studio({
               className="min-h-[44px] w-full gap-2"
               disabled={
                 !plan ||
+                exportWarning !== '' ||
                 loading ||
                 flagsLoading ||
                 trader.pending ||

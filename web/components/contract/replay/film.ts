@@ -1,5 +1,6 @@
 import type { StreamTargetChunk } from 'mediabunny'
 import type { Plan } from './model'
+import { checkReplayAbort } from './requests'
 import { clamp } from './model'
 import { StoryMusic, detectStory } from './story'
 import { rate, tradeCues, TradeSounds } from './sound'
@@ -176,41 +177,30 @@ type Picker = {
     types: { description: string; accept: Record<string, string[]> }[]
   }) => Promise<FileSystemFileHandle>
 }
-export async function encode(
-  p: Plan,
-  style: Style,
+export const touchDevice = () => window.matchMedia('(pointer: coarse)').matches
+export const savesToDisk = (length: number) =>
+  length > (touchDevice() ? 90 : 150)
+
+const codec = 'avc1.64002a'
+const videoBitrate = (fps: number) => (fps === 60 ? 8_500_000 : 5_600_000)
+
+// Check before the save button is enabled. The picker itself must be called
+// synchronously from the user's click or browsers reject the gesture.
+export async function checkExport(
   fps: number,
-  sound: Sound,
-  name: string,
-  signal: AbortSignal,
-  progress: (pct: number, c: HTMLCanvasElement) => void
+  audible: boolean,
+  direct: boolean
 ) {
-  const audible = sound.track !== 'none' || sound.effects
   if (typeof VideoEncoder === 'undefined')
     throw Error(
       'MP4 export needs WebCodecs. Open this market in a recent desktop version of Chrome or Edge.'
     )
   const picker = window as Window & Picker
-  if (p.length > 150 && !picker.showSaveFilePicker)
+  if (direct && !picker.showSaveFilePicker)
     throw Error(
       'To save a film this long directly to disk, open this market in desktop Chrome or Edge, or choose Highlights.'
     )
-  const handle =
-    p.length > 150
-      ? await picker.showSaveFilePicker?.({
-          suggestedName: name,
-          types: [
-            { description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } },
-          ],
-        })
-      : undefined
-  signal.throwIfAborted()
-  const canvas = document.createElement('canvas')
-  canvas.width = 1080
-  canvas.height = 1350
-  const frame = new Picture(canvas, p, { ...style })
-  const bitrate = fps === 60 ? 8_500_000 : 5_600_000
-  const codec = 'avc1.64002a'
+  const bitrate = videoBitrate(fps)
   if (
     !(
       await VideoEncoder.isConfigSupported({
@@ -240,6 +230,36 @@ export async function encode(
     throw Error(
       'This browser cannot encode AAC. Disable music and trade sounds or try Chrome on Windows or macOS.'
     )
+}
+
+export async function encode(
+  p: Plan,
+  style: Style,
+  fps: number,
+  sound: Sound,
+  name: string,
+  signal: AbortSignal,
+  progress: (pct: number, c: HTMLCanvasElement) => void
+) {
+  const audible = sound.track !== 'none' || sound.effects
+  const direct = savesToDisk(p.length)
+  const picker = window as Window & Picker
+  const handle = direct
+    ? await picker.showSaveFilePicker?.({
+        suggestedName: name,
+        types: [
+          { description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } },
+        ],
+      })
+    : undefined
+  checkReplayAbort(signal)
+  await checkExport(fps, audible, direct)
+  checkReplayAbort(signal)
+  const canvas = document.createElement('canvas')
+  canvas.width = 1080
+  canvas.height = 1350
+  const frame = new Picture(canvas, p, { ...style })
+  const bitrate = videoBitrate(fps)
   // Keep the encoder out of the editor's initial download. The file picker
   // above still runs within the user's original click.
   const {
@@ -250,9 +270,9 @@ export async function encode(
     Output,
     StreamTarget,
   } = await import('mediabunny')
-  signal.throwIfAborted()
+  checkReplayAbort(signal)
   const mix = audible ? await score(p, sound) : null
-  signal.throwIfAborted()
+  checkReplayAbort(signal)
   const file = await handle?.createWritable()
   const target = file
     ? new StreamTarget(
@@ -281,7 +301,7 @@ export async function encode(
     await out.start()
     const n = p.length * fps
     for (let i = 0; i < n; i++) {
-      signal.throwIfAborted()
+      checkReplayAbort(signal)
       if (mix && audio && i % fps === 0) await audio.add(mix.chunk(i / fps, 1))
       frame.draw(i / fps)
       await video.add(i / fps, 1 / fps)
@@ -290,7 +310,7 @@ export async function encode(
         await new Promise((r) => setTimeout(r, 0))
       }
     }
-    signal.throwIfAborted()
+    checkReplayAbort(signal)
     await out.finalize()
     await file?.close()
     return target instanceof BufferTarget

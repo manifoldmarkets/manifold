@@ -2,7 +2,9 @@
 
 The market header and existing share panels offer **Share → Create replay** on public play-money CPMM markets with activity. Once `liveContract.isResolved` is true, a second action appears below the chart. Closing for trading alone does not trigger the prompt.
 
-The editor is a client-only dynamic import. It reads the active environment’s public market, bets and profile endpoints without cookies or account tokens. No video is uploaded. Close the dialog to cancel an import or export. Use current Chrome or Edge with WebCodecs for local MP4 export. Long edits over 150 seconds need a writable file handle. Audio requires AAC support.
+The editor is a client-only dynamic import. It reads the active environment’s public market, bets and profile endpoints without cookies or account tokens. No video is uploaded. Close the dialog to cancel an import or export. Use current Chrome or Edge with WebCodecs for local MP4 export. Touch devices default to 30 fps and save directly to disk above 90 seconds. Other devices default to 60 fps and save directly to disk above 150 seconds. Longer edits require a writable file handle. The editor checks H.264 and, for sound, AAC support before enabling export. Preview remains available without an encoder.
+
+Reopening the same resolved market within a minute can reuse up to 20,000 trade records in memory. The market metadata is checked again on each open, and new trades or market updates invalidate the snapshot. Portraits and chart notes are fetched separately.
 
 ## Customizing a replay
 

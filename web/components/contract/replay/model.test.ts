@@ -62,6 +62,7 @@ import {
   type Bet,
 } from './model'
 import { historyBets, portraitRoster, replayView } from './market'
+import { checkReplayAbort, replaySignal } from './requests'
 const m: Market = {
   id: 'a',
   question: 'Will the expedition reach the summit?',
@@ -191,6 +192,54 @@ test('paginates through a tied timestamp without counting the same record twice'
     assert.equal(tape(m, history).trades.length, 1002)
   } finally {
     globalThis.fetch = prev
+  }
+})
+test('a full page of simultaneous bets widens the same boundary once', async () => {
+  const prev = globalThis.fetch
+  const page = Array.from({ length: 1000 }, (_, i) =>
+    bet(i + 1, { createdTime: 2000 })
+  )
+  let calls = 0
+  try {
+    globalThis.fetch = async (url) => {
+      const query = new URL(String(url)).searchParams
+      if (calls > 0) assert.equal(query.get('beforeTime'), '2001')
+      if (++calls <= 2) return Response.json(page)
+      assert.ok(Number(query.get('limit')) > page.length)
+      return Response.json([
+        ...page,
+        bet(1001, { createdTime: 2000 }),
+        bet(1002, { createdTime: 1000 }),
+      ])
+    }
+    const bets = await historyBets(m, new AbortController().signal, () => {})
+    assert.equal(bets.length, 1002)
+    assert.equal(calls, 3)
+    assert.equal(bets[0].createdTime, 1000)
+  } finally {
+    globalThis.fetch = prev
+  }
+})
+test('deadlines and closing the modal work without AbortSignal.any', async () => {
+  const original = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
+  Object.defineProperty(AbortSignal, 'any', {
+    configurable: true,
+    value: undefined,
+  })
+  try {
+    const ctrl = new AbortController()
+    const timed = replaySignal(ctrl.signal, 1)
+    await new Promise<void>((resolve) =>
+      timed.addEventListener('abort', () => resolve(), { once: true })
+    )
+    assert.equal(ctrl.signal.aborted, false)
+    const pending = replaySignal(ctrl.signal, 60000)
+    ctrl.abort()
+    assert.throws(() => checkReplayAbort(pending), { name: 'AbortError' })
+    assert.equal(replaySignal(ctrl.signal, 60000).aborted, true)
+  } finally {
+    if (original) Object.defineProperty(AbortSignal, 'any', original)
+    else Reflect.deleteProperty(AbortSignal, 'any')
   }
 })
 test('one price for concurrent fills, one entry per order and instant', () => {

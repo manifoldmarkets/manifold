@@ -8,6 +8,7 @@ import {
   type ProfitRow,
 } from './replay-stories'
 import { num, type Tape } from './model'
+import { replaySignal } from './requests'
 
 export function useTrader(tape: Tape | undefined, self?: string) {
   const [picked, setPicked] = useState<string>()
@@ -23,7 +24,7 @@ export function useTrader(tape: Tape | undefined, self?: string) {
   useEffect(() => {
     if (!uid || !contract) return
     const ctrl = new AbortController()
-    const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(7500)])
+    const signal = replaySignal(ctrl.signal, 7500)
     get<ProfitRow[]>(
       'market/' +
         encodeURIComponent(contract) +
