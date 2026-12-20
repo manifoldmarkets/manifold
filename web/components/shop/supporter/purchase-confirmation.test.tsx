@@ -9,7 +9,8 @@ import { formatMoney } from 'common/util/format'
 import { MembershipGrantView } from 'common/membership-grants'
 import { PurchaseConfirmation } from './purchase-confirmation'
 import { membershipStatus } from './membership-status'
-import { OverdueRenewal, SubscribeButton } from './subscribe-button'
+import { MembershipRenewal, SubscribeButton } from './subscribe-button'
+import { PaymentList } from './subscription-history'
 import { BenefitsTable } from './benefits-table'
 import { MembershipGrantsPanel } from './membership-grants'
 
@@ -91,31 +92,32 @@ test('the purchase control offers Plus again after grace even with a running upg
     )
     return renderToStaticMarkup(
       <>
-        {overdueTier && (
-          <OverdueRenewal
-            tier={overdueTier}
+        <MembershipRenewal
+          {...checkout}
+          overdueTier={overdueTier}
+          disabled={false}
+          onCancel={() => undefined}
+        />
+        {(!checkout.currentTier || !checkout.currentEntitlement?.autoRenew) && (
+          <SubscribeButton
+            {...checkout}
+            entitlements={entitlements}
+            tier="basic"
+            isAutoRenewing={checkout.currentEntitlement?.autoRenew}
+            effectiveBalance={10000}
+            loading={false}
             disabled={false}
-            onCancel={() => undefined}
+            onClick={() => undefined}
           />
         )}
-        <SubscribeButton
-          {...checkout}
-          entitlements={entitlements}
-          tier="basic"
-          isAutoRenewing={checkout.currentEntitlement?.autoRenew}
-          effectiveBalance={10000}
-          loading={false}
-          disabled={false}
-          onClick={() => undefined}
-        />
       </>
     )
   }
-  assert.match(button(24), /Cancel Subscription/)
+  assert.match(button(24), /Cancel renewal/)
   assert.match(button(25), /Renew Plus/)
   const overdue = button(26)
   assert.match(overdue, /Plus renewal is overdue/)
-  assert.match(overdue, />Cancel</)
+  assert.match(overdue, />Cancel renewal</)
   assert.match(overdue, /Renew Plus/)
   assert.doesNotMatch(overdue, / disabled=""/)
   assert.equal(
@@ -160,18 +162,70 @@ test('the membership panel only promises a return to Plus if renewal succeeds', 
     },
   }
   const panel = (next: MembershipGrantView['next']) =>
-    renderToStaticMarkup(
-      <MembershipGrantsPanel
-        view={{ ...view, next }}
-        cancelling={false}
-        turnOffRenewal={() => undefined}
-      />
-    )
+    renderToStaticMarkup(<MembershipGrantsPanel view={{ ...view, next }} />)
   assert.match(
     panel(view.next),
     /Pro until Dec 17, then back to Plus if it renews\./
   )
   assert.doesNotMatch(panel(null), /back to Plus/)
+  assert.match(
+    panel(null),
+    /<details[^>]*><summary.*Free membership days.*<\/summary>/
+  )
+  assert.doesNotMatch(panel(null), /<details[^>]* open|Cancel renewal/)
+})
+
+test('a paused plan can stop renewing independently of checkout and free grants', () => {
+  const render = (autoRenew: boolean) =>
+    renderToStaticMarkup(
+      <MembershipRenewal
+        currentTier={null}
+        currentEntitlement={null}
+        overdueTier={null}
+        paused={{
+          tier: 'plus',
+          remainingMs: 2 * DAY_MS,
+          daysLeft: 2,
+          checkoutExpiresTime: Date.now() - DAY_MS,
+          enabled: true,
+          autoRenew,
+        }}
+        disabled={false}
+        onCancel={() => undefined}
+      />
+    )
+  assert.match(render(true), /Paid Pro paused/)
+  assert.match(render(true), /2 days left/)
+  assert.match(render(true), /Cancel renewal/)
+  assert.match(render(false), /Auto-renewal off/)
+  assert.doesNotMatch(render(false), /Cancel renewal/)
+})
+
+test('history distinguishes purchase and coverage dates, including credited changes', () => {
+  const html = renderToStaticMarkup(
+    <PaymentList
+      payments={[
+        {
+          id: 1,
+          kind: 'change',
+          tier: 'basic',
+          rail: 'mana',
+          status: 'paid',
+          amountMana: 0,
+          purchasedTime: Date.UTC(2026, 11, 30, 20),
+          periodStart: Date.UTC(2027, 0, 1, 20),
+          periodEnd: Date.UTC(2027, 1, 1, 20),
+        },
+      ]}
+    />
+  )
+  assert.match(html, /Changed plan Dec 30, 2026/)
+  assert.match(html, /Jan 1, 2027 – Feb 1, 2027/)
+  assert.ok(html.includes(`${formatMoney(0)} · Mana`))
+  assert.match(
+    renderToStaticMarkup(<PaymentList payments={[]} />),
+    /No subscription payments yet/
+  )
 })
 
 test('a free Plus replacement discloses lost Pro credit during a Premium upgrade', (t) => {

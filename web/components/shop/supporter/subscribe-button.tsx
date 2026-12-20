@@ -9,28 +9,68 @@ import {
 import { UserEntitlement } from 'common/shop/types'
 import { Button } from 'web/components/buttons/button'
 import { TIER_ITEMS } from './tier-items'
-import { membershipChangeCredit } from 'common/membership-grants'
+import {
+  formatMembershipDay,
+  formatMembershipDays,
+  membershipChangeCredit,
+  type MembershipGrantView,
+} from 'common/membership-grants'
 
-export function OverdueRenewal({
-  tier,
+export function MembershipRenewal({
+  currentTier,
+  currentEntitlement,
+  paused,
+  overdueTier,
   disabled,
   onCancel,
 }: {
-  tier: SupporterTier
+  currentTier: SupporterTier | null
+  currentEntitlement: UserEntitlement | null
+  paused?: MembershipGrantView['paid']
+  overdueTier: SupporterTier | null
   disabled: boolean
   onCancel: () => void
 }) {
+  const tier = paused?.tier ?? overdueTier ?? currentTier
+  if (!tier) return null
+  const autoRenew = paused
+    ? paused.autoRenew
+    : !!overdueTier || currentEntitlement?.autoRenew
+  const expires = currentEntitlement?.expiresTime
+  const name = SUPPORTER_TIERS[tier].name
+  if (!paused && !overdueTier && !expires && !autoRenew) return null
+
   return (
-    <div className="border-ink-200 bg-canvas-0 flex items-center justify-between gap-3 rounded-xl border p-3 text-sm">
-      <span>{SUPPORTER_TIERS[tier].name} renewal is overdue</span>
-      <Button
-        size="sm"
-        color="gray-outline"
-        onClick={onCancel}
-        disabled={disabled}
-      >
-        Cancel
-      </Button>
+    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
+      <div>
+        <div className="font-semibold">
+          {paused
+            ? `Paid ${name} paused`
+            : overdueTier || (autoRenew && expires && expires <= Date.now())
+            ? `${name} renewal is overdue`
+            : expires
+            ? `${name} ${autoRenew ? 'renews' : 'ends'} ${formatMembershipDay(
+                expires
+              )}`
+            : name}
+        </div>
+        <p className="text-ink-600 text-xs">
+          {paused &&
+            paused.remainingMs > 0 &&
+            `${formatMembershipDays(paused.remainingMs)} left · `}
+          Auto-renewal {autoRenew ? 'on' : 'off'}
+        </p>
+      </div>
+      {autoRenew && (
+        <Button
+          size="sm"
+          color="red-outline"
+          onClick={onCancel}
+          disabled={disabled}
+        >
+          Cancel renewal
+        </Button>
+      )}
     </div>
   )
 }

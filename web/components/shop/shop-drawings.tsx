@@ -107,7 +107,7 @@ export function ShopDrawings(props: {
               <Link
                 key={kind}
                 href={`/${kind}`}
-                className="hover:bg-canvas-50 flex items-center gap-2 px-3 py-3 text-sm focus-visible:outline-offset-[-2px] sm:px-4"
+                className="hover:bg-canvas-50 flex items-center gap-1.5 px-2 py-3 text-xs focus-visible:outline-offset-[-2px] min-[360px]:gap-2 min-[360px]:px-3 min-[360px]:text-sm sm:px-4"
               >
                 <Icon className={clsx('h-4 w-4 shrink-0', accent)} />
                 <span className="font-medium">{title}</span>
@@ -116,6 +116,7 @@ export function ShopDrawings(props: {
                   {new Date(closeTime).toLocaleDateString(undefined, {
                     month: 'short',
                     day: 'numeric',
+                    year: 'numeric',
                   })}
                 </span>
                 <ChevronRightIcon className="text-ink-500 h-4 w-4 shrink-0" />

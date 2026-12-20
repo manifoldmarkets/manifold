@@ -5,10 +5,7 @@ import { ChevronLeftIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
 import { sumBy } from 'lodash'
 import { FaStar } from 'react-icons/fa'
-import {
-  formatMembershipDay,
-  formatMembershipDays,
-} from 'common/membership-grants'
+import { SubscriptionHistory } from 'web/components/shop/supporter/subscription-history'
 import { MAX_LOAN_NET_WORTH_PERCENT } from 'common/loans'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { REFERRAL_AMOUNT } from 'common/economy'
@@ -50,7 +47,7 @@ import {
   BenefitsTable,
   TierSelector,
   SubscribeButton,
-  OverdueRenewal,
+  MembershipRenewal,
   MembershipCheckoutStatus,
   PurchaseConfirmation,
   TIER_ITEMS,
@@ -68,7 +65,8 @@ export default function SupporterPage() {
   const [celebrationTier, setCelebrationTier] = useState<SupporterTier>()
   const confirmation = useMembershipConfirmation()
   const confirmingPurchase = confirmation.quote
-  const [confirmingCancel, setConfirmingCancel] = useState(false)
+  const [cancelUserId, setCancelUserId] = useState<string>()
+  const [purchaseCount, setPurchaseCount] = useState(0)
   const [cancelling, setCancelling] = useState(false)
   const [membershipRefreshByUser, setMembershipRefreshByUser] = useState<
     Record<string, 'refreshing' | 'failed' | undefined>
@@ -106,10 +104,6 @@ export default function SupporterPage() {
     grants.view
   )
   const { currentTier, currentEntitlement } = checkout
-  const isSupporter = currentTier !== null
-  const renewalDate = currentEntitlement?.expiresTime
-    ? formatMembershipDay(currentEntitlement.expiresTime)
-    : null
 
   const refreshMembership = async () => {
     if (!user) return
@@ -149,6 +143,7 @@ export default function SupporterPage() {
         expectedLostCredit,
       })
       confirmation.close()
+      setPurchaseCount((count) => count + 1)
       setCelebrationTier(tier)
       setShowCelebration(true)
       toast.success('Thank you for your support!')
@@ -170,13 +165,13 @@ export default function SupporterPage() {
   }
 
   const handleCancelSubscription = async () => {
-    if (!user) return
+    if (!user || user.id !== cancelUserId || cancelling) return
     setCancelling(true)
     try {
       await api('shop-cancel-subscription', {})
       await grants.refresh()
       toast.success('Automatic renewal is off.')
-      setConfirmingCancel(false)
+      setCancelUserId(undefined)
       await refreshMembership()
     } catch (e) {
       toast.error(
@@ -207,7 +202,7 @@ export default function SupporterPage() {
     : undefined
 
   // Hover previews the comparison only. Checkout always uses the selected plan.
-  const canCancel = selectedTier === currentTier && isAutoRenewing
+  const selectedPlanRenews = selectedTier === currentTier && isAutoRenewing
   const effectiveTier = user && getEffectiveTier(user)
   const defaultComparison =
     effectiveTier &&
@@ -256,78 +251,53 @@ export default function SupporterPage() {
           </p>
         </header>
         {user && (
-          <Row className="border-ink-200 bg-canvas-0 flex-wrap items-center justify-between gap-3 rounded-xl border bg-gradient-to-br from-amber-50/80 via-transparent to-indigo-50/60 p-3 dark:from-amber-500/10 dark:to-indigo-500/10 sm:p-4">
-            <Row className="min-w-0 flex-1 items-center gap-3">
-              <Avatar
-                username={user.username}
-                avatarUrl={user.avatarUrl}
-                size="md"
-                noLink
-                entitlements={user.entitlements}
-                displayContext="shop"
-              />
-              <Col className="min-w-0 gap-0.5">
-                <Row className="items-center gap-1.5">
+          <section className="divide-ink-200 border-ink-200 bg-canvas-0 divide-y overflow-hidden rounded-xl border">
+            <Row className="flex-wrap items-center justify-between gap-3 bg-gradient-to-br from-amber-50/80 via-transparent to-indigo-50/60 p-4 dark:from-amber-500/10 dark:to-indigo-500/10">
+              <Row className="min-w-0 flex-1 items-center gap-3">
+                <Avatar
+                  username={user.username}
+                  avatarUrl={user.avatarUrl}
+                  size="md"
+                  noLink
+                  entitlements={user.entitlements}
+                  displayContext="shop"
+                />
+                <Col className="min-w-0 gap-0.5">
                   <span className="truncate font-semibold">{user.name}</span>
-                  {benefitTier && (
-                    <TierBadge tier={benefitTier} size="sm" animate />
-                  )}
-                </Row>
-                <span className="text-ink-600 text-sm">
-                  {benefitTier
-                    ? SUPPORTER_TIERS[benefitTier].displayName
-                    : 'Free plan'}
-                </span>
-                {currentEntitlement?.grantedTime && (
-                  <span className="text-ink-500 text-xs">
-                    Member since{' '}
-                    {new Date(
-                      currentEntitlement.grantedTime
-                    ).toLocaleDateString(undefined, {
-                      month: 'short',
-                      year: 'numeric',
-                    })}
+                  <span className="text-ink-600 flex items-center gap-1 text-sm">
+                    {benefitTier ? (
+                      <>
+                        <TierBadge tier={benefitTier} size="sm" animate />
+                        {grants.active?.tier === benefitTier && 'Free '}
+                        {SUPPORTER_TIERS[benefitTier].name}
+                      </>
+                    ) : (
+                      'Free plan'
+                    )}
                   </span>
-                )}
-              </Col>
-            </Row>
-            {isSupporter && renewalDate && !grants.view?.paid ? (
-              <Col className="items-end gap-0.5">
-                <div className="text-ink-600 text-xs">
-                  {SUPPORTER_TIERS[currentTier].name}{' '}
-                  {isAutoRenewing ? 'renews' : 'ends'}
-                </div>
-                <span className="font-semibold">{renewalDate}</span>
-                {!!grants.view?.remainingFreeMs && (
-                  <span className="text-ink-600 text-right text-xs">
-                    includes{' '}
-                    {formatMembershipDays(grants.view.remainingFreeMs, 'free')}
-                  </span>
-                )}
-              </Col>
-            ) : (
+                </Col>
+              </Row>
               <Col className="items-end gap-0.5">
                 <span className="text-ink-600 text-xs">Balance</span>
                 <span className="font-semibold tabular-nums">
                   {formatMoney(user.balance)}
                 </span>
               </Col>
-            )}
-          </Row>
+            </Row>
+            <MembershipRenewal
+              {...checkout}
+              paused={grants.view?.paid}
+              overdueTier={overdueTier}
+              onCancel={() => setCancelUserId(user.id)}
+              disabled={!!purchasing || cancelling || refreshingMembership}
+            />
+            <MembershipGrantsPanel view={grants.view} />
+            <SubscriptionHistory
+              key={`${user.id}-${purchaseCount}`}
+              userId={user.id}
+            />
+          </section>
         )}
-
-        {overdueTier && (
-          <OverdueRenewal
-            tier={overdueTier}
-            onCancel={() => setConfirmingCancel(true)}
-            disabled={!!purchasing || cancelling || refreshingMembership}
-          />
-        )}
-        <MembershipGrantsPanel
-          view={grants.view}
-          cancelling={cancelling}
-          turnOffRenewal={handleCancelSubscription}
-        />
 
         <section className="flex flex-col gap-4">
           <h2 className="text-lg font-semibold">Choose a plan</h2>
@@ -364,7 +334,7 @@ export default function SupporterPage() {
               Sign in to subscribe
             </Button>
           )}
-          {user && (checkoutGrantView || canCancel) && (
+          {user && checkoutGrantView && !selectedPlanRenews && (
             <SubscribeButton
               tier={selectedTier}
               {...checkout}
@@ -377,7 +347,6 @@ export default function SupporterPage() {
                 membershipRefreshFailed
               }
               onClick={() => confirmation.open(selectedTier)}
-              onCancelClick={() => setConfirmingCancel(true)}
               entitlements={user?.entitlements}
               isAutoRenewing={checkout.currentEntitlement?.autoRenew}
             />
@@ -487,47 +456,35 @@ export default function SupporterPage() {
       </Modal>
 
       {/* Cancel Subscription Confirmation Modal */}
-      <Modal open={confirmingCancel} setOpen={setConfirmingCancel}>
+      <Modal
+        open={!!user && user.id === cancelUserId}
+        setOpen={(open) => {
+          if (!open && !cancelling) setCancelUserId(undefined)
+        }}
+      >
         <Col className="bg-canvas-0 max-w-md rounded-xl p-6">
-          <h2 className="mb-2 text-xl font-bold">Cancel Subscription?</h2>
-          {overdueTier ? (
-            <p className="text-ink-600 mb-4">
-              Turn off automatic renewal for {SUPPORTER_TIERS[overdueTier].name}
-              ?
-            </p>
-          ) : (
-            <p className="text-ink-600 mb-4">
-              Your paid {currentTier && SUPPORTER_TIERS[currentTier].name}{' '}
-              membership will remain active until{' '}
-              <span className="font-semibold">
-                {currentEntitlement?.expiresTime
-                  ? new Date(
-                      currentEntitlement.expiresTime
-                    ).toLocaleDateString()
-                  : 'the end of the current period'}
-              </span>
-              , but will not automatically renew.
-            </p>
-          )}
-          <p className="text-ink-500 mb-6 text-sm">
-            You can resubscribe at any time to continue enjoying your benefits.
+          <h2 className="mb-2 text-xl font-bold">Turn off auto-renewal?</h2>
+          <p className="text-ink-600 mb-6">
+            Your subscription won't renew or charge you mana again. You keep any
+            remaining paid time and free membership days.
           </p>
-          <Row className="justify-end gap-3">
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <Button
               color="gray-outline"
-              onClick={() => setConfirmingCancel(false)}
+              onClick={() => setCancelUserId(undefined)}
               disabled={cancelling}
             >
-              Keep Subscription
+              Keep renewing
             </Button>
             <Button
               color="red"
               onClick={handleCancelSubscription}
               loading={cancelling}
+              disabled={cancelling}
             >
-              Cancel Subscription
+              Cancel renewal
             </Button>
-          </Row>
+          </div>
         </Col>
       </Modal>
     </Page>

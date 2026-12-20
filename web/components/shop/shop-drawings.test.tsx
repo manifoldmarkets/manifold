@@ -56,6 +56,7 @@ test('a full drawing always precedes the compact results link', (t) => {
   const prize = renderDrawings(live, archived - DAY_MS)
   assert.match(prize, /href="\/prize".*Enter drawing.*href="\/charity".*Ended/)
   assert.doesNotMatch(prize, /\$250|Example charity/)
+  assert.match(renderDrawings(Date.UTC(2025, 11, 28), live), /Ended .*2025/)
 })
 
 test('both results stay full until seven days after close, even without a winner', (t) => {

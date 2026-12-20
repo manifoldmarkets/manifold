@@ -2268,15 +2268,14 @@ export function SupporterCard() {
       >
         <h2 className="flex items-center gap-2 text-base font-bold sm:text-lg">
           <FaStar className="h-5 w-5 text-amber-500" />
-          Manifold Membership
+          <span>
+            <span className="hidden min-[420px]:inline">Manifold </span>
+            Membership
+          </span>
         </h2>
-        <span className="text-primary-700 flex items-center text-sm font-medium group-hover:underline">
-          {overdueTier || active
+        <span className="text-primary-700 flex items-center text-xs font-medium group-hover:underline min-[360px]:text-sm">
+          {overdueTier || active || isSupporter
             ? 'View membership'
-            : isSupporter
-            ? isAutoRenewing
-              ? 'Manage subscription'
-              : 'Resubscribe'
             : 'Compare plans'}
           <ChevronRightIcon className="h-4 w-4" />
         </span>
@@ -2295,13 +2294,12 @@ export function SupporterCard() {
             />
             <span className="truncate text-sm font-semibold">{user.name}</span>
             {previewTier ? (
-              <>
+              <span className="border-ink-200 bg-canvas-0 inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium">
                 <TierBadge tier={previewTier} size="sm" animate />
-                <span className="text-ink-600 text-sm">
-                  {SUPPORTER_TIERS[previewTier].name}
-                  {hoveredTier && ' preview'}
-                </span>
-              </>
+                {active?.tier === previewTier && !hoveredTier && 'Free '}
+                {SUPPORTER_TIERS[previewTier].name}
+                {hoveredTier && ' preview'}
+              </span>
             ) : (
               !overdueTier && (
                 <span className="text-ink-600 whitespace-nowrap text-sm">
@@ -2321,31 +2319,16 @@ export function SupporterCard() {
             paidTier &&
             !view?.paid &&
             renewalDate && (
-              <span className="text-ink-600 text-sm">
-                {SUPPORTER_TIERS[paidTier].name}{' '}
-                {isAutoRenewing ? 'renews' : 'ends'} {renewalDate}
+              <span className="text-ink-600 text-xs">
+                {paidTier !== currentTier &&
+                  `${SUPPORTER_TIERS[paidTier].name} · `}
+                {isAutoRenewing ? 'Renews' : 'Ends'} {renewalDate}
               </span>
             )
           )}
         </Row>
       )}
 
-      {active && (
-        <p className="text-ink-700 mt-2 text-sm">
-          Free {SUPPORTER_TIERS[active.tier].name} days until{' '}
-          {formatMembershipDate(active.endsTime)}.
-          {view?.paid &&
-            ` Your paid ${
-              SUPPORTER_TIERS[view.paid.tier].name
-            } membership is paused.`}
-        </p>
-      )}
-      {!!view?.banked.length && (
-        <p className="text-ink-600 mt-1 text-sm">
-          {view.banked.length} banked{' '}
-          {view.banked.length === 1 ? 'grant' : 'grants'}
-        </p>
-      )}
       {!isSupporter && (
         <div className="relative mt-3 grid grid-cols-3 gap-2">
           {TIER_ORDER.map((tier) => (
