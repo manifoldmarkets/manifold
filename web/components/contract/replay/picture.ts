@@ -24,8 +24,14 @@ import { crossingRadius } from './holders'
 import { HolderPicture } from './holder-picture'
 import { cache } from './market'
 import { MANIFOLD_LOGO_PATH } from 'web/components/icons/logo-icon'
-import { answerLabel, boardResult } from './leaderboard'
+import { answerLabel, answerTrails, boardResult } from './leaderboard'
 import { drawBoard } from './board-picture'
+import {
+  drawFlagLabel,
+  hasFlag,
+  labelWidth,
+  type FlagImages,
+} from './replay-flags'
 import { palette, type Theme } from './themes'
 const ease = (x: number) => {
   const t = clamp(x)
@@ -49,6 +55,9 @@ export const amount = (v: number) =>
         maximumFractionDigits: Math.abs(v) < 10 ? 2 : 0,
       })
 export type Style = {
+  flags?: FlagImages
+  noBubbles?: boolean
+  tradeFocus?: boolean
   theme: Theme
   title: string
   private: boolean
@@ -121,7 +130,8 @@ export class ReplayArt {
     this.set(sz, w, serif, track)
     c.textAlign = align
     c.fillStyle = color
-    c.fillText(str, x, y, max)
+    if (hasFlag(str)) drawFlagLabel(c, str, x, y, sz, max, this.style.flags)
+    else c.fillText(str, x, y, max)
   }
   cap(
     s: string,
@@ -176,7 +186,7 @@ export class ReplayArt {
         let curr = ''
         for (const word of s.trim().split(/\s+/)) {
           const l = curr ? curr + ' ' + word : word
-          if (curr && this.c.measureText(l).width > width) {
+          if (curr && labelWidth(this.c, l, sz, this.style.flags) > width) {
             lines.push(curr)
             curr = word
           } else curr = l
@@ -268,21 +278,24 @@ export class ReplayArt {
     this.heading(this.style.title || question, answer)
     c.save()
     c.translate(540, answer ? 718 : 691)
-    c.beginPath()
-    c.ellipse(0, 0, 422, 192, -0.24, 0, tau)
-    c.lineWidth = 2
-    c.strokeStyle = colors.rule
-    c.stroke()
-    for (let i = 0; i < 18; i++) {
-      const angle = (tau * i) / 18 + 0.29
-      const x = 422 * Math.cos(angle),
-        y = 192 * Math.sin(angle)
-      this.dot(
-        x * Math.cos(-0.24) - y * Math.sin(-0.24),
-        y * Math.cos(-0.24) + x * Math.sin(-0.24),
-        9 + 6 * (1 + Math.sin(angle)),
-        i % 3 === 0 ? colors.accent : colors.rule
-      )
+    if (this.style.noBubbles) c.scale(1.28, 1.28)
+    else {
+      c.beginPath()
+      c.ellipse(0, 0, 422, 192, -0.24, 0, tau)
+      c.lineWidth = 2
+      c.strokeStyle = colors.rule
+      c.stroke()
+      for (let i = 0; i < 18; i++) {
+        const angle = (tau * i) / 18 + 0.29
+        const x = 422 * Math.cos(angle),
+          y = 192 * Math.sin(angle)
+        this.dot(
+          x * Math.cos(-0.24) - y * Math.sin(-0.24),
+          y * Math.cos(-0.24) + x * Math.sin(-0.24),
+          9 + 6 * (1 + Math.sin(angle)),
+          i % 3 === 0 ? colors.accent : colors.rule
+        )
+      }
     }
     this.dial(0)
     this.mark(0, 0, 209, colors.accent)
@@ -320,6 +333,7 @@ export class Picture extends ReplayArt {
   private elapsed = 0
   private readout?: (t: number) => number
   private path: Plan['path']
+  trails?: ReturnType<typeof answerTrails>
   boardT: number[]
   labels = new Map<string, string>()
   feedT: number[]
@@ -345,6 +359,14 @@ export class Picture extends ReplayArt {
           this.path.push([(e.cursor - p.start) / (p.end - p.start), e.price])
       this.path.sort((a, b) => a[0] - b[0])
     }
+    if (p.crowd === 'none' && p.tape.book)
+      this.trails = answerTrails(
+        p.tape.book,
+        p.tape.trades,
+        p.moments,
+        p.start,
+        p.end
+      )
     this.boardT = p.board?.map((s) => s.at) ?? []
     for (const a of p.tape.market.answers ?? [])
       this.labels.set(a.id, answerLabel(a))
@@ -436,13 +458,20 @@ export class Picture extends ReplayArt {
   }
   shorten(s: string, width: number, size: number, weight: number) {
     this.set(size, weight)
-    if (this.c.measureText(s).width <= width) return s
+    if (labelWidth(this.c, s, size, this.style.flags) <= width) return s
     const chars = Array.from(s)
     let a = 0,
       b = chars.length
     while (a < b) {
       const mid = Math.ceil((a + b) / 2)
-      if (this.c.measureText(chars.slice(0, mid).join('') + '…').width <= width)
+      if (
+        labelWidth(
+          this.c,
+          chars.slice(0, mid).join('') + '…',
+          size,
+          this.style.flags
+        ) <= width
+      )
         a = mid
       else b = mid - 1
     }
@@ -496,7 +525,7 @@ export class Picture extends ReplayArt {
     orbit(false)
     c.save()
     c.translate(540, y)
-    const b = 0.995 + 0.017 * Math.cos(dt * 2.8)
+    const b = (p.crowd === 'none' ? 1.28 : 0.995) + 0.017 * Math.cos(dt * 2.8)
     c.scale(b, b)
     this.dial(dt)
     c.beginPath()
@@ -683,19 +712,44 @@ export class Picture extends ReplayArt {
     this.text('manifold.markets', 122, y, 35, accent, 660, 'left', 277)
     if (caption) this.cap(caption, 1013, y - 2, 24, slate, 'right', 553)
   }
-  graph(t: number, idx: number, quote: number, y: number) {
+  get feedTop() {
+    // Trade focus gains up to three extra rows. Keep every leaderboard legible.
+    const n = Math.min(8, this.p.tape.book?.answers.length ?? 0)
+    const extra = this.style.tradeFocus
+      ? Math.min(3, Math.floor((520 - 54 * n) / 74))
+      : 0
+    return 905 - Math.max(0, extra) * 74
+  }
+  graph(t: number, idx: number, quote: number, y: number, height = 108) {
     const c = this.c,
       p = this.p
-    const x0 = 448,
+    const wide = p.crowd === 'none'
+    const x0 = wide ? 164 : 448,
       x1 = 1001,
       y0 = y + 80
     const f = clamp((t - p.start) / (p.end - p.start))
     const x = x0 + f * (x1 - x0),
-      ey = y0 - quote * 108
-    for (const h of [0, 54, 108]) {
-      if (h === 54) c.setLineDash([7, 7])
-      this.line(x0, y0 - h, x1, y0 - h, this.colors.rule, 1.7)
+      ey = y0 - quote * height
+    const steps = wide && height > 280 ? 4 : 2
+    for (let i = 0; i <= steps; i++) {
+      const at = y0 - (i * height) / steps
+      if (i && i < steps) c.setLineDash([7, 7])
+      this.line(x0, at, x1, at, this.colors.rule, 1.7)
       c.setLineDash([])
+      if (wide)
+        this.text(
+          priceLabel(p.tape.market, i / steps),
+          141,
+          at + 9,
+          29,
+          this.colors.slate,
+          505,
+          'right',
+          84
+        )
+    }
+    if (wide) {
+      this.line(x, y0 - height, x, y0, this.colors.accent + '45', 2)
     }
     if (p.swing && idx >= p.swing.from) {
       const start =
@@ -704,25 +758,30 @@ export class Picture extends ReplayArt {
       const last =
         x0 + ((x1 - x0) * (p.moments[p.swing.to] - p.start)) / (p.end - p.start)
       c.fillStyle = this.colors.accent + '16'
-      c.fillRect(start, y0 - 108, Math.min(last, x) - start, 108)
-      this.line(start, y0 - 108, start, y0, this.colors.accent + '54', 1.2)
+      c.fillRect(start, y0 - height, Math.min(last, x) - start, height)
+      this.line(start, y0 - height, start, y0, this.colors.accent + '54', 1.2)
       if (idx >= p.swing.to)
-        this.line(last, y0 - 108, last, y0, this.colors.accent + '54', 1.2)
+        this.line(last, y0 - height, last, y0, this.colors.accent + '54', 1.2)
     }
     this.with(0.12, () =>
-      this.mark((x0 + x1) / 2, y0 - 55, 122, this.colors.accent)
+      this.mark(
+        (x0 + x1) / 2,
+        y0 - height / 2,
+        wide ? Math.min(250, height * 0.92) : 122,
+        this.colors.accent
+      )
     )
     const path = new Path2D()
-    path.moveTo(x0, y0 - p.tape.open * 108)
+    path.moveTo(x0, y0 - p.tape.open * height)
     for (const [u, q] of this.path) {
       if (u > f) break
-      path.lineTo(x0 + u * (x1 - x0), y0 - q * 108)
+      path.lineTo(x0 + u * (x1 - x0), y0 - q * height)
     }
     path.lineTo(x, ey)
-    c.lineWidth = 5.4
+    c.lineWidth = wide ? 7 : 5.4
     c.strokeStyle = this.colors.accent
     c.stroke(path)
-    const g = c.createLinearGradient(0, y0 - 108, 0, y0)
+    const g = c.createLinearGradient(0, y0 - height, 0, y0)
     g.addColorStop(0, this.colors.accent + '40')
     g.addColorStop(1, this.colors.accent + '03')
     c.fillStyle = g
@@ -734,13 +793,13 @@ export class Picture extends ReplayArt {
       if (e.cursor > t) break
       if (e.price == null) continue
       const px = x0 + ((x1 - x0) * (e.cursor - p.start)) / (p.end - p.start)
-      const py = y0 - e.price * 108
+      const py = y0 - e.price * height
       this.dot(px, py, 10, this.colors.paper)
       this.dot(px, py, 6, this.colors.ink)
     }
     if (this.event) {
       const pulse = 1 - (1 - this.elapsed) ** 3
-      this.line(x, y0 - 114, x, y0 + 4, this.colors.accent + '88', 2.5)
+      this.line(x, y0 - height - 6, x, y0 + 4, this.colors.accent + '88', 2.5)
       this.dot(x, ey, 18 + 23 * pulse, this.colors.accent + '28')
       this.dot(x, ey, 19, this.colors.ink)
     } else this.dot(x, ey, 18 + 5 * Math.sin(6 * t), this.colors.accent + '23')
@@ -1000,6 +1059,9 @@ export class Picture extends ReplayArt {
       ts = p.tape.trades
     const j = upper(this.feedT, t) - 1
     const strike = j >= 0 && p.stars.has(p.feed[j])
+    const offset = 905 - this.feedTop
+    c.save()
+    c.translate(0, -offset)
     this.line(64, 905, 1016, 905, this.colors.rule, 2)
     this.signature(961)
     const impact = strike ? ts[p.feed[j]].impact : undefined
@@ -1042,9 +1104,8 @@ export class Picture extends ReplayArt {
       )
     const count = num(idx + 1) + ' / ' + num(ts.length)
     this.text(count, 1012, 961, 33, this.colors.ink, 565, 'right', 217)
-    c.save()
     c.beginPath()
-    c.rect(45, 982, 982, 270)
+    c.rect(45, 982, 982, 270 + offset)
     c.clip()
     if (j >= 0) {
       const wait = t - this.feedT[j]
@@ -1055,14 +1116,14 @@ export class Picture extends ReplayArt {
       const L = strike
         ? clamp(pop(wait * this.logSpeed(j), 203, 23, 1), 0, 1)
         : 0
-      for (let back = 3; back >= 0; back--) {
+      for (let back = 3 + offset / 74; back >= 0; back--) {
         if (j < back) continue
         const e = ts[p.feed[j - back]]
         // Each new order enters below the header, pushing older trades
         // down through the fade at the bottom of the log.
         const y = 1045 + 74 * back - 74 * (1 - f) + (back > 0 ? L * 17 : 0)
         const alpha =
-          clamp((1265 - y) / 142) *
+          clamp((1265 + offset - y) / 142) *
           (back === 0 ? clamp(f * 1.3) : 1) *
           (back > 0 ? 0.77 - 0.15 * L : 1)
         this.tapeRow(e, y, back === 0 ? L : 0, alpha)
@@ -1113,7 +1174,7 @@ export class Picture extends ReplayArt {
     const opacity = ease(Math.min(elapsed / 0.11, (1 - elapsed) / 0.09))
     const caption = this.style.captions[e.id]?.trim() || e.caption
     // With a taller crowd, share the footer between the signature and note.
-    if (!this.style.showFeed && !this.p.board) {
+    if (!this.style.showFeed && (!this.p.board || this.p.crowd === 'none')) {
       this.with(opacity, () => {
         this.c.fillStyle = paper
         this.c.fillRect(0, 1070, 1080, 180)
@@ -1126,7 +1187,9 @@ export class Picture extends ReplayArt {
     this.with(opacity, () => {
       const c = this.c
       c.fillStyle = paper
-      c.fillRect(0, 901, 1080, 349)
+      const offset = 905 - this.feedTop
+      c.translate(0, -offset)
+      c.fillRect(0, 901, 1080, 349 + offset)
       this.line(64, 905, 1016, 905, this.colors.rule)
       this.with(ease(elapsed / 0.23), () => {
         c.translate(0, 12 * (1 - ease(elapsed / 0.19)))
@@ -1148,9 +1211,79 @@ export class Picture extends ReplayArt {
         } else {
           this.cap('Chart note', 1011, 963, 25, accent, 'right')
         }
-        this.title(caption, 1106, 57, 3)
+        this.title(caption, 1106 + offset / 2, offset ? 70 : 57, 3)
       })
     })
+  }
+  focusedOdds(t: number, idx: number, quote: number, now: number) {
+    const { tape, counts } = this.p
+    const { market: m, answer } = tape
+    const { ink, slate, accent, yes, no } = this.colors
+    const dense = this.style.tradeFocus
+    const offset = answer ? 44 : 0
+    const y = (dense ? 389 : 420) + offset
+    const time = formatTime.format(now)
+    const stock = m.outcomeType === 'STONK',
+      numeric = m.outcomeType === 'PSEUDO_NUMERIC'
+    if (answer) this.text(answer.text, 66, 319, 39, accent, 620, 'left', 949)
+    this.text(
+      this.event
+        ? eventOdds(m, quote)
+        : priceLabel(m, this.readout?.(t) ?? quote),
+      59,
+      y,
+      this.event ? 132 : dense ? 118 : 152,
+      accent,
+      630,
+      'left',
+      498,
+      false,
+      -0.058
+    )
+    this.cap(
+      stock ? 'Share price' : numeric ? 'Forecast' : 'YES chance',
+      68,
+      y + 43,
+      25,
+      slate
+    )
+    this.text(day(now), 1014, y - 42, dense ? 45 : 55, ink, 615, 'right', 421)
+    this.text(time, 914, y + 31, dense ? 52 : 61, accent, 605, 'right', 255)
+    this.cap(zone(now), 1014, y + 29, 30, slate, 'right', 86)
+    const bottom = this.style.showFeed ? this.feedTop - 87 : 1002
+    this.graph(t, idx, quote, bottom - 80, bottom - y - 82)
+    const n = counts[idx] ?? { yes: 0, no: 0 }
+    const baseline = bottom + 62
+    this.text(
+      (stock ? 'LONG' : numeric ? 'HIGHER' : 'YES') + '  ' + num(n.yes),
+      65,
+      baseline,
+      39,
+      yes,
+      655,
+      'left',
+      350
+    )
+    this.cap('Holders', 540, baseline - 4, 22, slate, 'center', 186)
+    this.text(
+      (stock ? 'SHORT' : numeric ? 'LOWER' : 'NO') + '  ' + num(n.no),
+      1014,
+      baseline,
+      39,
+      no,
+      655,
+      'right',
+      350
+    )
+    if (this.style.showFeed) this.feed(t, idx)
+    else {
+      this.line(65, 1099, 1014, 1099, this.colors.rule)
+      this.signature(
+        1192,
+        num(idx + 1) + ' of ' + num(tape.trades.length) + ' trades'
+      )
+    }
+    this.ticks(t, 1301)
   }
   body(t: number, idx: number) {
     const p = this.p,
@@ -1188,7 +1321,7 @@ export class Picture extends ReplayArt {
       if (anchor?.board) drawBoard(this, [anchor.board], t, 0, ease, this.event)
       else drawBoard(this, p.board, t, upper(this.boardT, t) - 1, ease)
       if (this.style.showFeed) this.feed(t, idx)
-      else if (!this.event)
+      else if (!this.event && p.crowd !== 'none')
         this.cap(
           num(idx + 1) + ' of ' + num(ts.length) + ' trades',
           540,
@@ -1200,6 +1333,7 @@ export class Picture extends ReplayArt {
       this.ticks(t, 1301)
       return
     }
+    if (p.crowd === 'none') return this.focusedOdds(t, idx, q, now)
     const cut = p.tape.answer
     let y = 381
     if (cut) {

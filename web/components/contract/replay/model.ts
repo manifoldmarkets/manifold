@@ -720,7 +720,9 @@ export function makePlan(
   let yes = 0,
     no = 0
   const lanes = t.book
-    ? favoriteLanes(t.book, ts)
+    ? crowd === 'none'
+      ? []
+      : favoriteLanes(t.book, ts)
     : ts.map((e) => {
         const before = net.get(e.uid) ?? 0
         const after = before + signed(e)
@@ -782,25 +784,28 @@ export function makePlan(
   const snaps: Snapshot[] = [{ at: start - 0.2, points: new Map() }]
   // Give the cover, featured orders and switching accounts first access
   // to the portrait budget. Motion works independently of photo availability.
-  const cast = holders
-    ? [
-        ...new Set([
-          ...ids,
-          ...holders.people.slice(0, 23).map((h) => h.id),
-          // Spread available photos through the crowd as it grows. The
-          // earliest accounts occupy the center of the grid for the longest.
-          ...holders.people
-            .slice(23, 720)
-            .filter((h) => hash(h.id) % 7 === 2)
-            .map((h) => h.id),
-          ...feed.map((i) => ts[i].uid),
-          ...holders.people
-            .filter((h) => h.moves.some((m) => m.crossing))
-            .map((h) => h.id),
-          ...holders.people.map((h) => h.id),
-        ]),
-      ]
-    : undefined
+  const cast =
+    crowd === 'none'
+      ? []
+      : holders
+      ? [
+          ...new Set([
+            ...ids,
+            ...holders.people.slice(0, 23).map((h) => h.id),
+            // Spread available photos through the crowd as it grows. The
+            // earliest accounts occupy the center of the grid for the longest.
+            ...holders.people
+              .slice(23, 720)
+              .filter((h) => hash(h.id) % 7 === 2)
+              .map((h) => h.id),
+            ...feed.map((i) => ts[i].uid),
+            ...holders.people
+              .filter((h) => h.moves.some((m) => m.crossing))
+              .map((h) => h.id),
+            ...holders.people.map((h) => h.id),
+          ]),
+        ]
+      : undefined
   if (t.book) {
     const board = boardFrames(
       t.book,
@@ -848,7 +853,7 @@ export function makePlan(
       all,
     }
   }
-  if (holders && cast)
+  if (cast)
     return {
       tape: t,
       holders,

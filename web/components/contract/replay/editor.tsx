@@ -28,6 +28,14 @@ import {
 } from './chart-events'
 import { copyToClipboard } from 'web/lib/util/copy'
 import { palette, presets, type Theme } from './themes'
+import {
+  flagParts,
+  flagKey,
+  hasFlag,
+  loadFlags,
+  plainLabel,
+  type FlagImages,
+} from './replay-flags'
 import { answerLabel, capacity } from './leaderboard'
 import { detectStory } from './story'
 import {
@@ -154,6 +162,82 @@ export default function ReplayEditor({
   )
 }
 
+function ReplayChoices<T extends string>({
+  label,
+  options,
+  value,
+  change,
+}: {
+  label: string
+  options: readonly (readonly [T, string])[]
+  value: T
+  change: (next: T) => void
+}) {
+  return (
+    <div className={row + ' flex-wrap'}>
+      <span>{label}</span>
+      <div
+        role="group"
+        aria-label={label}
+        className="bg-canvas-100 flex gap-0.5 rounded-lg p-0.5"
+      >
+        {options.map(([mode, text]) => (
+          <button
+            key={mode}
+            type="button"
+            aria-pressed={mode === value}
+            onClick={() => change(mode)}
+            className={
+              'rounded-md px-2 py-1.5 text-xs font-medium ' +
+              (mode === value
+                ? 'bg-canvas-0 text-primary-600 shadow-sm'
+                : 'text-ink-600 hover:text-ink-900')
+            }
+          >
+            {text}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function useFlagImages(key: string) {
+  const [loaded, setLoaded] = useState<{ key: string; images: FlagImages }>()
+  useEffect(() => {
+    if (!key) return
+    const controller = new AbortController()
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(6500),
+    ])
+    void loadFlags(key, signal).then((images) => {
+      if (!controller.signal.aborted) setLoaded({ key, images })
+    })
+    return () => controller.abort()
+  }, [key])
+  return { flags: loaded?.images, flagsLoading: !!key && key !== loaded?.key }
+}
+function FlagLabel({ value, flags }: { value: string; flags?: FlagImages }) {
+  return (
+    <>
+      {flagParts(value).map((part, i) => {
+        if (typeof part === 'string') return part
+        const img = flags?.get(part.code)
+        return img ? (
+          <img
+            key={i}
+            alt={part.code.toUpperCase()}
+            className="border-ink-200 mr-[.22em] inline-block h-[.76em] w-[1.12em] rounded-[2px] border object-cover align-baseline"
+            src={img.src}
+          />
+        ) : (
+          part.fallback
+        )
+      })}
+    </>
+  )
+}
 function poster(p: Plan) {
   const i =
     [...p.stars]
@@ -446,6 +530,8 @@ function Studio({
   const [hidden, setHidden] = useState<Set<number>>(new Set())
   const [captions, setCaptions] = useState<Record<number, string>>({})
   const [crowd, setCrowd] = useState<Crowd>('all')
+  const [tradeFocus, setTradeFocus] = useState(false)
+  const showPeople = crowd !== 'none' || showFeed
   const [identities, setIdentities] = useState(true)
   const [enlargeSwitches, setEnlargeSwitches] = useState(true)
   const [sound, setSound] = useState<Sound>({
@@ -459,6 +545,9 @@ function Studio({
   const [title, setTitle] = useState(contract.question)
   const [credit, setCredit] = useState(true)
   const [extra, setExtra] = useState(false)
+  const [advanced, setAdvanced] = useState(false)
+  const [skipped, setSkipped] = useState(false)
+  const [resume, setResume] = useState(0)
   const [loading, setLoading] = useState(true)
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
@@ -506,18 +595,34 @@ function Studio({
   const story = useMemo(() => plan && detectStory(plan), [plan])
   const market = source?.market ?? contract
   const trades = data?.trades ?? []
+  const flagSetKey = flagKey([
+    title,
+    market.question,
+    ...(source?.market.answers ?? pendingAnswers).flatMap((a) => [
+      a.text,
+      a.shortText ?? '',
+    ]),
+    ...selectedEvents.map((e) => captions[e.id] || e.caption),
+  ])
+  const { flags, flagsLoading } = useFlagImages(flagSetKey)
   const style = useMemo(
     () => ({
+      flags,
+      tradeFocus: tradeFocus && crowd === 'none' && showFeed,
+      noBubbles: crowd === 'none',
       theme,
       smooth: smooth && hasPercent(market),
       captions,
       private: !identities,
       credit: identities && credit ? username : undefined,
-      enlargeSwitches: identities && enlargeSwitches,
+      enlargeSwitches: crowd !== 'none' && identities && enlargeSwitches,
       showFeed,
       title: title.trim().replace(/\s+/g, ' '),
     }),
     [
+      flags,
+      tradeFocus,
+      crowd,
       identities,
       credit,
       username,
@@ -668,7 +773,8 @@ function Studio({
   }, [file])
   useEffect(() => {
     setSwitchAt(undefined)
-    if (!base || !identities) {
+    setSkipped(false)
+    if (!base || !identities || !showPeople) {
       setLoading(false)
       setNote('')
       return
@@ -698,7 +804,17 @@ function Studio({
         }
       })
     return () => control.abort()
-  }, [base, identities, extra, enlargeSwitches, redraw, picture, updateSwitch])
+  }, [
+    base,
+    resume,
+    showPeople,
+    identities,
+    extra,
+    enlargeSwitches,
+    redraw,
+    picture,
+    updateSwitch,
+  ])
   useEffect(
     () => () => {
       job.current?.abort()
@@ -707,6 +823,7 @@ function Studio({
   )
   const skipImages = () => {
     faces.current?.abort()
+    setSkipped(true)
     setLoading(false)
     setNote('')
     picture.current?.discs.clear()
@@ -715,7 +832,7 @@ function Studio({
     redraw()
   }
   const download = async () => {
-    if (job.current || loading || !plan) return
+    if (job.current || loading || flagsLoading || !plan) return
     stopSample()
     pause()
     const task = new AbortController()
@@ -890,9 +1007,22 @@ function Studio({
               >
                 {(title || market.question) + ' '}
               </span>
+              {hasFlag(title || market.question) && (
+                <span
+                  aria-hidden
+                  className="text-ink-1000 pointer-events-none col-start-1 row-start-1 break-words group-focus-within:invisible"
+                >
+                  <FlagLabel value={title || market.question} flags={flags} />
+                </span>
+              )}
               <textarea
                 aria-label="Replay title"
-                className="text-ink-1000 placeholder:text-ink-500 col-start-1 row-start-1 h-full min-w-0 resize-none overflow-hidden border-0 bg-transparent p-0 text-lg font-semibold leading-snug tracking-tight focus:ring-0"
+                className={
+                  'text-ink-1000 placeholder:text-ink-500 col-start-1 row-start-1 h-full min-w-0 resize-none overflow-hidden border-0 bg-transparent p-0 text-lg font-semibold leading-snug tracking-tight focus:ring-0' +
+                  (hasFlag(title || market.question)
+                    ? ' opacity-0 focus:opacity-100'
+                    : '')
+                }
                 rows={1}
                 maxLength={160}
                 value={title}
@@ -1006,6 +1136,7 @@ function Studio({
           <details
             className="group/advanced"
             onToggle={(e) => {
+              setAdvanced(e.currentTarget.open)
               if (!e.currentTarget.open) stopSample()
             }}
           >
@@ -1030,7 +1161,7 @@ function Studio({
                     )}
                     {options.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.text}
+                        {plainLabel(a.text)}
                       </option>
                     ))}
                   </select>
@@ -1113,7 +1244,7 @@ function Studio({
                           {(event.answer || event.price != null) && (
                             <p className="text-ink-600 mt-1 truncate">
                               {[
-                                event.answer,
+                                event.answer && plainLabel(event.answer),
                                 event.price != null
                                   ? eventOdds(market, event.price)
                                   : undefined,
@@ -1145,33 +1276,24 @@ function Studio({
               )}
               <div className="border-ink-200 space-y-3 border-t pt-3">
                 <div>
-                  <div className={row}>
-                    <span>Trader bubbles</span>
-                    <div
-                      role="group"
-                      aria-label="Trader bubbles"
-                      className="bg-canvas-100 flex gap-0.5 rounded-lg p-0.5"
-                    >
-                      {(['representative', 'all'] as const).map((mode) => (
-                        <button
-                          key={mode}
-                          type="button"
-                          aria-pressed={mode === crowd}
-                          onClick={() => setCrowd(mode)}
-                          className={
-                            'rounded-md px-2 py-1.5 text-xs font-medium ' +
-                            (mode === crowd
-                              ? 'bg-canvas-0 text-primary-600 shadow-sm'
-                              : 'text-ink-600 hover:text-ink-900')
-                          }
-                        >
-                          {mode === 'all' ? 'All' : 'Representative'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  <ReplayChoices<Crowd>
+                    label="Trader bubbles"
+                    value={crowd}
+                    change={setCrowd}
+                    options={[
+                      ['none', 'None'],
+                      ['representative', 'Representative'],
+                      ['all', 'All'],
+                    ]}
+                  />
                   <p className="text-ink-600 mt-1 text-xs">
-                    {crowd === 'all'
+                    {crowd === 'none'
+                      ? showFeed
+                        ? 'Show profiles only in the bet log.'
+                        : board && !answer
+                        ? 'Full-height rankings with price history.'
+                        : 'Full-height chart with holder totals.'
+                      : crowd === 'all'
                       ? board && !answer
                         ? 'Bubbles follow holders between visible answers.'
                         : 'One bubble per holder. Every side change is animated.'
@@ -1182,44 +1304,93 @@ function Studio({
                         ' profiles. Everyone counts toward the totals.'}
                   </p>
                 </div>
-                <label className={row}>
-                  Public names and avatars
-                  <input
-                    type="checkbox"
-                    className={toggle}
-                    checked={identities}
-                    onChange={(e) => setIdentities(e.target.checked)}
+                {crowd === 'none' && showFeed && (
+                  <ReplayChoices<'odds' | 'trades'>
+                    label="Focus"
+                    value={tradeFocus ? 'trades' : 'odds'}
+                    change={(v) => setTradeFocus(v === 'trades')}
+                    options={[
+                      ['odds', board && !answer ? 'Rankings' : 'Chart'],
+                      ['trades', 'Bet log'],
+                    ]}
                   />
-                </label>
-                <div className={row}>
-                  <label
-                    className={
-                      'flex flex-1 items-center gap-2' +
-                      (identities ? '' : ' text-ink-500')
-                    }
-                  >
-                    Enlarge avatars on switches
+                )}
+                {showPeople && (
+                  <label className={row}>
+                    Public names and avatars
                     <input
                       type="checkbox"
                       className={toggle}
-                      checked={style.enlargeSwitches}
-                      disabled={!identities}
-                      onChange={(e) => setEnlargeSwitches(e.target.checked)}
+                      checked={identities}
+                      onChange={(e) => setIdentities(e.target.checked)}
                     />
                   </label>
-                  {identities && switchAt !== undefined && (
-                    <button
-                      type="button"
-                      className="text-primary-600 hover:bg-canvas-100 h-7 shrink-0 rounded-md px-2 text-xs font-medium"
-                      onClick={() => {
-                        stopSample()
-                        if (plan) seek(filmTime(plan, switchAt))
-                      }}
-                    >
-                      View switch
-                    </button>
+                )}
+                {showPeople &&
+                  identities &&
+                  (loading || skipped || (!extra && stats.remaining > 0)) && (
+                    <div className={row + ' text-xs'}>
+                      {loading ? (
+                        <>
+                          <span className="text-ink-600">{note}</span>
+                          <button
+                            type="button"
+                            className="text-primary-600 shrink-0 font-medium"
+                            onClick={skipImages}
+                          >
+                            Use loaded
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="text-primary-600 bg-canvas-50 border-ink-200 hover:bg-canvas-100 flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 font-medium"
+                          onClick={() => {
+                            if (skipped) setResume((v) => v + 1)
+                            else setExtra(true)
+                          }}
+                        >
+                          <span>Load more portraits</span>
+                          <span className="text-ink-600 font-normal">
+                            {skipped
+                              ? 'Resume'
+                              : 'Up to ' + num(stats.remaining)}
+                          </span>
+                        </button>
+                      )}
+                    </div>
                   )}
-                </div>
+                {crowd !== 'none' && (
+                  <div className={row}>
+                    <label
+                      className={
+                        'flex flex-1 items-center gap-2' +
+                        (identities ? '' : ' text-ink-500')
+                      }
+                    >
+                      Enlarge avatars on switches
+                      <input
+                        type="checkbox"
+                        className={toggle}
+                        checked={style.enlargeSwitches}
+                        disabled={!identities}
+                        onChange={(e) => setEnlargeSwitches(e.target.checked)}
+                      />
+                    </label>
+                    {identities && switchAt !== undefined && (
+                      <button
+                        type="button"
+                        className="text-primary-600 hover:bg-canvas-100 h-7 shrink-0 rounded-md px-2 text-xs font-medium"
+                        onClick={() => {
+                          stopSample()
+                          if (plan) seek(filmTime(plan, switchAt))
+                        }}
+                      >
+                        View switch
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {username && identities && (
                   <label className={row}>
@@ -1394,7 +1565,10 @@ function Studio({
                           </span>
                           {option && (
                             <span className="truncate" title={option.text}>
-                              {answerLabel(option)}
+                              <FlagLabel
+                                value={answerLabel(option)}
+                                flags={flags}
+                              />
                             </span>
                           )}
                         </span>
@@ -1471,7 +1645,7 @@ function Studio({
                   Positions are estimates. Trades at the same instant can share
                   a quote.
                 </p>
-                {identities && (
+                {identities && showPeople && (
                   <p className="text-ink-600 mt-2 text-xs">
                     {stats.total
                       ? num(stats.found) +
@@ -1482,14 +1656,6 @@ function Studio({
                     Missing images use initials, numbers or colored dots.
                   </p>
                 )}
-                {identities && stats.remaining > 0 && !loading && !extra && (
-                  <button
-                    className="text-primary-600 mt-2"
-                    onClick={() => setExtra(true)}
-                  >
-                    Load more portraits (up to {num(stats.remaining)})
-                  </button>
-                )}
               </details>
             </div>
           </details>
@@ -1499,7 +1665,12 @@ function Studio({
             {error}
           </div>
         )}
-        {plan && loading && (
+        {plan && flagsLoading && !loading && (
+          <p className="text-ink-600 mt-3 text-xs" role="status">
+            Loading flags…
+          </p>
+        )}
+        {plan && loading && !advanced && (
           <div role="status" className={row + ' text-ink-600 mt-3 text-xs'}>
             <span>{note}</span>
             <button className="text-primary-600 shrink-0" onClick={skipImages}>
@@ -1528,7 +1699,7 @@ function Studio({
           ) : (
             <Button
               className="w-full gap-2"
-              disabled={!plan || loading}
+              disabled={!plan || loading || flagsLoading}
               color="indigo"
               onClick={download}
             >

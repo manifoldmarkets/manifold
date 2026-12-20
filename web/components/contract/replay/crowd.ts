@@ -1,4 +1,4 @@
-export type Crowd = 'representative' | 'all'
+export type Crowd = 'representative' | 'all' | 'none'
 export type Point = { x: number; y: number; r: number; side: number }
 export type Snapshot = {
   at: number

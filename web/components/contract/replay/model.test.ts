@@ -19,7 +19,8 @@ import {
 } from './holders'
 import { rate, tradeCues, tradePreview, TradeSounds } from './sound'
 import assert from 'node:assert/strict'
-import { boardResult, capacity } from './leaderboard'
+import { flagKey, plainLabel } from './replay-flags'
+import { answerTrails, boardResult, capacity } from './leaderboard'
 import { palette, presets } from './themes'
 import { canCreateReplay } from './eligible'
 import {
@@ -1280,4 +1281,83 @@ test('concise event text drops long URLs and wraps only the public caption', () 
     'example.org · a story'
   )
   assert.ok(Array.from(captionFor('Long text '.repeat(30))).length <= 58)
+})
+
+test('None retains positions, prices and trade cues without loading unused avatars', () => {
+  const data = tape(
+    m,
+    Array.from({ length: 950 }, (_, i) =>
+      bet(i + 1, { outcome: i % 2 ? 'YES' : 'NO' })
+    )
+  )
+  const p = makePlan(data, 20, false, { crowd: 'none', showFeed: false })
+  const normal = makePlan(data, 20, false, {
+    crowd: 'representative',
+    showFeed: false,
+  })
+  assert.deepEqual(p.counts, normal.counts)
+  assert.deepEqual(p.path, normal.path)
+  assert.deepEqual(tradeCues(p, true), tradeCues(normal, true))
+  assert.equal(p.holders, undefined)
+  assert.equal(p.selected.length, 0)
+  assert.deepEqual(portraitRoster(p, true, true).roster, [])
+  const log = makePlan(data, 20, false, { crowd: 'none' })
+  const expected = new Set(log.feed.map((i) => data.trades[i].uid))
+  assert.deepEqual(portraitRoster(log, true, true).photos, expected)
+  assert.ok(expected.size < data.count)
+})
+test('None leaves the leaderboard intact and graphs linked odds for both opponents', () => {
+  const match = {
+    ...multi,
+    answers: answers.slice(0, 2),
+    addAnswersMode: 'DISABLED',
+  }
+  const data = tape(match, [
+    bet(1, { answerId: 'x', probBefore: 0.3, probAfter: 0.6 }),
+    bet(2, { answerId: 'y', probBefore: 0.4, probAfter: 0.75 }),
+  ])
+  const p = makePlan(data, 20, false, { crowd: 'none', showFeed: false })
+  const compare = makePlan(data, 20)
+  const order = (plan: typeof p) =>
+    plan.board?.map((f) => f.rows.map((r) => [r.answer.id, r.price]))
+  assert.deepEqual(order(p), order(compare))
+  assert.ok(p.board?.every((f) => f.rows.every((r) => !r.people.length)))
+  assert.deepEqual(portraitRoster(p, true, true).roster, [])
+  const lines = answerTrails(data.book!, data.trades, p.moments, p.start, p.end)
+  assert.deepEqual(lines.get('x'), [
+    [p.start, 0.3],
+    [p.moments[0], 0.6],
+    [p.moments[1], 0.25],
+  ])
+  assert.deepEqual(lines.get('y'), [
+    [p.start, 0.7],
+    [p.moments[0], 0.4],
+    [p.moments[1], 0.75],
+  ])
+})
+test('price histories do not mirror unrelated answers and include price-only redemptions', () => {
+  const data = tape(multi, records)
+  const p = makePlan(data, 20, false, { crowd: 'none' })
+  const lines = answerTrails(data.book!, data.trades, p.moments, p.start, p.end)
+  assert.ok(lines.get('x')?.some((v) => v[1] === 0.25))
+  assert.ok(lines.get('y')?.some((v) => v[1] === 0.2))
+  assert.equal(lines.has('z'), false)
+})
+test('sports flag codes cover full and abbreviated teams and never double up the letters', () => {
+  assert.equal(flagKey(['🇦🇷ARG vs 🇪🇬EGY', '🇦🇷 Argentina', '🇪🇬 Egypt']), 'ar,eg')
+  assert.equal(plainLabel('🇦🇷ARG vs 🇪🇬EGY'), 'ARG vs EGY')
+  assert.equal(plainLabel('🇪🇬 Egypt'), 'Egypt')
+  assert.equal(plainLabel('🇯🇵'), 'JP')
+  assert.equal(
+    flagKey([
+      '🇬🇧ENG vs 🇬🇧SCO',
+      '🇬🇧 Scotland',
+      '🇬🇧 England',
+      '🇬🇧 Great Britain',
+    ]),
+    'gb,gb-eng,gb-sct'
+  )
+  assert.equal(flagKey(['🇬🇧WAL vs 🇬🇧NIR']), 'gb-nir,gb-wls')
+  assert.equal(flagKey(['Manchester City vs Liverpool', '⚽ Goal!']), '')
+  assert.equal(plainLabel('⚽ Egypt 0–2'), '⚽ Egypt 0–2')
 })

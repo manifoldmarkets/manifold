@@ -205,11 +205,14 @@ export function portraitRoster(
   extended: boolean,
   enlarge: boolean
 ) {
-  const log = plan.feed.map((i) => plan.tape.trades[i].uid)
+  // With no crowd the only portraits appear beside visible trades.
+  const log = plan.showFeed ? plan.feed.map((i) => plan.tape.trades[i].uid) : []
   const all = [
     ...new Set([
       ...plan.selected,
-      ...[...plan.stars].map((i) => plan.tape.trades[i].uid),
+      ...(plan.showFeed
+        ? [...plan.stars].map((i) => plan.tape.trades[i].uid)
+        : []),
       ...log,
     ]),
   ]

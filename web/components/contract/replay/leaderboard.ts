@@ -10,6 +10,55 @@ export type Book = {
   matchup: boolean
 }
 
+// Sample at most one quote per horizontal pixel per answer. These histories
+// travel with their answer through rank changes and hidden leaderboard pages.
+export function answerTrails(
+  book: Book,
+  trades: Trade[],
+  moments: number[],
+  start: number,
+  end: number
+) {
+  const paths = new Map<string, [number, number][]>()
+  const put = (id: string, at: number, price: number) => {
+    let line = paths.get(id)
+    if (!line) {
+      line = []
+      paths.set(id, line)
+    }
+    const bucket = Math.floor((250 * (at - start)) / (end - start))
+    if (
+      line.length &&
+      Math.floor((250 * (line.at(-1)![0] - start)) / (end - start)) === bucket
+    )
+      line.pop()
+    line.push([at, price])
+  }
+  for (const a of book.answers) {
+    const initial = (book.recordedOpening ?? book.opening).get(a.id)
+    if (initial != null && (a.createdTime ?? 0) <= trades[0].time)
+      put(a.id, start, initial)
+  }
+  let i = 0
+  for (const q of book.quotes) {
+    while (i + 1 < trades.length && trades[i + 1].time <= q.time) i++
+    const at =
+      moments[i + 1] != null && q.time > trades[i].time
+        ? moments[i] +
+          ((moments[i + 1] - moments[i]) * (q.time - trades[i].time)) /
+            (trades[i + 1].time - trades[i].time)
+        : moments[i]
+    put(q.id, at, q.price)
+    if (book.matchup)
+      put(
+        book.answers[0].id === q.id ? book.answers[1].id : book.answers[0].id,
+        at,
+        1 - q.price
+      )
+  }
+  return paths
+}
+
 export type Ranked = {
   answer: Answer
   rank: number
@@ -54,9 +103,7 @@ export function favoriteLanes(book: Book, trades: Trade[]) {
 }
 
 export function answerLabel(a: Answer) {
-  const label = a.shortText?.trim() || a.text.trim() || 'Unnamed answer'
-  // Windows renders flag sequences as two letters, duplicating team codes.
-  return label.replace(/^\p{Regional_Indicator}{2}\s*(?=\S)/u, '')
+  return a.shortText?.trim() || a.text.trim() || 'Unnamed answer'
 }
 
 export function boardResult(m: Market, leader?: Ranked) {
@@ -100,7 +147,7 @@ export function boardFrames(
   end: number,
   crowd: Crowd = 'representative',
   showFeed = true,
-  lanes = favoriteLanes(book, trades),
+  lanes = crowd === 'none' ? [] : favoriteLanes(book, trades),
   notes?: { cursor: number; time: number; answerId?: string }[]
 ) {
   const limit = showFeed ? 7 : 12
@@ -181,6 +228,7 @@ export function boardFrames(
     previous.clear()
     while (i < trades.length && moments[i] <= at) {
       const e = trades[i++]
+      if (crowd === 'none') continue
       const prev = pick.get(e.uid),
         next = lanes[i - 1]
       if (prev === next) continue
@@ -243,7 +291,7 @@ export function boardFrames(
     rows = visible(rows)
     // Reserve a place for the same trader at both ends of a switch.
     const old = frames.at(-1)
-    if (!note && old && crowd !== 'all')
+    if (!note && old && crowd === 'representative')
       for (const [uid, was] of previous) {
         const now = pick.get(uid)
         if (!was || !now || was === now) continue

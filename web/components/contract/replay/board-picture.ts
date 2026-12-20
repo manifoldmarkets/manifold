@@ -4,8 +4,11 @@ import { clamp, lerp, num, priceLabel } from './model'
 import { eventOdds, type ChartEvent } from './chart-events'
 import type { Picture } from './picture'
 
-const placeRows = (frame: BoardFrame, bottom: number) => {
-  const gap = Math.min(187, (bottom - 367) / Math.max(1, frame.rows.length))
+const placeRows = (frame: BoardFrame, bottom: number, expanded = false) => {
+  const gap = Math.min(
+    expanded ? 347 : 187,
+    (bottom - 367) / Math.max(1, frame.rows.length)
+  )
   const first = (bottom + 367 - (frame.rows.length - 1) * gap) / 2
   return new Map(
     frame.rows.map((row, index) => [
@@ -51,6 +54,64 @@ function placeFaces(rows: ReturnType<typeof placeRows>, pic: Picture) {
   return points
 }
 
+function drawTrail(
+  pic: Picture,
+  id: string,
+  t: number,
+  price: number,
+  center: number,
+  height: number,
+  color: string,
+  wide = false,
+  highlight = false
+) {
+  const { p, c } = pic
+  const left = wide ? 144 : 563,
+    right = wide ? 1006 : 814
+  const x = (at: number) =>
+    left + (right - left) * clamp((at - p.start) / (p.end - p.start))
+  const y = (q: number) => center + height * (0.5 - q)
+  const line = pic.trails?.get(id)
+  if (!line) return
+  pic.line(left, center, right, center, pic.colors.rule, 1.5)
+  if (wide)
+    for (const q of [0, 1]) {
+      pic.line(left, y(q), right, y(q), pic.colors.rule, 1.6)
+      pic.text(
+        q * 100 + '%',
+        124,
+        y(q) + 8,
+        23,
+        pic.colors.slate,
+        540,
+        'right',
+        63
+      )
+    }
+  c.beginPath()
+  let first = x(t)
+  for (const [at, q] of line) {
+    if (at > t) break
+    first = Math.min(first, x(at))
+    c.lineTo(x(at), y(q))
+  }
+  c.lineTo(x(t), y(price))
+  c.strokeStyle = color
+  c.lineWidth = wide ? 5.4 : 3.4
+  c.stroke()
+  if (wide) {
+    c.lineTo(x(t), y(0))
+    c.lineTo(first, y(0))
+    const g = c.createLinearGradient(0, y(1), 0, y(0))
+    g.addColorStop(0, color + '42')
+    g.addColorStop(1, color + '04')
+    c.fillStyle = g
+    c.fill()
+    if (highlight) pic.dot(x(t), y(price), 21, color + '55')
+    pic.dot(x(t), y(price), 12, pic.colors.paper)
+  }
+  pic.dot(x(t), y(price), wide ? 8 : 5.3, color)
+}
 export function drawBoard(
   pic: Picture,
   frames: BoardFrame[],
@@ -66,9 +127,17 @@ export function drawBoard(
   const duration = Math.min(0.32, (frames[j + 1]?.at ?? Infinity) - frame.at)
   const phase = clamp((t - frame.at) / duration)
   const u = ease(phase)
-  const bottom = pic.style.showFeed || event ? 842 : 1138
-  const from = placeRows(prev, bottom)
-  const to = placeRows(frame, bottom)
+  const quiet = pic.p.crowd === 'none'
+  const expanded =
+    quiet && !pic.style.showFeed && (pic.p.tape.book?.answers.length ?? 0) <= 3
+  const bottom =
+    quiet && !pic.style.showFeed
+      ? 1066
+      : pic.style.showFeed || event
+      ? pic.feedTop - 63
+      : 1138
+  const from = placeRows(prev, bottom, expanded)
+  const to = placeRows(frame, bottom, expanded)
   pic.cap(
     !pic.p.tape.market.shouldAnswersSumToOne
       ? 'Independent answers'
@@ -92,10 +161,10 @@ export function drawBoard(
       next = to.get(id)
     const a = old ?? row,
       b = next ?? row
-    const sz = clamp(gap * 0.545, 32, 46)
-    const baseline = y + sz * 0.26 - gap * 0.05
+    const sz = clamp(gap * 0.545, 28, quiet ? 56 : 46)
+    const baseline = expanded ? y - gap * 0.5 + 74 : y + sz * 0.26 - gap * 0.05
     const direction = Math.sign(b.rank - a.rank)
-    const step = direction * (u < 0.5 ? u : u - 1) * gap * 0.18
+    const step = direction * (u < 0.5 ? u : u - 1) * Math.min(gap, 187) * 0.18
     const price =
       a.price == null || b.price == null ? row.price : lerp(a.price, b.price, u)
     const color = colors.series[row.color % colors.series.length]
@@ -120,7 +189,23 @@ export function drawBoard(
       pic.line(x - 5, cy + 7, x + 5, cy + 7, colors.slate, 10)
     }
     const weight = rank === 1 ? 710 : 560
-    const width = showCount
+    if (quiet && price != null)
+      drawTrail(
+        pic,
+        id,
+        t,
+        price,
+        expanded ? y + 40 : y - gap * 0.06,
+        expanded ? gap - 143 : Math.min(95, gap * 0.49),
+        color,
+        expanded,
+        event?.answerId === id
+      )
+    const width = quiet
+      ? expanded
+        ? 649
+        : 395
+      : showCount
       ? 298
       : a.people.length || b.people.length
       ? 428
@@ -136,7 +221,12 @@ export function drawBoard(
       56
     )
     pic.text(
-      pic.shorten(answerLabel(row.answer), width, sz, weight),
+      pic.shorten(
+        quiet ? row.answer.text : answerLabel(row.answer),
+        width,
+        sz,
+        weight
+      ),
       144,
       baseline + step,
       sz,
@@ -160,8 +250,9 @@ export function drawBoard(
       color,
       694,
       'right',
-      144
+      quiet ? 179 : 144
     )
+    if (expanded) continue
     const rail = y + Math.min(gap * 0.391, 51)
     const thickness = clamp(gap * 0.113, 5, 11)
     pic.line(144, rail, 1009, rail, colors.rule, thickness * 0.68)
@@ -195,7 +286,7 @@ export function drawBoard(
       })
     }
     pic.holders.draw(pic, t, lanes)
-  } else {
+  } else if (!quiet) {
     const before = placeFaces(from, pic),
       after = placeFaces(to, pic)
     const faces = [...new Set([...before.keys(), ...after.keys()])]
@@ -226,10 +317,15 @@ export function drawBoard(
   }
   const caption =
     (frame.total > capacity ? num(frame.total) + ' answers · ' : '') +
-    (pic.p.crowd === 'all'
+    (quiet
+      ? 'Price history by answer'
+      : pic.p.crowd === 'all'
       ? 'Holders by largest YES position'
       : 'Profiles by largest YES position')
-  if (pic.style.showFeed || event)
+  if (quiet && !pic.style.showFeed) {
+    pic.line(64, 1099, 1016, 1099, colors.rule)
+    pic.signature(1192, caption)
+  } else if (pic.style.showFeed || event)
     pic.cap(caption, 540, bottom + 46, 21, colors.slate, 'center')
   else pic.signature(bottom + 47, caption)
 }
