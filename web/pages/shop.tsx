@@ -2316,7 +2316,7 @@ export function SupporterCard() {
                 {previewTier ? (
                   <span
                     className={clsx(
-                      'flex items-center gap-1 text-xs font-medium sm:text-sm',
+                      'flex items-center gap-1 text-xs font-medium transition-colors duration-150 motion-reduce:transition-none sm:text-sm',
                       TIER_STYLES[previewTier].label
                     )}
                   >
