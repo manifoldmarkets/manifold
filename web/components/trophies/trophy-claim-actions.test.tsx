@@ -22,7 +22,7 @@ import type { TrophyDialog } from './trophy-claim-modal'
 // The app shell imports the site logo through Next's asset loader.
 const svgLoader = require.extensions['.svg']
 require.extensions['.svg'] = () => undefined
-const { TrophyCard } =
+const { TrophyCard, TrophyGrid } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./trophy-card') as typeof import('./trophy-card')
 const { ShowcaseBadge, getTrophyShowcaseBadge } =
@@ -80,6 +80,79 @@ function assertPaused(html: string) {
   assert.match(html, /Trophy rewards are paused on your account\.</)
   assert.doesNotMatch(html, /Reward:|Loading membership reward|Try again/)
 }
+
+test('untracked trade cards show Done and keep the claim button', () => {
+  const definitions = ['starter-trades', 'starter-views'].map(
+    (id) => getTrophyDefinition(id)!
+  )
+  const stats = { starterTrades: 25, starterViews: 3 }
+  const grid = (untracked: boolean) =>
+    renderToStaticMarkup(
+      <TrophyGrid
+        isOwnProfile
+        starterTradeStatsUntracked={untracked}
+        definitions={definitions}
+        progressList={definitions.map((def) =>
+          computeTrophyProgress(def, stats)
+        )}
+        ranks={[]}
+        claimedIdsByTrophy={new Map()}
+        rewarded={[]}
+        onClaim={() => undefined}
+      />
+    )
+  assert.match(grid(false), /25\/25 trades/)
+  const html = grid(true)
+  assert.match(html, /Done/)
+  assert.match(html, /Claim In the Groove/)
+  assert.doesNotMatch(html, /\d+\/\d+ trades|to go/)
+  assert.match(html, /3\/3 markets/)
+})
+
+test('visitors see Done on all five claimed trade cards and keep other counts', () => {
+  const claims = [
+    ['starter-trades', 'hat-trick'],
+    ['starter-markets', 'cartographer'],
+    ['starter-days', 'ten-days'],
+    ['starter-sells', 'first-sale'],
+    ['starter-limit-orders', 'limit-order'],
+    ['starter-views', 'look-around'],
+  ].map(([trophyId, milestoneId]) => ({
+    trophyId,
+    milestoneId,
+    claimedTime: 1,
+  }))
+  const stats = getTrophyDisplayStats(undefined, {
+    ranks: [],
+    storedPeakNetWorth: null,
+    claims,
+    starter: null,
+  })
+  assert.equal(stats.starterMarkets, 50)
+  const definitions = claims.map(
+    ({ trophyId }) => getTrophyDefinition(trophyId)!
+  )
+  const grid = renderToStaticMarkup(
+    <TrophyGrid
+      isOwnProfile={false}
+      definitions={definitions}
+      progressList={definitions.map((def) => computeTrophyProgress(def, stats))}
+      ranks={[]}
+      claimedIdsByTrophy={
+        new Map(
+          definitions.map((def) => [
+            def.id,
+            getClaimedMilestoneIds(claims, def.id),
+          ])
+        )
+      }
+      rewarded={[]}
+    />
+  )
+  assert.equal(grid.match(/Done/g)?.length, 5)
+  assert.doesNotMatch(grid, /50\/50 markets|3\/3 trades|10\/10 days|1\/1 /)
+  assert.match(grid, /3\/3 markets/)
+})
 
 test('lessons offer an action, then a claim with no prize or progress counter', () => {
   for (const [id, action] of [

@@ -19,7 +19,7 @@ import {
 import { getPaidMilestonePrizes } from 'shared/trophy-prizes'
 import {
   getPaidMembershipMonths,
-  getStarterStats,
+  getStarterStatsWithTracking,
 } from 'shared/starter-trophy-stats'
 import { getEffectiveCurrentSeason } from 'shared/supabase/leagues'
 
@@ -41,7 +41,7 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
     const isOwner = auth?.uid === userId
     const access = isOwner ? await getStarterTrophyAccess(tx, userId) : null
     const starter = access?.starterReady
-      ? await getStarterStats(tx, userId)
+      ? await getStarterStatsWithTracking(tx, userId)
       : null
     // Only a stored Member claim publishes the count. A receipt can outlive
     // an admin unclaim, and the owner already has the count in starter.
@@ -77,7 +77,8 @@ export const getUserTrophies: APIHandler<'get-user-trophies'> = async (
       pins,
       league,
       season,
-      starter,
+      starter: starter?.stats ?? null,
+      ...(starter?.tradeStatsUntracked && { starterTradeStatsUntracked: true }),
       memberMonths,
       rewarded,
       paidPrizes,

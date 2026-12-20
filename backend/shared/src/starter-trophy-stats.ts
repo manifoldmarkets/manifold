@@ -3,6 +3,7 @@ import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
 import {
   STARTER_MIN_TRADE_AMOUNT,
   STARTER_QUESTION_MIN_TRADERS,
+  STARTER_TRADE_STAT_KEYS,
   STARTER_TROPHIES_START_TIME,
   StarterStats,
   getStarterStatCap,
@@ -33,6 +34,23 @@ export const STARTER_STATS_BET_LIMIT = 500
 // than as many separate bets.
 export const STARTER_STATS_ROW_LIMIT = 3000
 
+type StarterTradeStats = Pick<
+  StarterStats,
+  (typeof STARTER_TRADE_STAT_KEYS)[number]
+>
+const cappedTradeStats = Object.fromEntries(
+  STARTER_TRADE_STAT_KEYS.map((key) => [key, getStarterStatCap(key)])
+) as StarterTradeStats
+
+// Even 500 counted trades can't skip the wait for Days Active (Tod, 19 Dec).
+// The one-off autoclaim uses the same cutoffs as the profile and claims.
+export const LONG_HISTORY_STARTER_USERS = `
+  from users u
+  left join user_stats s on s.user_id = u.id
+  left join user_stats_baseline b on b.user_id = u.id
+  where coalesce(s.trades, 0) + coalesce(b.trades, 0) >= ${STARTER_STATS_BET_LIMIT}
+    and u.created_time <= now() - ${cappedTradeStats.starterDays} * interval '1 day'`
+
 type StarterBetStatsRow = {
   trades: number
   markets: number
@@ -41,15 +59,14 @@ type StarterBetStatsRow = {
   limit_orders: number
 }
 
-// From the account's first bets (see STARTER_STAT_KEYS), not via the API and
+// From the account's first bets (see STARTER_TRADE_STAT_KEYS), not via the API and
 // in mana markets. A market-day counts as a trade when its buys add up to M10
 // or more, and as a sale when its sells do. A purchase split across answers
 // adds up; redemptions don't count, nor do the sell legs that redeem a full
 // set automatically (isAutoRedemption, as for the Trades Placed count). A
 // limit order counts as a trade on the day it was placed, once its fills
 // reach M10, and as a limit order once any of it fills: unfilled orders count
-// for nothing (Tod, 29 Nov). A fill updates the order row's amount. Bets
-// after the limits don't count, so every number is at most the true one.
+// for nothing (Tod, 29 Nov). A fill updates the order row's amount.
 const STARTER_BET_STATS_QUERY = `
   with first_rows as (
     select b.bet_id, b.contract_id, b.amount, b.created_time, b.is_redemption,
@@ -233,10 +250,13 @@ const STARTER_ACCOUNT_STATS_QUERY = `
     )::int as referrals,
     (${PAID_MONTHS_QUERY}) as paid_months`
 
-// Every table the launch backfill reads, including streak and league stats.
+// Every table the launch backfill and the 500-trade autoclaim read, including
+// streak and league stats and the counted trades.
 export const STARTER_STATS_TABLES = [
   'contract_bets',
   'contracts',
+  'user_stats',
+  'user_stats_baseline',
   'user_contract_views',
   'user_contract_metrics',
   'group_members',
@@ -291,13 +311,24 @@ export async function getPaidMembershipMonths(
 
 type StatsSource = Pick<SupabaseDirectClient, 'one'>
 
-const getStarterBetStats = (pg: StatsSource, userId: string) =>
-  pg.one<StarterBetStatsRow>(STARTER_BET_STATS_QUERY, {
+export async function getStarterBetStats(
+  pg: StatsSource,
+  userId: string
+): Promise<StarterTradeStats> {
+  const bets = await pg.one<StarterBetStatsRow>(STARTER_BET_STATS_QUERY, {
     userId,
     rowLimit: STARTER_STATS_ROW_LIMIT,
     betLimit: STARTER_STATS_BET_LIMIT,
     minAmount: STARTER_MIN_TRADE_AMOUNT,
   })
+  return {
+    starterTrades: toCount(bets.trades),
+    starterMarkets: toCount(bets.markets),
+    starterDays: toCount(bets.days),
+    starterSells: toCount(bets.sells),
+    starterLimitOrders: toCount(bets.limit_orders),
+  }
+}
 
 const accountParams = (userId: string, asOf: Date | null) => ({
   userId,
@@ -317,18 +348,36 @@ const accountParams = (userId: string, asOf: Date | null) => ({
   maxReferrals: getStarterStatCap('starterReferrals'),
 })
 
-// Live counts for Getting Started profile views and claims.
 export async function getStarterStats(
   pg: StatsSource,
   userId: string,
   asOf: Date | null = null
 ) {
-  const bets = await getStarterBetStats(pg, userId)
+  return (await getStarterStatsWithTracking(pg, userId, asOf)).stats
+}
+
+// Skip the slow bet read for older accounts with 500 counted trades.
+// The caps unlock claims. The owner sees Done in place of a count.
+export async function getStarterStatsWithTracking(
+  pg: StatsSource,
+  userId: string,
+  asOf: Date | null = null
+) {
+  const { untracked } = await pg.one<{ untracked: boolean }>(
+    `select exists (select 1 ${LONG_HISTORY_STARTER_USERS} and u.id = $1) as untracked`,
+    [userId]
+  )
+  const bets = untracked
+    ? cappedTradeStats
+    : await getStarterBetStats(pg, userId)
   const account = await pg.one<StarterAccountStatsRow>(
     STARTER_ACCOUNT_STATS_QUERY,
     accountParams(userId, asOf)
   )
-  return toStarterStats(bets, account)
+  return {
+    stats: toStarterStats(bets, account),
+    tradeStatsUntracked: untracked,
+  }
 }
 
 // Include the held ladders in the same round trip as the starter account
@@ -354,18 +403,14 @@ export async function getLaunchTrophyStats(
 }
 
 function toStarterStats(
-  bets: StarterBetStatsRow,
+  bets: StarterTradeStats,
   account: StarterAccountStatsRow
 ): StarterStats {
   return {
-    starterTrades: toCount(bets.trades),
-    starterMarkets: toCount(bets.markets),
-    starterDays: toCount(bets.days),
+    ...bets,
     starterViews: toCount(account.views),
     starterWins: toCount(account.wins),
     topicsFollowed: toCount(account.topics),
-    starterSells: toCount(bets.sells),
-    starterLimitOrders: toCount(bets.limit_orders),
     pushEnabled: account.push_enabled ? 1 : 0,
     starterPopularMarkets: toCount(account.popular_markets),
     starterReferrals: toCount(account.referrals),

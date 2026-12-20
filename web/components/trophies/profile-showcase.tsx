@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
-import { partition, sortBy } from 'lodash'
+import { omit, partition, sortBy } from 'lodash'
 
 import {
   DIVISION_NAMES,
@@ -9,6 +9,7 @@ import {
 } from 'common/leagues'
 import {
   LEAGUE_SHOWCASE_PIN,
+  STARTER_TRADE_STAT_KEYS,
   TROPHY_DEFINITIONS,
   TROPHY_TIER_ORDER,
   TrophyClaim,
@@ -255,6 +256,11 @@ export function getProfileShowcase(
 ) {
   const claims = trophies?.claims ?? []
   const stats = getTrophyDisplayStats(achievements, trophies)
+  // Only a tracked owner's starter stats contain actual trade counts.
+  const badgeStats =
+    trophies?.starter && !trophies.starterTradeStatsUntracked
+      ? stats
+      : omit(stats, STARTER_TRADE_STAT_KEYS)
   const netWorth = getNetWorthStatus(stats, claims)
   const held = getHeldTrophyTitles(trophies?.ranks ?? [])
   const maxPins = getMaxShowcasePins(countClaimedMilestones(claims))
@@ -268,7 +274,7 @@ export function getProfileShowcase(
     ? [LEAGUE_PLACEHOLDER_BADGE]
     : []
   const badges = sortBadges([
-    ...getTrophyBadges(stats, claims, held, netWorth),
+    ...getTrophyBadges(badgeStats, claims, held, netWorth),
     ...leagueBadges,
   ])
   const badgeById = new Map(badges.map((b) => [b.id, b]))
