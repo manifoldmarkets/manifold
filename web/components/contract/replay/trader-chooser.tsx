@@ -11,6 +11,7 @@ import { num, type Tape } from './model'
 
 export function useTrader(tape: Tape | undefined, self?: string) {
   const [picked, setPicked] = useState<string>()
+  const [current, setCurrent] = useState<Profile>()
   const counts = useMemo(() => traderCounts(tape?.trades ?? []), [tape])
   const uid = chooseTrader(counts, self, picked)
   const contract = tape?.market.id
@@ -42,6 +43,8 @@ export function useTrader(tape: Tape | undefined, self?: string) {
     counts,
     uid,
     setPicked,
+    current,
+    setCurrent,
     self,
     contract,
     profit: loaded ? metric.profit : undefined,
@@ -58,16 +61,19 @@ export function TraderChooser({
   username?: string
   viewSwitch?: () => void
 }) {
-  const { uid, counts, self, contract, setPicked } = trader
+  const { uid, counts, self, contract, setPicked, current, setCurrent } = trader
   const description = useId()
   const search = useRef<HTMLInputElement>(null)
   const [term, setTerm] = useState('')
   const [choices, setChoices] = useState<Profile[]>([])
-  const [current, setCurrent] = useState<Profile>()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(false)
   const [open, setOpen] = useState(false)
   const query = term.trim().replace(/^@/, '')
+  // Keep the new field in view without opening the mobile keyboard.
+  useEffect(() => {
+    search.current?.scrollIntoView({ block: 'nearest' })
+  }, [])
   useEffect(() => {
     if (!uid || !contract) return
     const ctrl = new AbortController()
@@ -116,7 +122,7 @@ export function TraderChooser({
       ctrl.abort()
       clearTimeout(task)
     }
-  }, [counts, uid, query, contract])
+  }, [counts, uid, query, contract, setCurrent])
   const name =
     uid === self
       ? username
@@ -130,15 +136,15 @@ export function TraderChooser({
     setTerm('')
     setOpen(false)
   }
-  if (!uid) return <div className="text-ink-600 text-xs">Finding traders…</div>
-  const chosen =
-    (name ? '@' + name : pending ? 'Loading trader…' : 'Trader') +
-    (uid === self ? ' · You' : '')
-  const count =
-    num(counts.get(uid)!) + (counts.get(uid) === 1 ? ' trade' : ' trades')
+  const chosen = uid
+    ? (name ? '@' + name : pending ? 'Loading trader…' : 'Trader') +
+      (uid === self ? ' · You' : '')
+    : 'Finding traders…'
+  const trades = uid ? counts.get(uid) ?? 0 : 0
+  const count = num(trades) + (trades === 1 ? ' trade' : ' trades')
   return (
     <div
-      className="space-y-1.5"
+      className="relative"
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) {
           setOpen(false)
@@ -149,8 +155,12 @@ export function TraderChooser({
       <div className="flex items-center justify-between gap-2">
         <span className="shrink-0 font-medium">Trader</span>
         <span id={description} className="sr-only">
-          {chosen}. {count}. P&L is estimated from public trades at historical
-          odds.
+          {uid
+            ? chosen +
+              '. ' +
+              count +
+              '. P&L is estimated from public trades at historical odds.'
+            : chosen}
         </span>
         <div className="relative w-[65%] min-w-0">
           <SearchIcon
@@ -182,16 +192,16 @@ export function TraderChooser({
             aria-label="Search traders on this market"
             aria-describedby={description}
             className={
-              'border-ink-300 bg-canvas-0 h-10 w-full truncate rounded-lg border py-2 pl-8 pr-2 text-base md:text-sm ' +
+              'border-ink-300 bg-canvas-0 h-10 w-full scroll-my-2 truncate rounded-lg border py-2 pl-8 pr-2 text-base md:text-sm ' +
               (open ? 'placeholder:text-ink-500' : 'placeholder:text-ink-900')
             }
           />
         </div>
       </div>
-      {open && (
-        <div className="space-y-1">
+      {open && uid && (
+        <div className="bg-canvas-0 border-ink-200 absolute inset-x-0 top-11 z-20 max-h-[min(17rem,36dvh)] space-y-1 overflow-y-auto overscroll-contain rounded-lg border p-1 shadow-lg">
           {pending || error || !choices.length ? (
-            <p role="status" className="text-ink-600 text-xs">
+            <p role="status" className="text-ink-600 p-2 text-xs">
               {pending
                 ? 'Searching…'
                 : error
@@ -222,8 +232,13 @@ export function TraderChooser({
           )}
         </div>
       )}
-      {!open && (
-        <div className="text-ink-600 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      {uid && (
+        <div
+          className={
+            'text-ink-600 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs' +
+            (open ? ' invisible' : '')
+          }
+        >
           <span
             className="mr-auto"
             title="Estimated from public trades at historical odds"

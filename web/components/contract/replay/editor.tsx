@@ -87,6 +87,15 @@ import { amount, Picture, ReplayArt, type Style } from './picture'
 
 const clock = (n: number) =>
   Math.floor(n / 60) + ':' + String(Math.floor(n) % 60).padStart(2, '0')
+const hasWebAudio = typeof AudioContext !== 'undefined'
+function runtime(plan: Plan, cut: string) {
+  const total = clock(plan.length) + ' total'
+  if (plan.chart)
+    return total + ' · ' + plan.chart.events.length + 's for chart events'
+  if (!plan.all && plan.length > Number(cut))
+    return total + ' · includes extra transitions'
+  return total
+}
 const problem = (e: unknown) =>
   e instanceof Error ? e.message : 'Something went wrong. Please try again.'
 const field =
@@ -404,7 +413,7 @@ function usePreview(
     initial.current = false
     const start = performance.now() - at.current * 1000
     setPlaying(true)
-    if (sound.track !== 'none' || sound.effects) {
+    if (hasWebAudio && (sound.track !== 'none' || sound.effects)) {
       const player = (audio.current ??= new Player())
       void player
         .begin(
@@ -1184,37 +1193,42 @@ function Studio({
                 ref={counter}
               />
             </div>
+            {!hasWebAudio && (sound.track !== 'none' || sound.effects) && (
+              <p className="text-ink-600 mt-1 text-center text-xs">
+                This browser only supports silent previews.
+              </p>
+            )}
           </>
         )}
       </div>
       <div className="min-w-0 text-sm md:col-start-2 md:row-span-2 md:row-start-1 md:-mx-1 md:max-h-[max(14rem,calc(100dvh-11rem))] md:overflow-y-auto md:px-1 md:pt-0.5">
+        <div className="mb-4 md:mb-3">
+          <div
+            className="text-ink-1000 line-clamp-2 break-words text-lg font-semibold leading-snug tracking-tight"
+            title={style.title || market.question}
+          >
+            <FlagLabel value={style.title || market.question} flags={flags} />
+          </div>
+          <div className="text-ink-500 mt-0.5 text-xs">
+            {plan ? (
+              <>
+                {day(trades[0].time)}
+                {day(trades[0].time) !== day(trades.at(-1)!.time)
+                  ? ' – ' + day(trades.at(-1)!.time)
+                  : ''}{' '}
+                · {num(trades.length)}{' '}
+                {trades.length === 1 ? 'trade' : 'trades'}
+              </>
+            ) : (
+              'Pick a template while the trades load.'
+            )}
+          </div>
+        </div>
         <fieldset
           ref={controls}
           disabled={rendering}
-          className="min-w-0 scroll-mt-1 space-y-4 md:space-y-3"
+          className="min-w-0 scroll-mt-1 space-y-3"
         >
-          <div>
-            <div
-              className="text-ink-1000 line-clamp-2 break-words text-lg font-semibold leading-snug tracking-tight"
-              title={style.title || market.question}
-            >
-              <FlagLabel value={style.title || market.question} flags={flags} />
-            </div>
-            <div className="text-ink-500 mt-0.5 text-xs">
-              {plan ? (
-                <>
-                  {day(trades[0].time)}
-                  {day(trades[0].time) !== day(trades.at(-1)!.time)
-                    ? ' – ' + day(trades.at(-1)!.time)
-                    : ''}{' '}
-                  · {num(trades.length)}{' '}
-                  {trades.length === 1 ? 'trade' : 'trades'}
-                </>
-              ) : (
-                'Pick a template while the trades load.'
-              )}
-            </div>
-          </div>
           <TemplatePicker
             choices={templates}
             settings={settings}
@@ -1222,6 +1236,75 @@ function Studio({
             singleAnswer={board && !!answer}
             choose={chooseTemplate}
           />
+          {active === 'spotlight' && (
+            <TraderChooser
+              trader={trader}
+              username={username}
+              viewSwitch={
+                crowd !== 'none' && switchAt != null && plan
+                  ? () => previewAt(filmTime(plan, switchAt))
+                  : undefined
+              }
+            />
+          )}
+          <ReplayChoices
+            label="Length"
+            hint={plan && runtime(plan, cut)}
+            value={cut}
+            change={(v) => {
+              if (cut !== v) {
+                setExtra(false)
+                adjust({ cut: v })
+              }
+            }}
+            options={[
+              ['20', '20s'],
+              ['37', '37s'],
+              ['60', '60s'],
+              ['all', 'Every trade'],
+            ]}
+          />
+          {plan && plan.length > 150 && (
+            <p className="text-ink-600 text-xs">
+              This replay saves directly to disk.
+            </p>
+          )}
+          <ReplayChoices<Crowd>
+            label="Trader bubbles"
+            hint={
+              crowd === 'none'
+                ? active === 'history' && showFeed && tradeFocus
+                  ? 'Larger bet log'
+                  : board && !answer && active === 'history'
+                  ? 'Larger rankings'
+                  : 'Larger chart'
+                : crowd === 'all'
+                ? 'One per holder'
+                : board && !answer
+                ? 'Sample per answer'
+                : 'Up to ' + portraitLimit(showFeed) + ' profiles'
+            }
+            value={crowd}
+            change={(crowd) => adjust({ crowd })}
+            options={[
+              ['none', 'None'],
+              ['representative', 'Representative'],
+              ['all', 'All'],
+            ]}
+          />
+          <ThemePicker theme={theme} onChange={(theme) => adjust({ theme })} />
+          <div className="border-ink-200 divide-ink-100 divide-y border-y">
+            <Setting
+              label="Animated bet log"
+              on={showFeed}
+              setOn={(showFeed) => adjust({ showFeed })}
+            />
+            <Setting
+              label="Linger on large trades"
+              on={linger}
+              setOn={(linger) => adjust({ linger })}
+            />
+          </div>
           {notes === null && (
             <p role="status" className="text-ink-600 text-xs">
               Chart events couldn't load. Reopen the editor to retry, or export
@@ -1329,17 +1412,6 @@ function Studio({
                       ))}
                   </select>
                 </label>
-                {active === 'spotlight' && (
-                  <TraderChooser
-                    trader={trader}
-                    username={username}
-                    viewSwitch={
-                      crowd !== 'none' && switchAt != null && plan
-                        ? () => previewAt(filmTime(plan, switchAt))
-                        : undefined
-                    }
-                  />
-                )}
                 {active === 'turns' && (
                   <p className="text-ink-600 text-xs">
                     {data && !turns.length
@@ -1400,55 +1472,6 @@ function Studio({
                     </p>
                   )}
               </div>
-              <ThemePicker
-                theme={theme}
-                onChange={(theme) => adjust({ theme })}
-              />
-              <ReplayChoices
-                label="Length"
-                hint={plan ? clock(plan.length) + ' total' : undefined}
-                value={cut}
-                change={(v) => {
-                  if (cut !== v) {
-                    setExtra(false)
-                    adjust({ cut: v })
-                  }
-                }}
-                options={[
-                  ['20', '20s'],
-                  ['37', '37s'],
-                  ['60', '60s'],
-                  ['all', 'Every trade'],
-                ]}
-              />
-              {plan && plan.length > 150 && (
-                <p className="text-ink-600 text-xs">
-                  This replay saves directly to disk.
-                </p>
-              )}
-              <ReplayChoices<Crowd>
-                label="Trader bubbles"
-                hint={
-                  crowd === 'none'
-                    ? active === 'history' && showFeed && tradeFocus
-                      ? 'Larger bet log'
-                      : board && !answer && active === 'history'
-                      ? 'Larger rankings'
-                      : 'Larger chart'
-                    : crowd === 'all'
-                    ? 'One per holder'
-                    : board && !answer
-                    ? 'Sample per answer'
-                    : 'Up to ' + portraitLimit(showFeed) + ' profiles'
-                }
-                value={crowd}
-                change={(crowd) => adjust({ crowd })}
-                options={[
-                  ['none', 'None'],
-                  ['representative', 'Representative'],
-                  ['all', 'All'],
-                ]}
-              />
               {active === 'history' && crowd === 'none' && showFeed && (
                 <ReplayChoices<'odds' | 'trades'>
                   label="Focus"
@@ -1471,16 +1494,6 @@ function Studio({
                 {hasPercent(market) && (
                   <Setting label="% smoothing" on={smooth} setOn={setSmooth} />
                 )}
-                <Setting
-                  label="Linger on large trades"
-                  on={linger}
-                  setOn={(linger) => adjust({ linger })}
-                />
-                <Setting
-                  label="Animated bet log"
-                  on={showFeed}
-                  setOn={(showFeed) => adjust({ showFeed })}
-                />
                 {data?.status === 'Resolved' && !data.book && plan && (
                   <Setting
                     label="Show last traded price"
@@ -1703,7 +1716,7 @@ function Studio({
                     onClick={listen}
                     disabled={
                       sound.track === 'none' ||
-                      (sound.track === 'story' && !plan)
+                      (sound.track === 'story' && (!plan || !hasWebAudio))
                     }
                     aria-label={
                       listening
@@ -1747,14 +1760,18 @@ function Studio({
                     if (preview === 'effects') stopSample()
                     setSound({ ...sound, effects })
                   }}
-                  action={{
-                    text: preview === 'effects' ? 'Stop' : 'Preview',
-                    ariaLabel:
-                      preview === 'effects'
-                        ? 'Stop trade sound preview'
-                        : 'Preview trade sounds',
-                    onClick: listenEffects,
-                  }}
+                  action={
+                    hasWebAudio
+                      ? {
+                          text: preview === 'effects' ? 'Stop' : 'Preview',
+                          ariaLabel:
+                            preview === 'effects'
+                              ? 'Stop trade sound preview'
+                              : 'Preview trade sounds',
+                          onClick: listenEffects,
+                        }
+                      : undefined
+                  }
                 />
                 <Setting
                   label="Match sounds to trade pace"
