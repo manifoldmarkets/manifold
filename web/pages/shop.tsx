@@ -2291,7 +2291,7 @@ export function SupporterCard() {
               ? 'View membership'
               : isSupporter
               ? isAutoRenewing
-                ? 'Manage subscription'
+                ? 'Manage Subscription'
                 : 'Resubscribe'
               : 'See details & subscribe'}{' '}
             →
@@ -2321,11 +2321,7 @@ export function SupporterCard() {
                     )}
                   >
                     <TierBadge tier={previewTier} size="sm" animate />
-                    {hoveredTier
-                      ? `${SUPPORTER_TIERS[previewTier].name} preview`
-                      : active?.tier === previewTier
-                      ? `Free ${SUPPORTER_TIERS[previewTier].name}`
-                      : SUPPORTER_TIERS[previewTier].displayName}
+                    {SUPPORTER_TIERS[previewTier].displayName}
                   </span>
                 ) : (
                   !overdueTier && (

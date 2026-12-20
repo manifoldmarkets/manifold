@@ -39,6 +39,7 @@ test('the shop card links an overdue Plus renewal to membership management', (t)
     render(26),
     /<a [^>]*href="\/membership"[^>]*>Plus renewal overdue · <span[^>]*>Manage<\/span><\/a>/
   )
+  assert.match(render(24), /Manage Subscription/)
   assert.match(render(24), /Renewal pending/)
   assert.doesNotMatch(render(24), /renewal overdue/)
   assert.doesNotMatch(render(25), /Renewal pending/)
@@ -56,7 +57,7 @@ test('the shop links free benefits to membership without listing grant details',
     expiresTime: Date.now() + 72 * HOUR_MS,
     metadata: { membershipGrantId: '123' },
   })
-  assert.match(card, /Free Pro/)
+  assert.match(card, /Manifold Pro/)
   assert.match(card, /View membership/)
   assert.doesNotMatch(card, /days until|banked|renews|Resubscribe/i)
 })
