@@ -127,6 +127,7 @@ import { CharityChampionCard } from 'web/components/shop/charity-champion-card'
 import { ShopDrawings } from 'web/components/shop/shop-drawings'
 import { NewBadge } from 'web/components/shop/new-badge'
 import { membershipStatus } from 'web/components/shop/supporter/membership-status'
+import { TIER_STYLES } from 'web/components/shop/supporter/tier-styles'
 import { useMembershipGrants } from 'web/components/shop/supporter/membership-grants'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useStoreReviewNudge } from 'web/hooks/use-store-review-nudge'
@@ -2260,106 +2261,158 @@ export function SupporterCard() {
 
   const previewTier = hoveredTier ?? currentTier
   return (
-    <section className="border-ink-200 bg-canvas-0 relative rounded-xl border bg-gradient-to-br from-amber-50/80 via-transparent to-indigo-50/60 p-3 dark:from-amber-500/10 dark:to-indigo-500/10 sm:p-4">
-      <Link
-        href={
-          paidTier && !active ? `/membership?tier=${paidTier}` : '/membership'
-        }
-        className="group flex flex-wrap items-center justify-between gap-x-2 gap-y-1 after:absolute after:inset-0 after:rounded-xl"
-      >
-        <h2 className="flex items-center gap-2 text-base font-bold sm:text-lg">
-          <FaStar className="h-5 w-5 text-amber-500" />
-          <span>
-            <span className="hidden min-[420px]:inline">Manifold </span>
-            Membership
+    <section
+      className={clsx(
+        'rounded-xl bg-gradient-to-r p-1 transition-shadow duration-300 motion-reduce:!animate-none',
+        TIER_STYLES[previewTier ?? 'premium'].frame,
+        hoveredTier
+          ? TIER_STYLES[hoveredTier].previewGlow
+          : currentTier
+          ? TIER_STYLES[currentTier].ownedGlow
+          : 'hover:shadow-xl hover:shadow-amber-200/50 dark:hover:shadow-amber-900/30'
+      )}
+    >
+      <div className="bg-canvas-0 relative rounded-lg p-2 sm:p-3">
+        <Link
+          href={
+            paidTier && !active ? `/membership?tier=${paidTier}` : '/membership'
+          }
+          className="group flex flex-wrap items-center justify-between gap-x-2 gap-y-1 after:absolute after:inset-0 after:rounded-lg"
+        >
+          <h2 className="flex items-center gap-2 text-base font-bold sm:text-lg">
+            <FaStar className="h-5 w-5 text-amber-500 drop-shadow-[0_0_3px_rgba(245,158,11,0.5)]" />
+            <span>
+              <span className="hidden min-[420px]:inline">Manifold </span>
+              Membership
+            </span>
+          </h2>
+          <span className="text-primary-600 text-xs font-medium group-hover:underline min-[360px]:text-sm">
+            {overdueTier || active
+              ? 'View membership'
+              : isSupporter
+              ? isAutoRenewing
+                ? 'Manage subscription'
+                : 'Resubscribe'
+              : 'See details & subscribe'}{' '}
+            →
           </span>
-        </h2>
-        <span className="text-primary-700 flex items-center text-xs font-medium group-hover:underline min-[360px]:text-sm">
-          {overdueTier || active || isSupporter
-            ? 'View membership'
-            : 'Compare plans'}
-          <ChevronRightIcon className="h-4 w-4" />
-        </span>
-      </Link>
+        </Link>
 
-      {user && (
-        <Row className="mt-3 flex-wrap items-center justify-between gap-2">
-          <Row className="min-w-0 items-center gap-2">
-            <Avatar
-              username={user.username}
-              avatarUrl={user.avatarUrl}
-              size="sm"
-              noLink
-              entitlements={entitlements}
-              displayContext="shop"
-            />
-            <span className="truncate text-sm font-semibold">{user.name}</span>
-            {previewTier ? (
-              <span className="border-ink-200 bg-canvas-0 inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-1 text-xs font-medium">
-                <TierBadge tier={previewTier} size="sm" animate />
-                {active?.tier === previewTier && !hoveredTier && 'Free '}
-                {SUPPORTER_TIERS[previewTier].name}
-                {hoveredTier && ' preview'}
-              </span>
-            ) : (
-              !overdueTier && (
-                <span className="text-ink-600 whitespace-nowrap text-sm">
-                  Free plan
+        {user && (
+          <Row className="mt-2 flex-wrap items-center justify-between gap-2 rounded-lg bg-gradient-to-r from-amber-50/50 to-orange-50/50 px-2 py-1.5 dark:from-slate-700/50 dark:to-slate-700/50 sm:px-3">
+            <Row className="min-w-0 items-center gap-2">
+              <Avatar
+                username={user.username}
+                avatarUrl={user.avatarUrl}
+                size="sm"
+                noLink
+                entitlements={entitlements}
+                displayContext="shop"
+              />
+              <Col className="min-w-0">
+                <span className="truncate text-sm font-semibold">
+                  {user.name}
                 </span>
+                {previewTier ? (
+                  <span
+                    className={clsx(
+                      'flex items-center gap-1 text-xs font-medium sm:text-sm',
+                      TIER_STYLES[previewTier].label
+                    )}
+                  >
+                    <TierBadge tier={previewTier} size="sm" animate />
+                    {hoveredTier
+                      ? `${SUPPORTER_TIERS[previewTier].name} preview`
+                      : active?.tier === previewTier
+                      ? `Free ${SUPPORTER_TIERS[previewTier].name}`
+                      : SUPPORTER_TIERS[previewTier].displayName}
+                  </span>
+                ) : (
+                  !overdueTier && (
+                    <span className="text-ink-500 text-xs sm:text-sm">
+                      Not a member yet
+                    </span>
+                  )
+                )}
+              </Col>
+            </Row>
+            {overdueTier ? (
+              <Link
+                href="/membership"
+                className="text-ink-700 relative text-sm"
+              >
+                {SUPPORTER_TIERS[overdueTier].name} renewal overdue ·{' '}
+                <span className="text-primary-600 font-medium underline">
+                  Manage
+                </span>
+              </Link>
+            ) : (
+              paidTier &&
+              !view?.paid &&
+              renewalDate && (
+                <Col className="items-end text-xs">
+                  {renewalPending ? (
+                    <span className="text-ink-600">
+                      {paidTier !== currentTier &&
+                        `${SUPPORTER_TIERS[paidTier].name} · `}
+                      Renewal pending
+                    </span>
+                  ) : (
+                    <>
+                      <span className="text-ink-500">
+                        {SUPPORTER_TIERS[paidTier].name}{' '}
+                        {isAutoRenewing ? 'renews' : 'ends'}
+                      </span>
+                      <span
+                        className={clsx(
+                          'text-sm font-bold sm:text-base',
+                          isAutoRenewing ? 'text-amber-600' : 'text-ink-500'
+                        )}
+                      >
+                        {renewalDate}
+                      </span>
+                    </>
+                  )}
+                </Col>
               )
             )}
           </Row>
-          {overdueTier ? (
-            <Link href="/membership" className="text-ink-700 relative text-sm">
-              {SUPPORTER_TIERS[overdueTier].name} renewal overdue ·{' '}
-              <span className="text-primary-600 font-medium underline">
-                Manage
-              </span>
-            </Link>
-          ) : (
-            paidTier &&
-            !view?.paid &&
-            renewalDate && (
-              <span className="text-ink-600 text-xs">
-                {paidTier !== currentTier &&
-                  `${SUPPORTER_TIERS[paidTier].name} · `}
-                {renewalPending
-                  ? 'Renewal pending'
-                  : `${isAutoRenewing ? 'Renews' : 'Ends'} ${renewalDate}`}
-              </span>
-            )
-          )}
-        </Row>
-      )}
+        )}
 
-      {!isSupporter && (
-        <div className="relative mt-3 grid grid-cols-3 gap-2">
-          {TIER_ORDER.map((tier) => (
-            <Link
-              key={tier}
-              href={`/membership?tier=${tier}`}
-              onMouseEnter={() => setHoveredTier(tier)}
-              onMouseLeave={() => setHoveredTier(null)}
-              onFocus={() => setHoveredTier(tier)}
-              onBlur={() => setHoveredTier(null)}
-              className={clsx(
-                'bg-canvas-0 flex flex-col items-center gap-1 rounded-lg border px-1 py-2 transition-colors',
-                hoveredTier === tier
-                  ? SUPPORTER_TIERS[tier].borderColor
-                  : 'border-ink-200'
-              )}
-            >
-              <span className="flex items-center gap-1 text-xs font-semibold sm:text-sm">
-                <TierBadge tier={tier} size="sm" />
-                {SUPPORTER_TIERS[tier].name}
-              </span>
-              <span className="text-ink-600 text-xs tabular-nums">
-                {formatMoney(TIER_ITEMS[tier].price)}/mo
-              </span>
-            </Link>
-          ))}
-        </div>
-      )}
+        {!isSupporter && (
+          <div className="relative mt-2 grid grid-cols-3 gap-2">
+            {TIER_ORDER.map((tier) => (
+              <Link
+                key={tier}
+                href={`/membership?tier=${tier}`}
+                onMouseEnter={() => setHoveredTier(tier)}
+                onMouseLeave={() => setHoveredTier(null)}
+                onFocus={() => setHoveredTier(tier)}
+                onBlur={() => setHoveredTier(null)}
+                className={clsx(
+                  'flex min-w-0 flex-col items-center gap-1 rounded-lg border-2 px-0.5 py-1.5 transition-all duration-150 focus-visible:outline-offset-2',
+                  hoveredTier === tier
+                    ? TIER_STYLES[tier].preview
+                    : 'border-ink-200 bg-canvas-0'
+                )}
+              >
+                <span
+                  className={clsx(
+                    'flex items-center gap-1 text-xs font-semibold sm:text-sm',
+                    TIER_STYLES[tier].label
+                  )}
+                >
+                  <TierBadge tier={tier} size="sm" animate />
+                  {SUPPORTER_TIERS[tier].name}
+                </span>
+                <span className="text-ink-600 text-xs tabular-nums">
+                  {formatMoney(TIER_ITEMS[tier].price)}/mo
+                </span>
+              </Link>
+            ))}
+          </div>
+        )}
+      </div>
     </section>
   )
 }

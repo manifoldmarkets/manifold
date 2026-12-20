@@ -9,6 +9,7 @@ import {
 } from 'common/supporter-config'
 import { TierBadge } from './tier-badge'
 import { TIER_ITEMS } from './tier-items'
+import { TIER_STYLES } from './tier-styles'
 
 export type TierSelectorVariant = 'modal' | 'page'
 
@@ -29,15 +30,13 @@ export function TierSelector({
   onHoverEnd: () => void
   variant?: TierSelectorVariant
 }) {
-  const activeTier = hoveredTier ?? selectedTier
-
   return (
     <div className="grid grid-cols-3 gap-2 sm:gap-3">
       {TIER_ORDER.map((tier) => {
         const tierConfig = SUPPORTER_TIERS[tier]
         const item = TIER_ITEMS[tier]
         const isCurrentTier = currentTier === tier
-        const isActive = activeTier === tier
+        const isHovered = hoveredTier === tier
         const isSelected = selectedTier === tier
         const badge = isCurrentTier
           ? 'Current'
@@ -53,20 +52,12 @@ export function TierSelector({
             onMouseEnter={() => onHover(tier)}
             onMouseLeave={onHoverEnd}
             className={clsx(
-              'relative flex min-w-0 flex-col items-center gap-1 rounded-xl border px-1 pb-3 pt-5 transition-colors focus-visible:outline-offset-2 sm:gap-2 sm:p-5',
+              'relative flex min-w-0 flex-col items-center gap-1 rounded-xl border-2 px-1 pb-3 pt-5 transition-all duration-200 focus-visible:outline-offset-2 motion-reduce:!animate-none sm:gap-2 sm:p-5',
               isSelected
-                ? [
-                    tierConfig.borderColor,
-                    tierConfig.bgColor,
-                    'shadow-sm',
-                    tier === 'basic' && 'ring-1 ring-gray-400',
-                    tier === 'plus' && 'ring-1 ring-indigo-400',
-                    tier === 'premium' && 'ring-1 ring-amber-400',
-                  ]
-                : [
-                    'bg-canvas-0',
-                    isActive ? tierConfig.borderColor : 'border-ink-200',
-                  ]
+                ? TIER_STYLES[tier].selected
+                : isHovered
+                ? TIER_STYLES[tier].preview
+                : 'border-ink-200 bg-canvas-0'
             )}
           >
             {badge && (
@@ -85,16 +76,25 @@ export function TierSelector({
               <CheckCircleIcon
                 aria-hidden
                 className={clsx(
-                  'absolute right-1.5 top-2 h-4 w-4 sm:right-3 sm:top-3 sm:h-5 sm:w-5',
-                  tierConfig.textColor
+                  'absolute right-1 top-1.5 h-3.5 w-3.5 sm:right-3 sm:top-3 sm:h-5 sm:w-5',
+                  TIER_STYLES[tier].label
                 )}
               />
             )}
-            <TierBadge tier={tier} size="lg" />
-            <span className="text-sm font-bold sm:text-lg">
+            <span
+              className={clsx(
+                'flex items-center gap-1 whitespace-nowrap text-xs font-bold min-[360px]:text-sm sm:gap-1.5 sm:text-lg',
+                TIER_STYLES[tier].label
+              )}
+            >
+              <TierBadge
+                tier={tier}
+                size="sm"
+                animate={isSelected || isHovered}
+              />
               {tierConfig.name}
             </span>
-            <span className="text-sm font-semibold tabular-nums sm:text-base">
+            <span className="text-ink-600 text-xs font-medium tabular-nums min-[360px]:text-sm sm:text-base">
               {formatMoney(item.price)}
               <span className="text-ink-600 text-xs font-normal">/mo</span>
             </span>

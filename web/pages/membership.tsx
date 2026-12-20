@@ -31,6 +31,7 @@ import { Modal } from 'web/components/layout/modal'
 import { FullscreenConfetti } from 'web/components/widgets/fullscreen-confetti'
 import { refreshUserEntitlements } from 'client-common/hooks/use-websocket-user'
 import { membershipStatus } from 'web/components/shop/supporter/membership-status'
+import { TIER_STYLES } from 'web/components/shop/supporter/tier-styles'
 import {
   MembershipGrantsPanel,
   useMembershipGrants,
@@ -281,7 +282,14 @@ export default function SupporterPage() {
                 />
                 <Col className="min-w-0 gap-0.5">
                   <span className="truncate font-semibold">{user.name}</span>
-                  <span className="text-ink-600 flex items-center gap-1 text-sm">
+                  <span
+                    className={clsx(
+                      'flex items-center gap-1 text-sm font-medium',
+                      benefitTier
+                        ? TIER_STYLES[benefitTier].label
+                        : 'text-ink-600'
+                    )}
+                  >
                     {benefitTier ? (
                       <>
                         <TierBadge tier={benefitTier} size="sm" animate />
@@ -610,9 +618,15 @@ function MonthlyValueBreakdown({
               onClick={() => onSelectTier(tier)}
               className={clsx(
                 'rounded-full px-2.5 py-1.5 text-xs font-semibold transition-colors sm:px-3',
+                tier === 'free' ? 'text-ink-600' : TIER_STYLES[tier].label,
                 comparatorTier === tier
-                  ? 'bg-canvas-0 text-ink-900 shadow-sm'
-                  : 'text-ink-600 hover:text-ink-900'
+                  ? [
+                      tier === 'free'
+                        ? 'bg-canvas-0'
+                        : SUPPORTER_TIERS[tier].bgColor,
+                      'shadow-sm',
+                    ]
+                  : 'hover:bg-canvas-0'
               )}
             >
               {EFFECTIVE_TIER_LABELS[tier]}
