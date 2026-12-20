@@ -45,7 +45,13 @@ export function membershipStatus(
     billing.expiresTime <= now
       ? paidMembershipTier(billing, now)
       : null
+  const renewalPending =
+    !legacy &&
+    !!currentEntitlement?.autoRenew &&
+    currentEntitlement.expiresTime !== undefined &&
+    currentEntitlement.expiresTime <= now
   return {
+    renewalPending,
     overdueTier,
     benefitTier: getUserSupporterTier(entitlements, now),
     checkout: {

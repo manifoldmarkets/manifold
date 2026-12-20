@@ -85,7 +85,7 @@ test('the purchase control offers Plus again after grace even with a running upg
       metadata: { membershipGrantId: '9' },
     }
     const entitlements = [paid, free]
-    const { checkout, overdueTier } = membershipStatus(
+    const { checkout, renewalPending, overdueTier } = membershipStatus(
       entitlements,
       undefined,
       now
@@ -94,6 +94,7 @@ test('the purchase control offers Plus again after grace even with a running upg
       <>
         <MembershipRenewal
           {...checkout}
+          renewalPending={renewalPending}
           overdueTier={overdueTier}
           disabled={false}
           onCancel={() => undefined}
@@ -114,6 +115,9 @@ test('the purchase control offers Plus again after grace even with a running upg
     )
   }
   assert.match(button(24), /Cancel renewal/)
+  assert.match(button(24), /Plus renewal pending/)
+  assert.doesNotMatch(button(24), /overdue/)
+  assert.match(button(25), /Plus renewal is overdue/)
   assert.match(button(25), /Renew Plus/)
   const overdue = button(26)
   assert.match(overdue, /Plus renewal is overdue/)
@@ -182,6 +186,7 @@ test('a paused plan can stop renewing independently of checkout and free grants'
         currentTier={null}
         currentEntitlement={null}
         overdueTier={null}
+        renewalPending={false}
         paused={{
           tier: 'plus',
           remainingMs: 2 * DAY_MS,
@@ -202,23 +207,32 @@ test('a paused plan can stop renewing independently of checkout and free grants'
 })
 
 test('history distinguishes purchase and coverage dates, including credited changes', () => {
-  const html = renderToStaticMarkup(
-    <PaymentList
-      payments={[
-        {
-          id: 1,
-          kind: 'change',
-          tier: 'basic',
-          rail: 'mana',
-          status: 'paid',
-          amountMana: 0,
-          purchasedTime: Date.UTC(2026, 11, 30, 20),
-          periodStart: Date.UTC(2027, 0, 1, 20),
-          periodEnd: Date.UTC(2027, 1, 1, 20),
-        },
-      ]}
-    />
-  )
+  const render = (status: 'paid' | 'refunded' | 'disputed') =>
+    renderToStaticMarkup(
+      <PaymentList
+        payments={[
+          {
+            id: 1,
+            kind: 'change',
+            tier: 'basic',
+            rail: 'mana',
+            status,
+            amountMana: 0,
+            purchasedTime: Date.UTC(2026, 11, 30, 20),
+            periodStart: Date.UTC(2027, 0, 1, 20),
+            periodEnd: Date.UTC(2027, 1, 1, 20),
+          },
+        ]}
+      />
+    )
+  for (const status of ['refunded', 'disputed'] as const) {
+    const row = render(status)
+    assert.ok(row.includes(status))
+    assert.match(row, /Original period/)
+    assert.doesNotMatch(row, /Paid period/)
+  }
+  const html = render('paid')
+  assert.match(html, /Paid period/)
   assert.match(html, /Changed plan Dec 30, 2026/)
   assert.match(html, /Jan 1, 2027 – Feb 1, 2027/)
   assert.ok(html.includes(`${formatMoney(0)} · Mana`))

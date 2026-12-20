@@ -2244,6 +2244,7 @@ export function SupporterCard() {
 
   const {
     benefitTier: currentTier,
+    renewalPending,
     overdueTier,
     checkout: {
       currentEntitlement: supporterEntitlement,
@@ -2322,7 +2323,9 @@ export function SupporterCard() {
               <span className="text-ink-600 text-xs">
                 {paidTier !== currentTier &&
                   `${SUPPORTER_TIERS[paidTier].name} · `}
-                {isAutoRenewing ? 'Renews' : 'Ends'} {renewalDate}
+                {renewalPending
+                  ? 'Renewal pending'
+                  : `${isAutoRenewing ? 'Renews' : 'Ends'} ${renewalDate}`}
               </span>
             )
           )}

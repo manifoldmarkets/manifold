@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/router'
 import Link from 'next/link'
 import { ChevronLeftIcon } from '@heroicons/react/solid'
@@ -65,6 +65,17 @@ export default function SupporterPage() {
   const [celebrationTier, setCelebrationTier] = useState<SupporterTier>()
   const confirmation = useMembershipConfirmation()
   const confirmingPurchase = confirmation.quote
+  const accountRef = useRef<HTMLElement>(null)
+  const focusAfterCancel = useRef<HTMLElement | null>(null)
+  // Wait for the dialog to unmount after its exit transition. Its original
+  // trigger disappears on success, so return focus to the account instead.
+  const cancelPanelRef = useCallback((panel: HTMLDivElement | null) => {
+    const target = focusAfterCancel.current
+    if (!panel && target) {
+      focusAfterCancel.current = null
+      requestAnimationFrame(() => target.focus())
+    }
+  }, [])
   const [cancelUserId, setCancelUserId] = useState<string>()
   const [purchaseCount, setPurchaseCount] = useState(0)
   const [cancelling, setCancelling] = useState(false)
@@ -99,10 +110,8 @@ export default function SupporterPage() {
     ? portfolio.balance + portfolio.investmentValue
     : user?.balance
 
-  const { checkout, benefitTier, overdueTier } = membershipStatus(
-    user?.entitlements,
-    grants.view
-  )
+  const { checkout, benefitTier, renewalPending, overdueTier } =
+    membershipStatus(user?.entitlements, grants.view)
   const { currentTier, currentEntitlement } = checkout
 
   const refreshMembership = async () => {
@@ -166,11 +175,13 @@ export default function SupporterPage() {
 
   const handleCancelSubscription = async () => {
     if (!user || user.id !== cancelUserId || cancelling) return
+    const account = accountRef.current
     setCancelling(true)
     try {
       await api('shop-cancel-subscription', {})
       await grants.refresh()
       toast.success('Automatic renewal is off.')
+      focusAfterCancel.current = account
       setCancelUserId(undefined)
       await refreshMembership()
     } catch (e) {
@@ -251,7 +262,13 @@ export default function SupporterPage() {
           </p>
         </header>
         {user && (
-          <section className="divide-ink-200 border-ink-200 bg-canvas-0 divide-y overflow-hidden rounded-xl border">
+          <section
+            key={user.id}
+            ref={accountRef}
+            tabIndex={-1}
+            aria-label="Membership status"
+            className="divide-ink-200 border-ink-200 bg-canvas-0 divide-y overflow-hidden rounded-xl border"
+          >
             <Row className="flex-wrap items-center justify-between gap-3 bg-gradient-to-br from-amber-50/80 via-transparent to-indigo-50/60 p-4 dark:from-amber-500/10 dark:to-indigo-500/10">
               <Row className="min-w-0 flex-1 items-center gap-3">
                 <Avatar
@@ -287,6 +304,7 @@ export default function SupporterPage() {
             <MembershipRenewal
               {...checkout}
               paused={grants.view?.paid}
+              renewalPending={renewalPending}
               overdueTier={overdueTier}
               onCancel={() => setCancelUserId(user.id)}
               disabled={!!purchasing || cancelling || refreshingMembership}
@@ -457,12 +475,16 @@ export default function SupporterPage() {
 
       {/* Cancel Subscription Confirmation Modal */}
       <Modal
+        ariaLabel="Turn off auto-renewal?"
         open={!!user && user.id === cancelUserId}
         setOpen={(open) => {
           if (!open && !cancelling) setCancelUserId(undefined)
         }}
       >
-        <Col className="bg-canvas-0 max-w-md rounded-xl p-6">
+        <Col
+          ref={cancelPanelRef}
+          className="bg-canvas-0 max-w-md rounded-xl p-6"
+        >
           <h2 className="mb-2 text-xl font-bold">Turn off auto-renewal?</h2>
           <p className="text-ink-600 mb-6">
             Your subscription won't renew or charge you mana again. You keep any

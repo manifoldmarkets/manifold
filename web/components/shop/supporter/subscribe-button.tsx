@@ -20,6 +20,7 @@ export function MembershipRenewal({
   currentTier,
   currentEntitlement,
   paused,
+  renewalPending,
   overdueTier,
   disabled,
   onCancel,
@@ -27,6 +28,7 @@ export function MembershipRenewal({
   currentTier: SupporterTier | null
   currentEntitlement: UserEntitlement | null
   paused?: MembershipGrantView['paid']
+  renewalPending: boolean
   overdueTier: SupporterTier | null
   disabled: boolean
   onCancel: () => void
@@ -42,12 +44,14 @@ export function MembershipRenewal({
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
-      <div>
+      <div aria-live="polite" aria-atomic="true">
         <div className="font-semibold">
           {paused
             ? `Paid ${name} paused`
-            : overdueTier || (autoRenew && expires && expires <= Date.now())
+            : overdueTier
             ? `${name} renewal is overdue`
+            : renewalPending
+            ? `${name} renewal pending`
             : expires
             ? `${name} ${autoRenew ? 'renews' : 'ends'} ${formatMembershipDay(
                 expires

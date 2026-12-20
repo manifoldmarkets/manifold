@@ -39,7 +39,9 @@ test('the shop card links an overdue Plus renewal to membership management', (t)
     render(26),
     /<a [^>]*href="\/membership"[^>]*>Plus renewal overdue · <span[^>]*>Manage<\/span><\/a>/
   )
+  assert.match(render(24), /Renewal pending/)
   assert.doesNotMatch(render(24), /renewal overdue/)
+  assert.doesNotMatch(render(25), /Renewal pending/)
   assert.match(render(24), /href="\/membership\?tier=basic"/)
   assert.doesNotMatch(render(26, false), /renewal overdue/)
 })
