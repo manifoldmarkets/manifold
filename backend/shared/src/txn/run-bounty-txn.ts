@@ -28,6 +28,9 @@ export async function runAddBountyTxn(
         'Invalid contract, only bountied questions are supported'
       )
     }
+    if (contract.isResolved) {
+      throw new APIError(403, 'This bounty has been cancelled')
+    }
 
     const txn = await runTxnInBetQueue(tx, txnData)
 
@@ -98,6 +101,10 @@ export async function runCancelBountyTxn(
         400,
         'Invalid contract, only bountied questions are supported'
       )
+    }
+
+    if (contract.isResolved) {
+      throw new APIError(403, 'This bounty has already been cancelled')
     }
 
     const user = await getUser(toId, tx)
