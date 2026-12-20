@@ -2,8 +2,14 @@ import { readFileSync } from 'fs'
 import { join } from 'path'
 import type { ChartAnnotation } from 'common/supabase/chart-annotations'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { revalidateContractStaticProps } from 'shared/utils'
-import { broadcastNewChartAnnotation } from 'shared/websockets/helpers'
+import {
+  getContractSupabase,
+  getUser,
+  revalidateContractStaticProps,
+} from 'shared/utils'
+import { getActiveUserBans } from 'api/helpers/rate-limit'
+import { broadcastChartAnnotationChange } from 'shared/websockets/helpers'
+import { createchartannotation } from './create-chart-annotation'
 import { deletechartannotation } from './delete-chart-annotation'
 import { editChartAnnotation } from './edit-chart-annotation'
 
@@ -13,17 +19,27 @@ jest.mock('api/helpers/endpoint', () => ({
   validate: (schema: { parse: (body: unknown) => unknown }, body: unknown) =>
     schema.parse(body),
 }))
-jest.mock('shared/helpers/auth', () => ({
-  throwErrorIfNotMod: jest.fn().mockRejectedValue(new Error('Moderator only')),
+jest.mock('shared/supabase/contract-comments', () => ({
+  getComment: jest.fn(),
+}))
+jest.mock('api/helpers/rate-limit', () => ({
+  getActiveUserBans: jest.fn(async () => []),
 }))
 jest.mock('shared/supabase/init', () => ({
   createSupabaseDirectClient: jest.fn(),
 }))
 jest.mock('shared/utils', () => ({
-  getContractSupabase: jest.fn(async () => ({ id: 'm', createdTime: 1000 })),
+  getContractSupabase: jest.fn(async () => ({
+    id: 'm',
+    creatorId: 'owner',
+    createdTime: 1000,
+  })),
+  getUser: jest.fn(async () => ({ id: 'owner' })),
+  log: jest.fn(),
   revalidateContractStaticProps: jest.fn(),
 }))
 jest.mock('shared/websockets/helpers', () => ({
+  broadcastChartAnnotationChange: jest.fn(),
   broadcastNewChartAnnotation: jest.fn(),
 }))
 
@@ -91,7 +107,10 @@ test('retimes one note in place and refreshes its market', async () => {
   expect(
     (await db.query('select id from chart_annotations')).rows
   ).toHaveLength(2)
-  expect(broadcastNewChartAnnotation).toHaveBeenCalledWith('m', annotation)
+  expect(broadcastChartAnnotationChange).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'm' }),
+    { annotation }
+  )
   expect(revalidateContractStaticProps).toHaveBeenCalledWith(
     expect.objectContaining({ id: 'm' })
   )
@@ -117,7 +136,65 @@ test('an unrelated user cannot edit a marker', async () => {
   await expect(edit({ body }, { uid: 'other' })).rejects.toMatchObject({
     code: 403,
   })
-  expect(broadcastNewChartAnnotation).not.toHaveBeenCalled()
+  expect(broadcastChartAnnotationChange).not.toHaveBeenCalled()
+})
+test.each(['posting', 'marketControl'] as const)(
+  'a %s ban prevents public edits',
+  async (ban_type) => {
+    jest.mocked(getActiveUserBans).mockResolvedValueOnce([
+      {
+        id: 1,
+        user_id: author.uid,
+        ban_type,
+        reason: null,
+        created_at: new Date().toISOString(),
+        created_by: null,
+        end_time: null,
+        ended_by: null,
+        ended_at: null,
+      },
+    ])
+    await expect(edit({ body }, author)).rejects.toMatchObject({ code: 403 })
+    expect(broadcastChartAnnotationChange).not.toHaveBeenCalled()
+    expect(
+      (await db.query('select text from chart_annotations where id=1')).rows[0]
+    ).toEqual({ text: 'Original' })
+  }
+)
+test.each([{ userDeleted: true }, { isBannedFromPosting: true }])(
+  'an ineligible account cannot edit %j',
+  async (fields) => {
+    const user = await getUser(author.uid)
+    jest.mocked(getUser).mockResolvedValueOnce({ ...user!, ...fields })
+    await expect(edit({ body }, author)).rejects.toMatchObject({ code: 403 })
+  }
+)
+test('a non-creator without moderator permissions cannot create notes', async () => {
+  const create = createchartannotation as unknown as (
+    req: { body: unknown },
+    auth: { uid: string }
+  ) => Promise<unknown>
+  await expect(
+    create(
+      { body: { contractId: 'm', eventTime: 1300, text: 'Test' } },
+      { uid: 'other' }
+    )
+  ).rejects.toMatchObject({ code: 403 })
+  expect(revalidateContractStaticProps).not.toHaveBeenCalled()
+})
+test('a removed moderator cannot keep editing an old note', async () => {
+  const contract = await getContractSupabase('m')
+  jest
+    .mocked(getContractSupabase)
+    .mockResolvedValueOnce({ ...contract!, creatorId: 'someone' })
+  await expect(edit({ body }, author)).rejects.toMatchObject({ code: 403 })
+})
+test('a deleted market cannot receive public edits', async () => {
+  const contract = await getContractSupabase('m')
+  jest
+    .mocked(getContractSupabase)
+    .mockResolvedValueOnce({ ...contract!, deleted: true })
+  await expect(edit({ body }, author)).rejects.toMatchObject({ code: 404 })
 })
 test.each([
   { id: 99 },
@@ -129,7 +206,7 @@ test.each([
   { probChange: 1.1 },
 ])('rejects %j without changing a row', async (patch) => {
   await expect(edit({ body: { ...body, ...patch } }, author)).rejects.toThrow()
-  expect(broadcastNewChartAnnotation).not.toHaveBeenCalled()
+  expect(broadcastChartAnnotationChange).not.toHaveBeenCalled()
   expect(
     (await db.query('select text from chart_annotations where id=1')).rows[0]
   ).toEqual({ text: 'Original' })
@@ -140,8 +217,14 @@ test('deleting an authored note removes it and revalidates the right market', as
     auth: { uid: string }
   ) => Promise<unknown>
   const req = { body: { id: 1 } }
-  await expect(remove(req, { uid: 'other' })).rejects.toThrow('Moderator only')
+  await expect(remove(req, { uid: 'other' })).rejects.toMatchObject({
+    code: 403,
+  })
   await remove(req, author)
+  expect(broadcastChartAnnotationChange).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'm' }),
+    { deletedId: 1 }
+  )
   expect((await db.query('select id from chart_annotations')).rows).toEqual([
     { id: 2 },
   ])

@@ -1,13 +1,11 @@
 import { z } from 'zod'
 import { APIError, authEndpoint, validate } from 'api/helpers/endpoint'
+import { getChartAnnotationAuthor } from 'api/helpers/chart-annotation-author'
 import { MAX_ANSWER_LENGTH } from 'common/answer'
 import type { ChartAnnotation } from 'common/supabase/chart-annotations'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import {
-  getContractSupabase,
-  revalidateContractStaticProps,
-} from 'shared/utils'
-import { broadcastNewChartAnnotation } from 'shared/websockets/helpers'
+import { log, revalidateContractStaticProps } from 'shared/utils'
+import { broadcastChartAnnotationChange } from 'shared/websockets/helpers'
 
 const bodySchema = z
   .object({
@@ -32,8 +30,10 @@ export const editChartAnnotation = authEndpoint(async (req, auth) => {
   if (note.comment_id && text != null)
     throw new APIError(400, 'Edit the linked comment to change its text.')
 
-  const contract = await getContractSupabase(note.contract_id)
-  if (!contract) throw new APIError(404, 'Market no longer exists.')
+  const { contract } = await getChartAnnotationAuthor(
+    note.contract_id,
+    auth.uid
+  )
   if (eventTime < contract.createdTime || eventTime > Date.now())
     throw new APIError(400, 'Choose a time between market creation and now.')
 
@@ -46,7 +46,15 @@ export const editChartAnnotation = authEndpoint(async (req, auth) => {
     [id, auth.uid, eventTime, probChange, text ?? null]
   )
   if (!annotation) throw new APIError(404, 'Chart note no longer exists.')
-  broadcastNewChartAnnotation(note.contract_id, annotation)
+  log('Edited chart annotation', {
+    contractId: note.contract_id,
+    id,
+    editorId: auth.uid,
+    previousEventTime: note.event_time,
+    eventTime,
+    textChanged: note.text !== annotation.text,
+  })
+  broadcastChartAnnotationChange(contract, { annotation })
   await revalidateContractStaticProps(contract)
   return { annotation }
 })

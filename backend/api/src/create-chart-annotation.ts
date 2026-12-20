@@ -1,13 +1,8 @@
 import { z } from 'zod'
 import { MAX_ANSWER_LENGTH } from 'common/answer'
-import { APIError, authEndpoint, validate } from 'api/helpers/endpoint'
-import {
-  log,
-  getContractSupabase,
-  getUser,
-  revalidateContractStaticProps,
-} from 'shared/utils'
-import { throwErrorIfNotMod } from 'shared/helpers/auth'
+import { authEndpoint, validate } from 'api/helpers/endpoint'
+import { getChartAnnotationAuthor } from 'api/helpers/chart-annotation-author'
+import { log, revalidateContractStaticProps } from 'shared/utils'
 import { MAX_ID_LENGTH } from 'common/group'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getComment } from 'shared/supabase/contract-comments'
@@ -40,12 +35,10 @@ export const createchartannotation = authEndpoint(async (req, auth) => {
     probChange,
   } = validate(bodySchema, req.body)
 
-  const contract = await getContractSupabase(contractId)
-  if (!contract) throw new APIError(404, `Contract ${contractId} not found`)
-  if (contract.creatorId !== auth.uid) await throwErrorIfNotMod(auth.uid)
-
-  const creator = await getUser(auth.uid)
-  if (!creator) throw new APIError(404, 'Your account was not found')
+  const { contract, creator } = await getChartAnnotationAuthor(
+    contractId,
+    auth.uid
+  )
   const pg = createSupabaseDirectClient()
 
   const comment = commentId ? await getComment(pg, commentId) : null

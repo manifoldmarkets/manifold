@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { APIError, authEndpoint, validate } from 'api/helpers/endpoint'
 import { throwErrorIfNotMod } from 'shared/helpers/auth'
+import { broadcastChartAnnotationChange } from 'shared/websockets/helpers'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import {
   getContractSupabase,
@@ -26,6 +27,9 @@ export const deletechartannotation = authEndpoint(async (req, auth) => {
   await pg.none(`delete from chart_annotations where id = $1`, [id])
 
   const contract = await getContractSupabase(res.contract_id)
-  if (contract) await revalidateContractStaticProps(contract)
+  if (contract) {
+    broadcastChartAnnotationChange(contract, { deletedId: id })
+    await revalidateContractStaticProps(contract)
+  }
   return { success: true, id }
 })

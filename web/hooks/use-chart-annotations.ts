@@ -62,9 +62,17 @@ export const useAnnotateChartTools = (
   }, [contract.id])
 
   useApiSubscription({
-    topics: [`contract/${contract.id}/chart-annotation`],
+    topics: [
+      `contract/${contract.id}/chart-annotation`,
+      `contract/${contract.id}/chart-annotation-change`,
+    ],
     onBroadcast: (msg) => {
-      const annotation = msg.data.annotation as ChartAnnotation
+      if (typeof msg.data.deletedId === 'number') {
+        apply({ id: msg.data.deletedId, contract_id: contract.id })
+        return
+      }
+      const annotation = msg.data.annotation as ChartAnnotation | undefined
+      if (!annotation) return
       apply({
         id: annotation.id,
         contract_id: annotation.contract_id,
