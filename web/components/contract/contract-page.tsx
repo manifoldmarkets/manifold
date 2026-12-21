@@ -1,3 +1,8 @@
+import {
+  ConditionalMarketInfo,
+  ConditionalMarketRule,
+  useConditionalSource,
+} from './conditional-market-info'
 import { StarIcon, XIcon } from '@heroicons/react/solid'
 import { useContractBets } from 'client-common/hooks/use-bets'
 import { getMultiBetPointsFromBets } from 'client-common/lib/choice'
@@ -113,6 +118,7 @@ export function ContractPageContent(props: ContractParams) {
   const { contract: liveContract, hasLoaded } = useLiveContractWithStatus(
     props.contract
   )
+  const conditionalSource = useConditionalSource(liveContract)
   // The server renders a big market with only its top answers; the rest arrive
   // with the live contract. Until then a duplicate would copy only those
   const hasAllAnswers = hasAllAnswersForCopy(
@@ -419,6 +425,10 @@ export function ContractPageContent(props: ContractParams) {
                     }
                   />
                 </div>
+                <ConditionalMarketRule
+                  contract={liveContract}
+                  source={conditionalSource}
+                />
               </Col>
               <Row className="text-ink-600 flex-wrap items-center justify-between gap-y-1 text-sm">
                 <AuthorInfo
@@ -443,34 +453,39 @@ export function ContractPageContent(props: ContractParams) {
               <SportsGameSummary contract={liveContract} />
               <Col className="gap-2">
                 <AnswerBetTrackingLocationContext.Provider value="contract page answer">
-                  <ContractOverview
+                  <ConditionalMarketInfo
                     contract={liveContract}
-                    key={liveContract.id} // reset state when switching play vs cash
-                    betPoints={betPoints}
-                    serverLastBetTime={props.pointsLatestBetTime}
-                    serverPointAnswerIds={serverPointAnswerIds}
-                    latestPageBetTime={latestNewBetTime}
-                    hasLiveContract={hasLoaded}
-                    showResolver={showResolver}
-                    showUnresolver={showUnresolver}
-                    resolutionRating={
-                      userHasReviewed ? (
-                        <Row className="text-ink-500 items-center gap-0.5 text-sm italic">
-                          You rated this resolution{' '}
-                          {justNowReview ?? userReview?.rating}{' '}
-                          <StarIcon className="h-4 w-4" />
-                        </Row>
-                      ) : null
-                    }
-                    setShowResolver={setShowResolver}
-                    setShowUnresolver={setShowUnresolver}
-                    onAnswerCommentClick={setReplyTo}
-                    chartAnnotations={chartAnnotations}
-                    hideGraph={hideGraph}
-                    setHideGraph={setHideGraph}
-                    graphUser={graphUser}
-                    setGraphUser={setGraphUser}
-                  />
+                    source={conditionalSource}
+                  >
+                    <ContractOverview
+                      contract={liveContract}
+                      key={liveContract.id} // reset state when switching play vs cash
+                      betPoints={betPoints}
+                      serverLastBetTime={props.pointsLatestBetTime}
+                      serverPointAnswerIds={serverPointAnswerIds}
+                      latestPageBetTime={latestNewBetTime}
+                      hasLiveContract={hasLoaded}
+                      showResolver={showResolver}
+                      showUnresolver={showUnresolver}
+                      resolutionRating={
+                        userHasReviewed ? (
+                          <Row className="text-ink-500 items-center gap-0.5 text-sm italic">
+                            You rated this resolution{' '}
+                            {justNowReview ?? userReview?.rating}{' '}
+                            <StarIcon className="h-4 w-4" />
+                          </Row>
+                        ) : null
+                      }
+                      setShowResolver={setShowResolver}
+                      setShowUnresolver={setShowUnresolver}
+                      onAnswerCommentClick={setReplyTo}
+                      chartAnnotations={chartAnnotations}
+                      hideGraph={hideGraph}
+                      setHideGraph={setHideGraph}
+                      graphUser={graphUser}
+                      setGraphUser={setGraphUser}
+                    />
+                  </ConditionalMarketInfo>
                   <NextMarketPrompt
                     contract={liveContract}
                     placement="page"

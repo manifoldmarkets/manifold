@@ -425,7 +425,7 @@ beforeAll(async () => {
     );
     -- Only for the row lock unresolve takes: the contract itself is the
     -- in-memory stand-in.
-    create table contracts (id text primary key);
+    create table contracts (id text primary key, data jsonb);
     create table contract_edits (
       id serial, contract_id text not null,
       created_time timestamptz default now() not null,

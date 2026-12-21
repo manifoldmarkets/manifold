@@ -52,6 +52,7 @@ export type FormState = {
   maxSelections?: number // For multi-select polls
   boostMarket?: boolean // Whether to also boost the market on creation
   // The market this one is about (common/market-links), and how.
+  condition?: import('common/conditional-market').MarketCondition
   linkedToContractId?: string
   linkRelation?: MarketLinkRelation
 }

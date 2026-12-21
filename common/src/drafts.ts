@@ -16,6 +16,7 @@ export type MarketDraft = {
     neverCloses?: boolean
     hasManuallyEditedCloseDate?: boolean
     inheritedCloseTimeFrom?: string
+    condition?: import('./conditional-market').MarketCondition
     linkedToContractId?: string
     linkRelation?: MarketLinkRelation
     visibility: Visibility

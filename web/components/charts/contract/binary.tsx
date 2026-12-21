@@ -1,3 +1,4 @@
+import { useConditionOverlay } from '../../contract/condition-overlay-context'
 import clsx from 'clsx'
 import { scaleLinear, scaleTime } from 'd3-scale'
 import { first, last, maxBy, minBy } from 'lodash'
@@ -126,9 +127,10 @@ export const BinaryContractChart = (props: {
 
   const xScale = scaleTime([start, rightmostDate], [0, width])
 
+  const overlay = useConditionOverlay()
   const [minYValue, maxYValue] = getVisibleYRange({
     data,
-    zoomY,
+    zoomY: zoomY && !overlay,
     zoomParams,
   })
   const yScale = scaleLinear([minYValue, maxYValue], [height, 0])
@@ -292,9 +294,10 @@ export const MultiBinaryChart = (props: {
 
   const xScale = scaleTime([start, rightmostDate], [0, width])
 
+  const overlay = useConditionOverlay()
   const [minYValue, maxYValue] = getVisibleYRange({
     data,
-    zoomY,
+    zoomY: zoomY && !overlay,
     zoomParams,
   })
 

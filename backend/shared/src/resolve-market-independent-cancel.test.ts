@@ -1,3 +1,6 @@
+jest.mock('./conditional-markets', () => ({
+  getConditionalChildren: jest.fn().mockResolvedValue([]),
+}))
 // Replays, through the real resolveMarketHelper, the resolutions of the dev
 // market that showed an independent multiple choice market paying a subsidy
 // out twice (QtdQuOdSUd, 2026-11-13): two answers and a Ṁ1,000,000 subsidy,
