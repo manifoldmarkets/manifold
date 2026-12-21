@@ -1,7 +1,10 @@
 import { z } from 'zod'
 import { MAX_ANSWER_LENGTH } from 'common/answer'
-import { authEndpoint, validate } from 'api/helpers/endpoint'
-import { getChartAnnotationAuthor } from 'api/helpers/chart-annotation-author'
+import { APIError, authEndpoint, validate } from 'api/helpers/endpoint'
+import {
+  chartStart,
+  getChartAnnotationAuthor,
+} from 'api/helpers/chart-annotation-author'
 import { log, revalidateContractStaticProps } from 'shared/utils'
 import { MAX_ID_LENGTH } from 'common/group'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -39,6 +42,8 @@ export const createchartannotation = authEndpoint(async (req, auth) => {
     contractId,
     auth.uid
   )
+  if (answerId != null && eventTime < chartStart(contract, answerId))
+    throw new APIError(400, 'Choose a time on or after the answer was added.')
   const pg = createSupabaseDirectClient()
 
   const comment = commentId ? await getComment(pg, commentId) : null

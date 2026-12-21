@@ -11,7 +11,6 @@ import {
 } from '@heroicons/react/outline'
 import { PauseIcon, PlayIcon } from '@heroicons/react/solid'
 import { isMultiCpmm, type Contract } from 'common/contract'
-import { getShareUrl } from 'common/util/share'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Button } from 'web/components/buttons/button'
@@ -73,6 +72,7 @@ import {
   loadMarket,
   portraits,
   type Source,
+  captionUrl,
 } from './market'
 import { auditionTrades } from './sound'
 import { replaySignal } from './requests'
@@ -140,7 +140,6 @@ export default function ReplayEditor({
   const [attempt, retry] = useState(0)
   const { id } = contract
   const user = useUser()
-  const link = getShareUrl(contract, user?.username)
   useEffect(() => {
     const ctrl = new AbortController()
     const { signal } = ctrl
@@ -201,7 +200,6 @@ export default function ReplayEditor({
           notes={notes}
           username={user?.username}
           selfId={user?.id}
-          link={link}
           initialAnswer={initialAnswer}
           status={status}
           importError={error}
@@ -602,7 +600,6 @@ function Studio({
   source,
   notes,
   contract,
-  link,
   initialAnswer,
   status,
   importError,
@@ -614,7 +611,6 @@ function Studio({
   selfId?: string
   notes: ChartNote[] | null
   contract: Contract
-  link: string
   initialAnswer?: string
   status: string
   importError: string
@@ -674,7 +670,8 @@ function Studio({
   const [copied, setCopied] = useState(false)
   const [url, setUrl] = useState('')
   const [stats, setStats] = useState({ found: 0, total: 0, remaining: 0 })
-  const job = useRef<AbortController>()
+  const job = useRef<{ cancel?: () => void }>()
+  const [saving, setSaving] = useState(false)
   const faces = useRef<AbortController>()
   const rendering = progress !== undefined
   const all = cut === 'all'
@@ -1021,7 +1018,7 @@ function Studio({
   ])
   useEffect(
     () => () => {
-      job.current?.abort()
+      job.current?.cancel?.()
     },
     []
   )
@@ -1041,7 +1038,7 @@ function Studio({
     stopSample()
     pause()
     const task = new AbortController()
-    job.current = task
+    job.current = { cancel: () => task.abort() }
     setProgress(0)
     setError('')
     setFile(undefined)
@@ -1062,6 +1059,11 @@ function Studio({
           setProgress(Math.floor(pct * 100))
           if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
             picture.current?.c.drawImage(shot, 0, 0)
+        },
+        () => {
+          // Block clicks even before React renders the saving state.
+          job.current = {}
+          setSaving(true)
         }
       )
       if (!task.signal.aborted) {
@@ -1076,6 +1078,7 @@ function Studio({
         setError(problem(e))
     } finally {
       job.current = undefined
+      setSaving(false)
       setProgress(undefined)
       redraw()
     }
@@ -1091,8 +1094,6 @@ function Studio({
         s.duration +
         '.'
       : ''
-    const dest = new URL(link)
-    if (answer) dest.searchParams.set('answerId', answer)
     copyToClipboard(
       [
         style.title || market.question,
@@ -1101,7 +1102,7 @@ function Studio({
         num(trades.length) +
           (trades.length === 1 ? ' trade' : ' trades') +
           ' on Manifold.',
-        dest.toString(),
+        captionUrl(contract, style, answer),
       ]
         .filter(Boolean)
         .join('\n')
@@ -1906,13 +1907,19 @@ function Studio({
           {rendering ? (
             <div className="flex flex-col gap-2" role="status">
               <div className={row}>
-                <span>Creating MP4 · {progress}%</span>
-                <button
-                  className="text-primary-600"
-                  onClick={() => job.current?.abort()}
-                >
-                  Cancel
-                </button>
+                {saving ? (
+                  <span>Saving MP4 to disk…</span>
+                ) : (
+                  <>
+                    <span>Creating MP4 · {progress}%</span>
+                    <button
+                      className="text-primary-600"
+                      onClick={() => job.current?.cancel?.()}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                )}
               </div>
               <progress
                 className="accent-primary-600 h-2 w-full"

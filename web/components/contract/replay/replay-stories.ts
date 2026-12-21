@@ -2,6 +2,7 @@ import type { ContractMetric } from 'common/contract-metric'
 import type { ChartEvent, ChartNote } from './chart-events'
 import type { Book } from './leaderboard'
 import type { Tape, Trade, Market } from './model'
+import type { PositionEvent } from './timeline'
 
 export const modes = {
   history: 'Market history',
@@ -81,20 +82,37 @@ export function chooseTrader(
 // Each answer is its own position. A paired redemption removes equal
 // amounts of YES and NO, leaving the net exposure unchanged.
 export function traderSteps(trades: Trade[], id: string, book?: Book) {
+  return traderHistory(book?.positions ?? trades, id, book).steps
+}
+
+export function traderHistory(
+  events: PositionEvent[],
+  id: string,
+  book?: Book
+) {
   const net = new Map<string, number>()
-  return trades.flatMap((trade, i) => {
-    if (trade.uid !== id) return []
-    const key = trade.answerId ?? ''
-    const balance = (net.get(key) ?? 0) + trade.side * trade.shares
-    net.set(key, balance)
+  const steps: { i: number; shares: number; trade: Trade }[] = []
+  const exposure: { index: number; shares: number }[] = []
+  let i = -1
+  let key = events.find((e) => e.uid === id && 'price' in e)?.answerId ?? ''
+  for (const [index, trade] of events.entries()) {
+    if ('price' in trade) i++
+    if (trade.uid !== id) continue
+    const answer = trade.answerId ?? ''
+    net.set(answer, (net.get(answer) ?? 0) + trade.side * trade.shares)
+    // A grant changes the position without changing the featured trade.
+    if ('price' in trade) key = answer
     // Quote exposure in the current answer. With exactly two fixed,
     // exhaustive outcomes a YES on the other team is a NO on this one.
     const other = book?.matchup
       ? book.answers.find((a) => a.id !== key)
       : undefined
-    const shares = balance - (other ? net.get(other.id) ?? 0 : 0)
-    return [{ i, shares: Math.abs(shares) < 0.01 ? 0 : shares, trade }]
-  })
+    const delta = (net.get(key) ?? 0) - (other ? net.get(other.id) ?? 0 : 0)
+    const shares = Math.abs(delta) < 0.01 ? 0 : delta
+    exposure.push({ index, shares })
+    if ('price' in trade) steps.push({ i, shares, trade })
+  }
+  return { steps, exposure }
 }
 export type ProfitRow = Pick<
   ContractMetric,

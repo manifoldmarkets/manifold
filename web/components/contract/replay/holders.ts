@@ -1,4 +1,4 @@
-import type { Trade } from './model'
+import type { PositionEvent } from './timeline'
 
 type Place = { lane: string; slot: number }
 export type Move = {
@@ -35,7 +35,7 @@ export function holdersAt(h: Holders, lane: string, trade: number) {
 // for the last person on that side, so each trade changes at most two tracks.
 // Remember the last non-flat position across selling out and buying back in.
 export function holderTracks(
-  trades: Trade[],
+  trades: PositionEvent[],
   lanes: (string | undefined)[],
   options?: { sample?: Set<string>; perAnswer?: boolean }
 ): Holders {
@@ -137,7 +137,8 @@ export function timeCrossings(
   end: number,
   fixed: number,
   holds: (i: number) => number,
-  spotlight?: string
+  spotlight?: string,
+  retime = true
 ) {
   // A short overlap in the flights of different traders is fine. Let one
   // trader's repeat reversals queue for up to 160 ms before slowing the
@@ -158,7 +159,10 @@ export function timeCrossings(
     ((end - start) * 0.32) / Math.max(1, featured.size)
   )
   let extra = 0
-  if (h.switches) {
+  // A mixed timeline also contains simultaneous, non-trading transfers.
+  // Those must stay at their actual time relative to the execution clock.
+  if (!retime) flight.set(moments)
+  else if (h.switches) {
     const target = end - 0.73 - holds(moments.length - 1)
     const floor = moments.map((_, i) => (i ? fixed + holds(i - 1) : 0))
     const gaps = moments.map((at, i) =>

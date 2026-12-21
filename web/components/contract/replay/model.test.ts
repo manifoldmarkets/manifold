@@ -1,11 +1,13 @@
 import { labelPositions, labelY } from './event-lines'
 import { test } from 'node:test'
+import type { Contract } from 'common/contract'
 import { defaultSettings, matchesTemplate, replayTemplates } from './templates'
 import { profitAxis, spotlightProfit } from './spotlight-profit'
 import {
   chooseTrader,
   traderCounts,
   traderSteps,
+  traderHistory,
   marketProfit,
   shareYes,
   goal,
@@ -40,7 +42,7 @@ import {
 import { rate, tradeCues, tradePreview, TradeSounds } from './sound'
 import assert from 'node:assert/strict'
 import { flagKey, plainLabel } from './replay-flags'
-import { answerTrails, boardResult, capacity } from './leaderboard'
+import { answerTrails, boardResult, capacity, matchResult } from './leaderboard'
 import { defaultTheme, palette, presets } from './themes'
 import { canCreateReplay, MAX_REPLAY_RECORDS } from './eligible'
 import { currentNotes } from './market-notes'
@@ -62,8 +64,8 @@ import {
   type Market,
   type Bet,
 } from './model'
-import { historyBets, portraitRoster, replayView } from './market'
-import { checkReplayAbort, replaySignal } from './requests'
+import { captionUrl, historyBets, portraitRoster, replayView } from './market'
+import { checkReplayAbort, finalizeReplay, replaySignal } from './requests'
 const m: Market = {
   id: 'a',
   question: 'Will the expedition reach the summit?',
@@ -84,6 +86,50 @@ const bet = (id: number, d: Partial<Bet> = {}): Bet => ({
   probBefore: 0.48,
   probAfter: 0.52,
   ...d,
+})
+test('caption links omit both kinds of referral when private or uncredited, preserving the answer', () => {
+  const contract = m as Contract
+  for (const credit of ['Alice', 'Ålice山']) {
+    const normal = new URL(
+      captionUrl(contract, { private: false, credit }, 'x')
+    )
+    assert.ok(normal.searchParams.has(credit === 'Alice' ? 'r' : 'referrer'))
+    for (const style of [{ private: true, credit }, { private: false }]) {
+      const link = new URL(captionUrl(contract, style, 'x'))
+      assert.equal(link.pathname, '/e/summit')
+      assert.equal(link.search, '?answerId=x')
+      assert.equal(new URL(captionUrl(contract, style)).search, '')
+    }
+  }
+})
+test('a direct export honors cancellation up to, but not after, committing the file', async () => {
+  for (const cancel of ['before', 'during', 'after', 'never']) {
+    const control = new AbortController()
+    const calls: string[] = []
+    const output = {
+      finalize: async () => {
+        calls.push('finalize')
+        if (cancel === 'during') control.abort()
+      },
+    }
+    const file = {
+      close: async () => {
+        calls.push('close')
+        if (cancel === 'after') control.abort()
+      },
+    }
+    if (cancel === 'before') control.abort()
+    const result = finalizeReplay(output, control.signal, file, () =>
+      calls.push('lock')
+    )
+    if (cancel === 'before' || cancel === 'during') {
+      await assert.rejects(result, { name: 'AbortError' })
+      assert.deepEqual(calls, cancel === 'before' ? [] : ['finalize'])
+    } else {
+      await result
+      assert.deepEqual(calls, ['finalize', 'lock', 'close'])
+    }
+  }
 })
 test('templates open on market history and each selects a distinct, complete layout', () => {
   const cards = replayTemplates({ board: false, percent: true, match: false })
@@ -1258,6 +1304,58 @@ const note = (
   contract_id: m.id,
   text: 'An event ' + id,
 })
+test('the match closing card distinguishes open, closed, resolved and canceled markets', () => {
+  const result = (state: Partial<Market>) =>
+    matchResult(tape({ ...multi, ...state }, records))
+  assert.equal(result({}), 'Market open')
+  assert.equal(result({ closeTime: 5000 }), 'Market closed')
+  assert.equal(
+    result({ closeTime: 5000, isResolved: true, resolution: 'x' }),
+    answers[0].text
+  )
+  assert.equal(result({ isResolved: true, resolution: 'CANCEL' }), 'Canceled')
+})
+test('untraded independent answers first show their payout at settlement, including chart events', () => {
+  for (const [resolution, probability] of [
+    ['YES', 1],
+    ['NO', 0],
+    ['MKT', 0.37],
+  ] as const) {
+    const market = {
+      ...multi,
+      shouldAnswersSumToOne: false,
+      answers: [
+        answers[0],
+        {
+          ...answers[1],
+          resolution,
+          probability,
+          resolutionProbability: probability,
+          resolutionTime: 3000,
+        },
+      ],
+    }
+    for (const bets of [
+      [records[0]],
+      [records[0], bet(5, { answerId: 'x' })],
+    ]) {
+      const p = makePlan(tape(market, bets), 20)
+      assert.equal(p.board![0].rows[0].answer.id, 'x')
+      const odds = p.board!.map(
+        (f) => f.rows.find((r) => r.answer.id === 'y')?.price
+      )
+      assert.equal(odds[0], undefined)
+      assert.equal(odds[1], undefined)
+      assert.equal(odds.at(-1), probability)
+      assert.deepEqual(
+        chartEvents(p, [note(1, 2999, 'y'), note(2, 3000, 'y')]).map(
+          (e) => e.price
+        ),
+        [undefined, probability]
+      )
+    }
+  }
+})
 test('linked notes use current public text and never fall back to a stale copy', () => {
   const direct = { ...note(1, 1), comment_id: null }
   const linked = { ...note(2, 2), comment_id: 'c' }
@@ -1809,6 +1907,137 @@ test('spotlight includes share conversions in P&L without adding synthetic trade
   ])
   assert.equal(plan.tape.trades.length, 3)
   assert.deepEqual(marks, [0, 2, -0.5])
+})
+test('splitting Other grants YES shares before a sale, without a synthetic trade or phantom NO holder', () => {
+  const market = {
+    ...multi,
+    answers: [answers[0], answers[1], { ...answers[2], createdTime: 2000 }],
+  }
+  const split = {
+    userId: 'u1',
+    isRedemption: true,
+    amount: 0,
+    createdTime: 2000,
+  }
+  const rows = [
+    bet(1, { answerId: 'y', probBefore: 0.45, probAfter: 0.55 }),
+    bet(2, {
+      ...split,
+      answerId: 'y',
+      shares: 0,
+      probBefore: 0.55,
+      probAfter: 0.35,
+    }),
+    bet(3, { ...split, answerId: 'z', probBefore: 0.2, probAfter: 0.2 }),
+    bet(4, {
+      answerId: 'z',
+      userId: 'u1',
+      amount: -3.9,
+      shares: -20,
+      probBefore: 0.2,
+      probAfter: 0.19,
+    }),
+    bet(5, {
+      ...split,
+      createdTime: 4000,
+      answerId: 'y',
+      shares: 0,
+      probBefore: 0.35,
+      probAfter: 0.36,
+    }),
+  ]
+  const t = tape(market, rows)
+  const p = makePlan(t, 20, false, { trader: 'u1', crowd: 'all' })
+  assert.equal(t.trades.length, 2)
+  assert.deepEqual(p.feed, [0, 1])
+  assert.equal(t.positions.length, 3)
+  assert.equal(traderSteps(t.trades, 'u1', t.book).at(-1)?.shares, 0)
+  assert.equal(holdersAt(p.holders!, 'z/NO', p.positionMoments.length - 1), 0)
+  const track = spotlightProfit(p, 'u1')
+  assert.ok(Math.abs(track.at(p.positionMoments[1])!.profit! - 1) < 1e-8)
+  assert.ok(Math.abs(track.at(p.end)!.profit! - 1.1) < 1e-8)
+  const single = tape(market, rows, market.answers[2])
+  const s = makePlan(single, 20, false, { trader: 'u1', crowd: 'all' })
+  assert.equal(single.trades.length, 1)
+  assert.deepEqual(s.counts, [
+    { yes: 1, no: 0 },
+    { yes: 0, no: 0 },
+  ])
+  assert.equal(traderHistory(single.positions, 'u1').steps[0].shares, 0)
+  assert.equal(spotlightProfit(s, 'u1').at(s.positionMoments[0])?.profit, 4)
+  assert.equal(spotlightProfit(s, 'u1').at(s.end)?.profit, 3.9)
+})
+test('Other NO converts into YES on existing alternatives, including between fills and after the last trade', () => {
+  const split = {
+    userId: 'u1',
+    isRedemption: true,
+    amount: 0,
+    createdTime: 2000,
+  }
+  const rows = [
+    bet(1, { answerId: 'y', outcome: 'NO', probBefore: 0.55, probAfter: 0.5 }),
+    bet(2, {
+      ...split,
+      answerId: 'y',
+      outcome: 'NO',
+      shares: -20,
+      probBefore: 0.3,
+      probAfter: 0.3,
+    }),
+    bet(3, { ...split, answerId: 'x', probBefore: 0.5, probAfter: 0.5 }),
+    bet(4, {
+      answerId: 'x',
+      userId: 'u1',
+      amount: -9,
+      shares: -20,
+      probBefore: 0.5,
+      probAfter: 0.4,
+    }),
+  ]
+  const t = tape(multi, rows)
+  const p = makePlan(t, 20)
+  assert.deepEqual(
+    traderSteps(t.trades, 'u1', t.book).map((s) => s.shares),
+    [-20, 0]
+  )
+  assert.equal(spotlightProfit(p, 'u1').at(p.end)?.profit, -1)
+  assert.deepEqual(
+    chartEvents(p, [
+      note(1, 1999, 'x'),
+      note(2, 2000, 'x'),
+      note(3, 4000, 'x'),
+    ]).map((e) => e.board!.rows.find((r) => r.answer.id === 'x')!.count),
+    [0, 1, 0]
+  )
+  const single = makePlan(tape(multi, rows, answers[1]), 20)
+  assert.deepEqual(single.counts, [
+    { yes: 0, no: 1 },
+    { yes: 0, no: 0 },
+  ])
+  assert.equal(single.tape.trades.length, 1)
+})
+test('a simultaneous M100 multi-buy is valued atomically from its first frame in either P&L chart', () => {
+  // Two equal legs from the linked three-pool solver, each initially at 1/3.
+  const rows = ['x', 'y'].map((answerId, i) =>
+    bet(i + 1, {
+      answerId,
+      userId: 'u1',
+      createdTime: 1000,
+      amount: 50,
+      shares: 137.0313997348885,
+      probBefore: 1 / 3,
+      probAfter: 0.3936593289252881,
+    })
+  )
+  const p = makePlan(tape(multi, rows), 20, false, { trader: 'u1' })
+  assert.ok(p.moments[1] - p.moments[0] > 10)
+  for (const large of [true, false]) {
+    const track = spotlightProfit(p, 'u1', undefined, large)
+    for (const at of [p.moments[0], p.moments[0] + 5, p.end]) {
+      assert.equal(track.at(at)?.profit?.toFixed(2), '7.89')
+      assert.equal(track.at(at)?.low, 0)
+    }
+  }
 })
 test('spotlight never backfills an unpriced position from the final answer probability', () => {
   const { marks } = profitAtTrades(multi, [

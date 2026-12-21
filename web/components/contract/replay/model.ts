@@ -9,6 +9,8 @@ import { scanMoves, storyWeights, type Move } from './replay-stories'
 import type { ChartTimeline } from './chart-events'
 import type { Bet as MarketBet } from 'common/bet'
 import { holderTracks, timeCrossings, type Holders } from './holders'
+import { marketClock, marketRange, upper, type PositionEvent } from './timeline'
+export { upper } from './timeline'
 import {
   boardFrames,
   favoriteLanes,
@@ -94,7 +96,7 @@ export type Adjustment = Pick<
   'time' | 'uid' | 'answerId' | 'side' | 'shares' | 'amount'
 >
 export type Tape = {
-  adjustments?: Adjustment[]
+  positions: PositionEvent[]
   market: Market
   answer?: Answer
   book?: Book
@@ -134,7 +136,7 @@ export const priceLabel = (m: Market, p: number) => {
       : Math.round(100 * p)) + '%'
   )
 }
-export const signed = (e: Trade) => e.side * e.shares
+export const signed = (e: Adjustment) => e.side * e.shares
 // The label names the outcome traded. The color follows the effect on YES.
 export const tradeRaisesYes = (e: Pick<Trade, 'side' | 'amount'>) =>
   e.side > 0 !== e.amount < 0
@@ -325,16 +327,21 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     if (!b.id || seen.has(b.id)) continue
     seen.add(b.id)
     if (book && (!b.answerId || !known.has(b.answerId))) continue
-    if (
-      book &&
-      (b.isAutoRedemption || b.isRebalance) &&
+    // Splitting Other creates zero-cost share transfers. Ordinary paid
+    // YES/NO pair redemptions are neutral and need no ledger entry.
+    const conversion =
+      (book || a) &&
+      (b.isAutoRedemption ||
+        b.isRebalance ||
+        (b.isRedemption && b.amount === 0 && b.shares !== 0)) &&
+      !!b.userId &&
       (b.outcome === 'YES' || b.outcome === 'NO') &&
       (!b.visibility || b.visibility === 'public') &&
       valid(b.createdTime) &&
       valid(b.shares) &&
       valid(b.amount) &&
       (b.shares !== 0 || b.amount !== 0)
-    ) {
+    if (conversion) {
       adjustments.push({
         uid: b.userId,
         answerId: b.answerId,
@@ -353,11 +360,12 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
       valid(b.createdTime) &&
       (b.isRedemption || b.isRebalance || b.isAutoRedemption) &&
       (!b.visibility || b.visibility === 'public')
-    if (!printable(b) && !linkedMove) continue
+    const quotedTransfer = conversion && prob(b.probAfter)
+    if (!printable(b) && !linkedMove && !quotedTransfer) continue
     if (book && b.answerId) {
       if (!book.opening.has(b.answerId) && prob(b.probBefore))
         book.opening.set(b.answerId, b.probBefore)
-      if (moved)
+      if (moved || quotedTransfer)
         book.quotes.push({
           time: b.createdTime,
           id: b.answerId,
@@ -365,7 +373,8 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
         })
     }
     if (start === undefined && prob(b.probBefore)) start = b.probBefore
-    if (!book && moved) prices.push({ t: b.createdTime, p: b.probAfter })
+    if (!book && (moved || quotedTransfer))
+      prices.push({ t: b.createdTime, p: b.probAfter })
     if (!printable(b)) continue
     const fills =
       b.fills?.filter(
@@ -418,12 +427,52 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     throw Error('This market has no usable price history.')
   let ip = 0,
     price = start
+  const loaded = Date.now()
+  const positions = adjustments.length
+    ? [...adjustments, ...ts].sort((x, y) => x.time - y.time)
+    : ts
   if (book) {
+    book.positions = positions
+    book.range = {
+      start: m.createdTime,
+      end: Math.min(loaded, m.resolutionTime ?? loaded),
+    }
     book.recordedOpening = new Map(book.opening)
     for (const o of book.answers) {
-      if (!book.opening.has(o.id) && prob(o.probability))
+      // For a resolved answer the API's probability can be the payout.
+      // Use only historical evidence until the actual settlement.
+      if (
+        !o.resolution &&
+        o.resolutionTime == null &&
+        !m.isResolved &&
+        !book.opening.has(o.id) &&
+        prob(o.probability)
+      )
         book.opening.set(o.id, o.probability)
+      if (
+        !m.shouldAnswersSumToOne &&
+        valid(o.resolutionTime) &&
+        o.resolutionTime >= (o.createdTime ?? m.createdTime) &&
+        o.resolutionTime <= book.range.end
+      ) {
+        const payout =
+          o.resolution === 'YES'
+            ? 1
+            : o.resolution === 'NO'
+            ? 0
+            : o.resolution === 'MKT'
+            ? o.resolutionProbability
+            : undefined
+        if (prob(payout))
+          book.quotes.push({
+            time: o.resolutionTime,
+            id: o.id,
+            price: payout,
+            settlement: true,
+          })
+      }
     }
+    book.quotes.sort((x, y) => x.time - y.time)
     if (book.matchup) {
       const [left, right] = book.answers
       const first = book.quotes[0]?.id ?? left.id
@@ -479,7 +528,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     answer: a,
     book,
     trades: ts,
-    adjustments,
+    positions,
     quotes: book ? undefined : prices,
     open: start,
     last: price,
@@ -491,7 +540,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
         : m.closeTime && m.closeTime < Date.now()
         ? 'Closed'
         : 'Open',
-    loaded: Date.now(),
+    loaded,
   }
 }
 // A historical price and a resolution are different facts. Never infer an
@@ -536,6 +585,7 @@ export type Plan = {
   start: number
   end: number
   moments: number[]
+  positionMoments: number[]
   feed: number[]
   stars: Set<number>
   selected: string[]
@@ -544,16 +594,6 @@ export type Plan = {
   activity: number[]
   all: boolean
 }
-export function upper(xs: number[], v: number) {
-  let a = 0,
-    b = xs.length
-  while (a < b) {
-    const mid = (a + b) >>> 1
-    if (xs[mid] <= v) a = mid + 1
-    else b = mid
-  }
-  return a
-}
 const hash = (s: string) =>
   [...s].reduce((a, b) => (Math.imul(31, a) + b.charCodeAt(0)) | 0, 0) >>> 0
 function selection(t: Tape, limit: number) {
@@ -561,9 +601,9 @@ function selection(t: Tape, limit: number) {
     string,
     { net: number; swaps: number; last: number; first: number; vol: number }
   >()
-  for (const [k, e] of t.trades.entries()) {
+  for (const [k, e] of t.positions.entries()) {
     const a = acc.get(e.uid) ?? { net: 0, swaps: 0, last: 0, first: k, vol: 0 }
-    a.vol += Math.abs(e.amount)
+    if ('price' in e) a.vol += Math.abs(e.amount)
     a.net += signed(e)
     if (Math.abs(a.net) > 0.01) {
       const s = Math.sign(a.net)
@@ -780,6 +820,17 @@ export function makePlan(
     for (let i = 0; i < n; i++) moments[i] -= dt * (1 - i / (n - 1))
   }
   const counts: Plan['counts'] = []
+  const positions = t.positions
+  // Conversion rows have their own place on the timeline but never
+  // consume an execution slot, sound, hold or trade counter.
+  let positionMoments = moments
+  if (positions !== ts) {
+    const cursor = marketClock(ts, moments, start, end, marketRange(t))
+    let execution = 0
+    positionMoments = positions.map((e) =>
+      'price' in e ? moments[execution++] : cursor(e.time)
+    )
+  }
   const net = new Map<string, number>()
   let yes = 0,
     no = 0
@@ -790,8 +841,8 @@ export function makePlan(
     t.book && !perAnswer
       ? crowd === 'none'
         ? []
-        : favoriteLanes(t.book, ts)
-      : ts.map((e) => {
+        : favoriteLanes(t.book, positions)
+      : positions.map((e) => {
           const key = perAnswer ? e.answerId + '/' + e.uid : e.uid
           const before = net.get(key) ?? 0
           const after = before + signed(e)
@@ -813,12 +864,16 @@ export function makePlan(
   }
   const holders =
     crowd === 'all' || sample
-      ? holderTracks(ts, lanes, compact ? { sample, perAnswer } : undefined)
+      ? holderTracks(
+          positions,
+          lanes,
+          compact ? { sample, perAnswer } : undefined
+        )
       : undefined
   if (holders) {
     const extra = timeCrossings(
       holders,
-      moments,
+      positionMoments,
       start,
       end,
       fixed,
@@ -826,7 +881,8 @@ export function makePlan(
         (stars.has(i) ? hold : 0) +
         (swing && (i === swing.from || i === swing.to) ? pause : 0) +
         (finish.has(i) ? holdMove : 0),
-      trader
+      trader,
+      positions === ts
     )
     length += extra
     end += extra
@@ -931,6 +987,7 @@ export function makePlan(
       showFeed,
       board,
       counts,
+      positionMoments,
       length: length + extra,
       start,
       end: end + extra,
@@ -953,6 +1010,7 @@ export function makePlan(
       linger,
       showFeed,
       counts,
+      positionMoments,
       swing,
       length,
       start,
@@ -972,17 +1030,18 @@ export function makePlan(
     const j = selected.findLastIndex((s) => !ids.has(s))
     if (j !== -1) selected[j] = id
   }
-  const cutoff = new Set<number>([
-    ...stars,
-    0,
-    n - 1,
-    ...(swing ? [swing.from, swing.to] : []),
-  ])
-  cutoff.add(Math.max(0, upper(moments, start + 0.12) - 1))
-  for (let s = start + 0.45; s < end; s += 0.51)
-    cutoff.add(Math.max(0, upper(moments, s) - 1))
+  const cutoff = new Set<number>([0, positions.length - 1])
+  const sampleAt = (at: number) =>
+    cutoff.add(Math.max(0, upper(positionMoments, at) - 1))
+  for (const i of stars) sampleAt(moments[i])
+  if (swing) {
+    sampleAt(moments[swing.from])
+    sampleAt(moments[swing.to])
+  }
+  sampleAt(start + 0.12)
+  for (let s = start + 0.45; s < end; s += 0.51) sampleAt(s)
   const current = new Map<string, string | undefined>()
-  for (const [i, e] of ts.entries()) {
+  for (const [i, e] of positions.entries()) {
     current.set(e.uid, lanes[i])
     if (!cutoff.has(i)) continue
     const points = new Map<string, Point>()
@@ -992,7 +1051,8 @@ export function makePlan(
       )
       placeCrowd(active, side, snaps.at(-1)!.points, points, showFeed)
     }
-    const at = moments[i] + (moments[i] < start + 0.16 ? 0.06 : 0.18)
+    const at =
+      positionMoments[i] + (positionMoments[i] < start + 0.16 ? 0.06 : 0.18)
     if (snaps.length > 1 && at - snaps.at(-1)!.at < 0.16) snaps.pop()
     snaps.push({ at, points })
   }
@@ -1003,6 +1063,7 @@ export function makePlan(
     linger,
     showFeed,
     counts,
+    positionMoments,
     swing,
     length,
     start,

@@ -17,10 +17,10 @@ import {
   goal,
   kickoff,
   shareYes,
-  traderSteps,
+  traderHistory,
 } from './replay-stories'
 import { eventLines } from './event-lines'
-import { answerLabel, boardResult } from './leaderboard'
+import { answerLabel, matchResult } from './leaderboard'
 import { plainLabel } from './replay-flags'
 import { holdersAt } from './holders'
 import { profitAxis, spotlightProfit } from './spotlight-profit'
@@ -62,7 +62,9 @@ function latest(line: Line, t: number) {
 export class StoryPicture {
   private prices: Line
   private conviction: Line = []
-  private steps: ReturnType<typeof traderSteps>
+  private steps: ReturnType<typeof traderHistory>['steps']
+  private exposures: number[]
+  private exposureTimes: number[]
   private stepTimes: number[]
   private profit?: ReturnType<typeof spotlightProfit>
   private scores: ChartEvent[]
@@ -81,16 +83,19 @@ export class StoryPicture {
       p.counts.forEach((v, i) => {
         const share = shareYes(v)
         const bucket = Math.floor(
-          (960 * (p.moments[i] - p.start)) / (p.end - p.start)
+          (960 * (p.positionMoments[i] - p.start)) / (p.end - p.start)
         )
         if (bucket === last) this.conviction.pop()
-        this.conviction.push([p.moments[i], share ?? NaN])
+        this.conviction.push([p.positionMoments[i], share ?? NaN])
         last = bucket
       })
     }
-    this.steps = p.trader
-      ? traderSteps(p.tape.trades, p.trader, p.tape.book)
-      : []
+    const { steps, exposure } = p.trader
+      ? traderHistory(p.tape.positions, p.trader, p.tape.book)
+      : { steps: [], exposure: [] }
+    this.steps = steps
+    this.exposures = exposure.map((e) => e.shares)
+    this.exposureTimes = exposure.map((e) => p.positionMoments[e.index])
     this.pins = [
       ...Array.from(p.stars, (i) => p.moments[i]),
       ...pic.markers.map((e) => e.cursor),
@@ -592,7 +597,7 @@ export class StoryPicture {
       const pulse = last ? 1 - ease((t - p.moments[last.i]) / 0.5) : 0
       pic.face(p.trader, 122, 432, 51 + 7 * pulse)
       pic.text(pic.handle(p.trader), 194, 424, 52, ink, 670, 'left', 335)
-      const net = last?.shares ?? 0
+      const net = this.exposures[upper(this.exposureTimes, t) - 1] ?? 0
       const exposure =
         Math.abs(net) < 1 && net !== 0 ? '<1' : num(Math.abs(net))
       const position = net
@@ -680,7 +685,7 @@ export class StoryPicture {
           : action
       }
     } else if (selected === 'conviction') {
-      const count = p.counts[i]
+      const count = p.counts[upper(p.positionMoments, t) - 1]
       const people = count ? shareYes(count) : undefined
       pic.text(
         event ? eventOdds(m, raw) : percent(shown),
@@ -810,7 +815,7 @@ export class StoryPicture {
         ? 627
         : 943
     )
-    this.crowd(t, i, option)
+    this.crowd(t, upper(p.positionMoments, t) - 1, option)
     if (style.showFeed) pic.feed(t, i)
     else {
       pic.line(65, 1099, 1014, 1099, colors.rule)
@@ -938,7 +943,7 @@ export class StoryPicture {
         'center'
       )
       pic.text(
-        closing ? (m.isResolved ? boardResult(m) : 'Market open') : day(start),
+        closing ? matchResult(p.tape) : day(start),
         540,
         1086,
         closing ? 76 : 81,

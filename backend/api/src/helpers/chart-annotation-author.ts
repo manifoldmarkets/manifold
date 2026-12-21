@@ -1,6 +1,7 @@
 import { APIError } from 'api/helpers/endpoint'
 import { getActiveUserBans } from 'api/helpers/rate-limit'
 import { isUserBanned } from 'common/ban-utils'
+import type { Contract } from 'common/contract'
 import { throwErrorIfNotMod } from 'shared/helpers/auth'
 import { getContractSupabase, getUser } from 'shared/utils'
 
@@ -27,4 +28,15 @@ export async function getChartAnnotationAuthor(
   )
     throw new APIError(403, 'You cannot post or edit chart notes.')
   return { contract, creator }
+}
+
+export function chartStart(contract: Contract, answerId?: string | null) {
+  if (answerId == null) return contract.createdTime
+  const answer =
+    'answers' in contract
+      ? contract.answers.find((a) => a.id === answerId)
+      : undefined
+  if (!answer || !Number.isFinite(answer.createdTime))
+    throw new APIError(400, 'Answer unavailable on this market.')
+  return Math.max(contract.createdTime, answer.createdTime)
 }

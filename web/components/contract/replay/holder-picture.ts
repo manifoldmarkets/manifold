@@ -107,7 +107,7 @@ export class HolderPicture {
     // burst by a few frames to avoid clipping the newest outer row.
     let pitch = 0
     for (let j = 0; j < 7; j++) {
-      const i = Math.max(0, upper(pic.p.moments, t + j * 0.028) - 1)
+      const i = Math.max(0, upper(pic.p.positionMoments, t + j * 0.028) - 1)
       pitch += steps[Math.max(0, capacity[i] - 1)] / 7
     }
     const radius = pitch * 0.452

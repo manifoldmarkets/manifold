@@ -1,4 +1,5 @@
 import type { ChartAnnotation } from 'common/supabase/chart-annotations'
+import { marketRange } from './timeline'
 import { answerLabel, boardFrames, type BoardFrame } from './leaderboard'
 import {
   clamp,
@@ -163,14 +164,7 @@ export function chartEvents(p: Plan, notes: ChartNote[]): ChartEvent[] {
 // An open market can have a close date years into the future. Use the
 // imported history as its endpoint, including any gap after the last trade.
 export function markerRange(p: Plan) {
-  const { market, answer, loaded } = p.tape
-  return {
-    start: Math.max(answer?.createdTime ?? 0, market.createdTime),
-    end: Math.min(
-      loaded,
-      answer?.resolutionTime ?? market.resolutionTime ?? loaded
-    ),
-  }
+  return marketRange(p.tape)
 }
 
 // Mirror the date on the preview. In particular, don't interpolate forward

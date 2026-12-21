@@ -1,6 +1,6 @@
 import type { StreamTargetChunk } from 'mediabunny'
 import type { Plan } from './model'
-import { checkReplayAbort } from './requests'
+import { checkReplayAbort, finalizeReplay } from './requests'
 import { clamp } from './model'
 import { StoryMusic, detectStory } from './story'
 import { rate, tradeCues, TradeSounds } from './sound'
@@ -239,7 +239,8 @@ export async function encode(
   sound: Sound,
   name: string,
   signal: AbortSignal,
-  progress: (pct: number, c: HTMLCanvasElement) => void
+  progress: (pct: number, c: HTMLCanvasElement) => void,
+  onCommit?: () => void
 ) {
   const audible = sound.track !== 'none' || sound.effects
   const direct = savesToDisk(p.length)
@@ -310,9 +311,7 @@ export async function encode(
         await new Promise((r) => setTimeout(r, 0))
       }
     }
-    checkReplayAbort(signal)
-    await out.finalize()
-    await file?.close()
+    await finalizeReplay(out, signal, file, onCommit)
     return target instanceof BufferTarget
       ? new File([target.buffer!], name, { type: 'video/mp4' })
       : null

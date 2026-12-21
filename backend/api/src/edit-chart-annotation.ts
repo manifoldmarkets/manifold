@@ -1,6 +1,9 @@
 import { z } from 'zod'
 import { APIError, authEndpoint, validate } from 'api/helpers/endpoint'
-import { getChartAnnotationAuthor } from 'api/helpers/chart-annotation-author'
+import {
+  chartStart,
+  getChartAnnotationAuthor,
+} from 'api/helpers/chart-annotation-author'
 import { MAX_ANSWER_LENGTH } from 'common/answer'
 import type { ChartAnnotation } from 'common/supabase/chart-annotations'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -34,8 +37,14 @@ export const editChartAnnotation = authEndpoint(async (req, auth) => {
     note.contract_id,
     auth.uid
   )
-  if (eventTime < contract.createdTime || eventTime > Date.now())
-    throw new APIError(400, 'Choose a time between market creation and now.')
+  if (
+    eventTime < chartStart(contract, note.answer_id) ||
+    eventTime > Date.now()
+  )
+    throw new APIError(
+      400,
+      'Choose a time between the start of this chart and now.'
+    )
 
   const annotation = await pg.oneOrNone<ChartAnnotation>(
     `update chart_annotations

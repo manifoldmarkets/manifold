@@ -1557,7 +1557,10 @@ export class Picture extends ReplayArt {
       this.colors.rule,
       2
     )
-    const counts = p.counts[idx] ?? { yes: 0, no: 0 }
+    const counts = p.counts[upper(p.positionMoments, t) - 1] ?? {
+      yes: 0,
+      no: 0,
+    }
     this.text(
       (stock ? 'LONG' : numeric ? 'HIGHER' : 'YES') + '  ' + num(counts.yes),
       277,

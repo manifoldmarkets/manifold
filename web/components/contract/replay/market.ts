@@ -1,4 +1,6 @@
 import { getApiUrl } from 'common/api/utils'
+import type { Contract } from 'common/contract'
+import { getShareUrl } from 'common/util/share'
 import { NON_POINTS_BETS_LIMIT } from 'common/supabase/bets'
 import { MAX_REPLAY_RECORDS } from './eligible'
 import { checkReplayAbort, replaySignal } from './requests'
@@ -34,6 +36,18 @@ export function replayView(
   const match = answers.find((a) => a.id === id)
   const answer = match ?? (board && !single ? undefined : answers[0])
   return { answer, unavailable: !!requested && !match }
+}
+// Only credit the exporter in the URL when the film credits them too.
+export function captionUrl(
+  contract: Contract,
+  style: { credit?: string; private: boolean },
+  answer?: string
+) {
+  const url = new URL(
+    getShareUrl(contract, style.private ? undefined : style.credit)
+  )
+  if (answer) url.searchParams.set('answerId', answer)
+  return url.toString()
 }
 type Progress = (v: string) => void
 const api = getApiUrl('v0/')

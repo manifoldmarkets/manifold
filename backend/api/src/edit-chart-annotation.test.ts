@@ -33,6 +33,7 @@ jest.mock('shared/utils', () => ({
     id: 'm',
     creatorId: 'owner',
     createdTime: 1000,
+    answers: [{ id: 'answer', createdTime: 1250 }],
   })),
   getUser: jest.fn(async () => ({ id: 'owner' })),
   log: jest.fn(),
@@ -114,6 +115,37 @@ test('retimes one note in place and refreshes its market', async () => {
   expect(revalidateContractStaticProps).toHaveBeenCalledWith(
     expect.objectContaining({ id: 'm' })
   )
+})
+test('an answer note starts at the exact answer creation time', async () => {
+  await expect(
+    edit({ body: { ...body, eventTime: 1249 } }, author)
+  ).rejects.toMatchObject({ code: 400 })
+  expect(broadcastChartAnnotationChange).not.toHaveBeenCalled()
+  const { annotation } = await edit(
+    { body: { ...body, eventTime: 1250 } },
+    author
+  )
+  expect(annotation.event_time).toBe(1250)
+})
+test('an unavailable answer cannot be retimed against the market clock', async () => {
+  await db.exec("update chart_annotations set answer_id='other' where id=1")
+  await expect(edit({ body }, author)).rejects.toMatchObject({ code: 400 })
+})
+test('new notes cannot predate their answer either', async () => {
+  const create = createchartannotation as unknown as typeof edit
+  await expect(
+    create(
+      {
+        body: {
+          contractId: 'm',
+          answerId: 'answer',
+          eventTime: 1249,
+          text: 'Test',
+        },
+      },
+      author
+    )
+  ).rejects.toMatchObject({ code: 400 })
 })
 test('linked comments can be retimed without changing text or attribution', async () => {
   await expect(

@@ -27,6 +27,7 @@ import { AmountInput } from 'web/components/widgets/amount-input'
 import { UserHovercard } from './user/user-hovercard'
 import { useDisplayUserById } from 'web/hooks/use-user-supabase'
 import { useContract } from 'web/hooks/use-contract'
+import { useAnswer } from 'web/hooks/use-answers'
 
 // The public graph uses the viewer's local clock. Show a Pacific preview
 // alongside it so creators can compare marker times against the replay.
@@ -75,15 +76,33 @@ export const AnnotateChartModal = (props: {
   )
   const [loading, setLoading] = useState(false)
   const contract = useContract(contractId)
+  const target = editing ? editing.answer_id ?? undefined : answerId
+  const { answer } = useAnswer(target)
+  const start =
+    contract?.id !== contractId
+      ? undefined
+      : !target
+      ? contract.createdTime
+      : answer?.id === target && answer.contractId === contractId
+      ? Math.max(contract.createdTime, answer.createdTime)
+      : undefined
   const [when, setWhen] = useState(() => localInput(atTime))
   const normalized = when.length === 16 ? when + ':00' : when
   const eventTime =
-    normalized === localInput(atTime) ? atTime : new Date(when).getTime()
+    normalized === localInput(atTime)
+      ? atTime
+      : start != null && normalized === localInput(start)
+      ? start
+      : new Date(when).getTime()
   const timeError =
     !Number.isFinite(eventTime) || localInput(eventTime) !== normalized
       ? 'Choose a valid local time.'
-      : contract && eventTime < contract.createdTime
-      ? 'Choose a time after the market opened.'
+      : start == null
+      ? 'Waiting for the chart start time…'
+      : eventTime < start
+      ? target
+        ? 'Choose a time on or after the answer was added.'
+        : 'Choose a time on or after the market opened.'
       : eventTime > Date.now()
       ? 'Choose a time in the past.'
       : ''
@@ -146,11 +165,7 @@ export const AnnotateChartModal = (props: {
             type="datetime-local"
             step="1"
             value={when}
-            min={
-              contract?.createdTime
-                ? localInput(contract.createdTime)
-                : undefined
-            }
+            min={start == null ? undefined : localInput(start)}
             max={localInput(Date.now())}
             onChange={(e) => setWhen(e.target.value)}
             className="w-full min-w-0"

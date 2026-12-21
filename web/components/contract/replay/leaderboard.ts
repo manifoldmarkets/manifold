@@ -1,8 +1,16 @@
 import type { Crowd } from './crowd'
-import type { Answer, Market, Trade } from './model'
+import type { Answer, Market, Trade, Tape } from './model'
+import { marketClock, type PositionEvent, type TimeRange } from './timeline'
 
-export type Quote = { time: number; id: string; price: number }
+export type Quote = {
+  time: number
+  id: string
+  price: number
+  settlement?: boolean
+}
 export type Book = {
+  range?: TimeRange
+  positions?: PositionEvent[]
   answers: Answer[]
   opening: Map<string, number>
   recordedOpening?: Map<string, number>
@@ -41,15 +49,9 @@ export function answerTrails(
     if (initial != null && (a.createdTime ?? 0) <= trades[0].time)
       put(a.id, start, initial)
   }
-  let i = 0
+  const cursor = marketClock(trades, moments, start, end, book.range)
   for (const q of book.quotes) {
-    while (i + 1 < trades.length && trades[i + 1].time <= q.time) i++
-    const at =
-      moments[i + 1] != null && q.time > trades[i].time
-        ? moments[i] +
-          ((moments[i + 1] - moments[i]) * (q.time - trades[i].time)) /
-            (trades[i + 1].time - trades[i].time)
-        : moments[i]
+    const at = cursor(q.time)
     put(q.id, at, q.price)
     if (book.matchup)
       put(
@@ -93,7 +95,7 @@ function favorite(net: Map<string, number>, book: Book) {
 }
 
 // Compute favorites at execution cadence before any leaderboard sampling.
-export function favoriteLanes(book: Book, trades: Trade[]) {
+export function favoriteLanes(book: Book, trades: PositionEvent[]) {
   const net = new Map<string, Map<string, number>>()
   return trades.map((e) => {
     const id = e.answerId!
@@ -106,6 +108,12 @@ export function favoriteLanes(book: Book, trades: Trade[]) {
 
 export function answerLabel(a: Answer) {
   return a.shortText?.trim() || a.text.trim() || 'Unnamed answer'
+}
+
+export function matchResult({ market, status }: Tape) {
+  return status === 'Resolved'
+    ? boardResult(market)
+    : 'Market ' + status.toLowerCase()
 }
 
 export function boardResult(m: Market, leader?: Ranked) {
@@ -149,7 +157,7 @@ export function boardFrames(
   end: number,
   crowd: Crowd = 'representative',
   showFeed = true,
-  lanes = crowd === 'none' ? [] : favoriteLanes(book, trades),
+  lanes = crowd === 'none' ? [] : favoriteLanes(book, book.positions ?? trades),
   notes?: { cursor: number; time: number; answerId?: string }[]
 ) {
   const limit = showFeed ? 7 : 12
@@ -160,12 +168,14 @@ export function boardFrames(
     notes ? book.recordedOpening ?? book.opening : book.opening
   )
   const frames: BoardFrame[] = []
+  const positions = book.positions ?? trades
   const seen = new Map<string, number>()
   let lastRanks: Ranked[] = []
   const previous = new Map<string, string | undefined>()
   const colors = new Map(book.answers.map((a, i) => [a.id, i]))
   const order = book.answers.slice()
   let i = 0,
+    kPosition = 0,
     q = 0,
     page = 0,
     offset = leaders
@@ -194,6 +204,23 @@ export function boardFrames(
     }
     times.push(...turns)
     times.sort((x, y) => x - y)
+  }
+  // Independent resolutions and splits can occur in a gap with no trade.
+  // Include a frame at the change, deduplicating grants to many accounts.
+  const extraTimes = new Map<number, number>()
+  if (!notes) {
+    const changes = new Set<number>()
+    if (positions !== trades) {
+      for (const e of positions) if (!('price' in e)) changes.add(e.time)
+      // Real fills already have sampled frames. Avoid expanding an active
+      // market back into a full frame per automatic redemption.
+      for (const trade of trades) changes.delete(trade.time)
+    }
+    for (const q of book.quotes) if (q.settlement) changes.add(q.time)
+    if (changes.size) {
+      const cursor = marketClock(trades, moments, start, end, book.range)
+      for (const time of changes) extraTimes.set(cursor(time), time)
+    }
   }
   const visible = (rows: Ranked[]) =>
     rows.map((row) => {
@@ -224,15 +251,28 @@ export function boardFrames(
   }
   // Paused chart events need their own quote and holder snapshots between
   // regular leaderboard samples, even if there is no trade at event_time.
-  const samples = notes?.map((note) => note.cursor) ?? times
+  const samples =
+    notes?.map((note) => note.cursor) ??
+    [...new Set([...times, ...extraTimes.keys()])].sort((a, b) => a - b)
+  let time = trades[0].time
   for (const [index, at] of samples.entries()) {
     const note = notes?.[index]
     previous.clear()
-    while (i < trades.length && moments[i] <= at) {
-      const e = trades[i++]
+    while (i < trades.length && moments[i] <= at) i++
+    time =
+      note?.time ??
+      extraTimes.get(at) ??
+      Math.max(time, trades[i - 1]?.time ?? 0)
+    const active = i > 0 || !!note || extraTimes.has(at)
+    while (
+      active &&
+      kPosition < positions.length &&
+      positions[kPosition].time <= time
+    ) {
+      const e = positions[kPosition++]
       if (crowd === 'none') continue
       const prev = pick.get(e.uid),
-        next = lanes[i - 1]
+        next = lanes[kPosition - 1]
       if (prev === next) continue
       if (!previous.has(e.uid)) previous.set(e.uid, prev)
       if (prev) fans.get(prev)?.delete(e.uid)
@@ -243,12 +283,7 @@ export function boardFrames(
         fans.set(next, holders)
       } else pick.delete(e.uid)
     }
-    const time = note?.time ?? trades[Math.max(0, i - 1)].time
-    while (
-      (i || note) &&
-      q < book.quotes.length &&
-      book.quotes[q].time <= time
-    ) {
+    while (active && q < book.quotes.length && book.quotes[q].time <= time) {
       const update = book.quotes[q++]
       prices.set(update.id, update.price)
       if (book.matchup)

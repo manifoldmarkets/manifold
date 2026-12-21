@@ -1,6 +1,7 @@
 import { calculatePayoutFromShares } from 'common/calculate-metrics'
 import { answerTrails } from './leaderboard'
-import { lerp, upper, valid, type Adjustment, type Plan } from './model'
+import { upper, valid, type Adjustment, type Plan } from './model'
+import { marketClock, marketRange } from './timeline'
 
 type Holding = {
   YES: number
@@ -95,7 +96,7 @@ export function spotlightProfit(
   large = false
 ) {
   const { tape, moments } = p
-  const { book, trades } = tape
+  const { book, trades, positions: entries } = tape
   const changes: Change[] = []
   const held = new Set<string>()
   const addFill = (at: number, fill: Adjustment) => {
@@ -103,27 +104,25 @@ export function spotlightProfit(
     held.add(id)
     changes.push({ at, id, fill })
   }
-  for (const [i, trade] of trades.entries()) {
-    const at = moments[i]
-    if (trade.uid === uid) addFill(at, trade)
-    if (!book) changes.push({ at, id: '', price: trade.price })
-  }
-  if (book) {
-    const times = trades.map((t) => t.time)
-    const cursor = (time: number) => {
-      const j = upper(times, time) - 1
-      if (j < 0) return p.start
-      if (j + 1 === times.length) return moments[j]
-      return lerp(
-        moments[j],
-        moments[j + 1],
-        (time - times[j]) / (times[j + 1] - times[j])
+  const cursor = marketClock(trades, moments, p.start, p.end, marketRange(tape))
+  for (const [i, entry] of entries.entries()) {
+    if (entry.uid === uid)
+      addFill(
+        book || entries !== trades ? cursor(entry.time) : moments[i],
+        entry
       )
-    }
-    for (const a of tape.adjustments ?? []) {
-      if (a.uid === uid && a.time <= times[times.length - 1])
-        addFill(cursor(a.time), a)
-    }
+    if (!book && 'price' in entry)
+      changes.push({
+        at: entries === trades ? moments[i] : cursor(entry.time),
+        id: '',
+        price: entry.price,
+      })
+  }
+  // A single answer can receive shares and a quote before its first sale.
+  if (!book && entries !== trades)
+    for (const q of tape.quotes ?? [])
+      changes.push({ at: cursor(q.t), id: '', price: q.p })
+  if (book) {
     const paths =
       trails ?? answerTrails(book, trades, moments, p.start, p.end, true)
     for (const a of book.answers) {
@@ -136,7 +135,7 @@ export function spotlightProfit(
       if (
         !valid(resolutionTime) ||
         resolutionTime <= 0 ||
-        resolutionTime >= times[times.length - 1]
+        resolutionTime >= trades[trades.length - 1].time
       )
         continue
       const payout =

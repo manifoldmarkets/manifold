@@ -23,3 +23,20 @@ export function checkReplayAbort(signal: AbortSignal) {
   if (signal.aborted)
     throw signal.reason ?? new DOMException('Replay cancelled', 'AbortError')
 }
+
+export async function finalizeReplay(
+  out: { finalize: () => Promise<void> },
+  signal: AbortSignal,
+  file?: { close: () => Promise<void> },
+  onCommit?: () => void
+) {
+  checkReplayAbort(signal)
+  await out.finalize()
+  // Finalizing the container can take seconds. A direct save is still
+  // reversible until close() commits the writable to the chosen path.
+  checkReplayAbort(signal)
+  if (file) {
+    onCommit?.()
+    await file.close()
+  }
+}
