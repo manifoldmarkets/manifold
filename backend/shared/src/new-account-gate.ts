@@ -1,4 +1,9 @@
-import { canPostSocially, NEW_USER_COMMENT_GATE_MS, User } from 'common/user'
+import {
+  canPostSocially,
+  NEW_USER_COMMENT_GATE_MS,
+  OFFER_OPTIONAL_ID_VERIFICATION,
+  User,
+} from 'common/user'
 import { DAY_MS } from 'common/util/time'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
 
@@ -17,6 +22,8 @@ export async function passesNewAccountGate(
 
 // e.g. newAccountGateMessage('Messaging')
 export const newAccountGateMessage = (action: string) =>
-  `${action} unlocks ${
-    NEW_USER_COMMENT_GATE_MS / DAY_MS
-  } days after signup. Verify your identity, purchase mana, or subscribe to unlock it now.`
+  `${action} unlocks ${NEW_USER_COMMENT_GATE_MS / DAY_MS} days after signup. ${
+    OFFER_OPTIONAL_ID_VERIFICATION
+      ? 'Verify your identity, purchase mana, or subscribe'
+      : 'Purchase mana or subscribe'
+  } to unlock it now.`
