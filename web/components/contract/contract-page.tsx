@@ -230,7 +230,7 @@ export function ContractPageContent(props: ContractParams) {
   const [imageError, setImageError] = useState(false)
   const [showReview, setShowReview] = useState(false)
   const [replayOpen, setReplayOpen] = useState(false)
-  const onReplay = canCreateReplay(liveContract)
+  const onReplay = canCreateReplay(liveContract, totalBets)
     ? () => setReplayOpen(true)
     : undefined
 

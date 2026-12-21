@@ -42,7 +42,8 @@ import assert from 'node:assert/strict'
 import { flagKey, plainLabel } from './replay-flags'
 import { answerTrails, boardResult, capacity } from './leaderboard'
 import { defaultTheme, palette, presets } from './themes'
-import { canCreateReplay } from './eligible'
+import { canCreateReplay, MAX_REPLAY_RECORDS } from './eligible'
+import { currentNotes } from './market-notes'
 import {
   assertMarket,
   readableOdds,
@@ -132,6 +133,8 @@ test('offer replay on public markets with play-money activity only', () => {
     uniqueBettorCount: 1,
   } as const
   assert.equal(canCreateReplay(q), true)
+  assert.equal(canCreateReplay(q, MAX_REPLAY_RECORDS), true)
+  assert.equal(canCreateReplay(q, MAX_REPLAY_RECORDS + 1), false)
   assert.equal(canCreateReplay({ ...q, mechanism: 'cpmm-multi-2' }), true)
   assert.equal(canCreateReplay({ ...q, visibility: 'unlisted' }), false)
   assert.equal(canCreateReplay({ ...q, deleted: true }), false)
@@ -527,6 +530,34 @@ test('linked market paging explicitly requests the price-only redemption rows', 
       )
       assert.equal(rows.length, records.length)
     }
+  } finally {
+    globalThis.fetch = saved
+  }
+})
+test('oversized linked histories stop without returning a partial replay', async () => {
+  const saved = globalThis.fetch
+  let fetched = 0
+  let calls = 0
+  try {
+    globalThis.fetch = async (url) => {
+      const query = new URL(String(url)).searchParams
+      const size = Number(query.get('limit'))
+      assert.equal(query.get('includeZeroShareRedemptions'), 'true')
+      assert.ok(++calls <= Math.ceil(MAX_REPLAY_RECORDS / size))
+      return Response.json(
+        Array.from({ length: size }, () => ({
+          id: String(++fetched),
+          contractId: multi.id,
+          createdTime: MAX_REPLAY_RECORDS * 2 - fetched,
+          shares: 0,
+        }))
+      )
+    }
+    await assert.rejects(
+      historyBets(multi, new AbortController().signal, () => {}),
+      /too much history/
+    )
+    assert.ok(fetched > MAX_REPLAY_RECORDS)
   } finally {
     globalThis.fetch = saved
   }
@@ -1226,6 +1257,34 @@ const note = (
   answer_id,
   contract_id: m.id,
   text: 'An event ' + id,
+})
+test('linked notes use current public text and never fall back to a stale copy', () => {
+  const direct = { ...note(1, 1), comment_id: null }
+  const linked = { ...note(2, 2), comment_id: 'c' }
+  const comment = {
+    id: 'c',
+    contractId: m.id,
+    visibility: 'public' as const,
+    content: {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Edited' }] },
+      ],
+    },
+  }
+  assert.deepEqual(currentNotes([direct, linked], [comment]), [
+    direct,
+    { ...linked, text: 'Edited' },
+  ])
+  assert.deepEqual(currentNotes([direct, linked], []), [direct])
+  for (const patch of [
+    { hidden: true },
+    { deleted: true },
+    { contractId: 'other' },
+    { visibility: 'unlisted' as const },
+    { content: { type: 'doc' } },
+  ])
+    assert.deepEqual(currentNotes([linked], [{ ...comment, ...patch }]), [])
 })
 test('color indicates the direction of a trade on YES, including a sale', () => {
   assert.equal(tradeRaisesYes({ side: 1, amount: 12 }), true)

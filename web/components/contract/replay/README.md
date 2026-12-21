@@ -73,6 +73,12 @@ Sports titles and answers use the match card's `flagImageCode` helper and flagcd
 - Highlights count all qualifying entries but sample the visible log. Every trade gives each entry screen time. The biggest move of at least 20 percentage points within 48 hours can become the opening hook.
 - The overall trader figure uses the market’s published count when available. It can differ from the number of distinct accounts in the raw records. A single answer uses its own observed count.
 
+## History limits and linked notes
+
+The creator imports up to 50,000 distinct history records and makes at most 64 page requests before retries. Price-only updates for linked answers count toward the limit. Oversized histories stop with an error instead of exporting an incomplete film. The page hides replay when its existing counts already exceed the record limit.
+
+Opening a replay refreshes the current public text of comment-linked notes. Missing, hidden, deleted, unlisted or empty comments are omitted. Reopen the editor to pick up changes made after it opened.
+
 ## Local checks
 
 From the web workspace in PowerShell, with the monorepo dependencies installed, run

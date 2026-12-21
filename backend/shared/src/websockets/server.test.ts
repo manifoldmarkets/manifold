@@ -31,6 +31,7 @@ import {
 } from 'common/api/websockets'
 import { websocketTopic, WebsocketTopic } from 'common/api/websocket-topics'
 import { log } from 'shared/utils'
+import { broadcastChartAnnotationChange } from './helpers'
 import {
   broadcast,
   listen,
@@ -208,6 +209,23 @@ const broadcastAll = () => {
 }
 const many = (n: number, from = 0) =>
   Array.from({ length: n }, (_, i) => `contract/${from + i}`)
+
+it('sends unlisted chart changes only to the market subscription', async () => {
+  const topic = websocketTopic(
+    'contract/:contractId/chart-annotation-change',
+    'm'
+  )
+  const other = websocketTopic(
+    'contract/:contractId/chart-annotation-change',
+    'other'
+  )
+  const { delivered } = await connect([topic, other, websocketTopic('global')])
+  broadcastChartAnnotationChange(
+    { id: 'm', visibility: 'unlisted' },
+    { deletedId: 42 }
+  )
+  expect(await delivered()).toEqual([topic])
+})
 
 describe('private topics', () => {
   it('sends a connection that never identifies the public topics only', async () => {

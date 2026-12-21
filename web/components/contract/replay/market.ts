@@ -1,5 +1,6 @@
 import { getApiUrl } from 'common/api/utils'
 import { NON_POINTS_BETS_LIMIT } from 'common/supabase/bets'
+import { MAX_REPLAY_RECORDS } from './eligible'
 import { checkReplayAbort, replaySignal } from './requests'
 import {
   assertMarket,
@@ -90,6 +91,11 @@ export async function get<T>(
   }
   throw Error('Manifold is busy. Try again in a minute.')
 }
+// Page counts can be capped and exclude redemptions. Enforce the actual
+// import limit here, including price updates on every linked answer.
+const historyTooLarge = () =>
+  Error('This market has too much history to replay in your browser.')
+
 export async function historyBets(
   m: Market,
   signal: AbortSignal,
@@ -101,7 +107,9 @@ export async function historyBets(
   const pageSize = linked ? 3000 : 1000
   let limit = pageSize
   let before = Infinity
-  while (true) {
+  // Bound requests even when overlapping timestamps add few new records.
+  for (let pageNumber = 0; ; pageNumber++) {
+    if (pageNumber >= 64) throw historyTooLarge()
     const query = new URLSearchParams({
       contractId: m.id,
       limit: String(limit),
@@ -111,7 +119,11 @@ export async function historyBets(
     const page = await get<Bet[]>('bets?' + query.toString(), signal)
     if (!Array.isArray(page))
       throw Error('Manifold returned unreadable trade data.')
-    for (const b of page) if (b.contractId === m.id && b.id) seen.set(b.id, b)
+    for (const b of page) {
+      if (b.contractId !== m.id || !b.id) continue
+      seen.set(b.id, b)
+      if (seen.size > MAX_REPLAY_RECORDS) throw historyTooLarge()
+    }
     progress('Reading the market · ' + num(seen.size) + ' records')
     if (page.length < limit) break
     const nextTime = Math.min(...page.map((b) => b.createdTime)) + 1

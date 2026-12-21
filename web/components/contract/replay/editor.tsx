@@ -35,6 +35,7 @@ import { day, formatTime, zone } from './pacific'
 import ShortToggle from 'web/components/widgets/short-toggle'
 import { useUser } from 'web/hooks/use-user'
 import { db } from 'web/lib/supabase/db'
+import { loadReplayNotes } from './market-notes'
 import {
   chartFrame,
   markerPreview,
@@ -152,16 +153,11 @@ export default function ReplayEditor({
       loadTypeface().catch(() => undefined),
       // Re-read on every open, including notes added to a resolved market
       // after the current page loaded. Annotation failures are non-fatal.
-      db
-        .from('chart_annotations')
-        .select('id,contract_id,answer_id,event_time,text')
-        .eq('contract_id', id)
-        .order('event_time')
-        .abortSignal(replaySignal(signal, 10000)),
+      loadReplayNotes(db, id, signal).catch(() => null),
     ])
       .then(([s, , annotations]) => {
         if (!signal.aborted) {
-          setNotes(annotations.data)
+          setNotes(annotations)
           setSource(s)
         }
       })

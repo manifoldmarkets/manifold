@@ -223,7 +223,10 @@ export function broadcastChartAnnotationChange(
   contract: Pick<Contract, 'id' | 'visibility'>,
   change: { annotation: ChartAnnotation } | { deletedId: number }
 ) {
-  if (contract.visibility !== 'public') return
+  // Unlisted markets are accessible by link. As with new notes, only
+  // subscribers to this market's own topic should receive the change.
+  if (contract.visibility !== 'public' && contract.visibility !== 'unlisted')
+    return
   broadcast(
     websocketTopic('contract/:contractId/chart-annotation-change', contract.id),
     change
