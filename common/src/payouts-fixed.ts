@@ -425,12 +425,17 @@ export const getIndependentMultiLiquidityPoolPayouts = (
   const payout =
     poolPayout + (answer.subsidyPool ?? 0) + (contractSubsidyPoolShare ?? 0)
   const weightsByUser = getCpmmLiquidityPoolWeights(liquidities)
+  // Every provider is paid their share, however small, as on every other
+  // market (getMultiLiquidityPoolPayouts, getLiquidityPoolPayouts). Payouts
+  // under Ṁ0.001 used to be left out here, and that mana was paid to
+  // nobody. The resolution notice still leaves them out
+  // (LIQUIDITY_PAYOUT_NOTICE_MIN in resolve-market-helpers.ts).
   return Object.entries(weightsByUser)
     .map(([userId, weight]) => ({
       userId,
       payout: weight * payout,
     }))
-    .filter(({ payout }) => payout >= 1e-3)
+    .filter(({ payout }) => payout > 0)
 }
 
 export const getMultiLiquidityPoolPayouts = (

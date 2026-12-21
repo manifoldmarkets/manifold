@@ -756,8 +756,9 @@ class Sim {
     for (const { userId, payout } of [...traderPayouts, ...liquidityPayouts])
       this.credit(userId, payout)
     const netSum = Object.values(this.balances).reduce((s, x) => s + x, 0)
-    // The payout code drops liquidity payouts under Ṁ0.001 as dust, so count
-    // what the pools owed their providers, not only what was paid.
+    // Every liquidity payout is paid now, however small, so what the pools
+    // owed their providers and what they were paid differ by rounding only.
+    // (Payouts under Ṁ0.001 used to be dropped as dust.)
     const owed =
       mode === 'cancel'
         ? sumBy(this.liquidities, (l) => l.amount)
@@ -779,11 +780,8 @@ class Sim {
             })
           ) + this.contractSubsidy
     const dust = owed - sumBy(liquidityPayouts, (x) => x.payout)
-    const providers = new Set(this.liquidities.map((l) => l.userId)).size
-    const payoutsPerProvider = mode === 'set_yesno' ? this.answers.length : 1
-    expect(dust).toBeGreaterThan(-1e-6)
-    expect(dust).toBeLessThan(1e-3 * providers * payoutsPerProvider + 1e-6)
-    // Sum of all user balance deltas + fees + dropped dust must be 0, up to
+    expect(Math.abs(dust)).toBeLessThan(1e-9 * Math.abs(owed) + 1e-6)
+    // Sum of all user balance deltas + fees + unpaid rounding must be 0, up to
     // floating point rounding on the mana that moved (whale lifecycles move
     // Ṁ100,000s, where rounding alone reaches Ṁ0.00001s).
     const moved = sum(Object.values(this.balances).map(Math.abs)) + this.fees
