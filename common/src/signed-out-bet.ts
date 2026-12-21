@@ -238,6 +238,7 @@ export type PendingBet = {
   location: string
   createdTime: number
   outcome?: 'YES' | 'NO'
+  answerId?: string
   // The press was part of the test, so reopening its ticket is reported too.
   // Absent once the behaviour is rolled out to everyone.
   enrolled?: boolean
@@ -257,6 +258,8 @@ export const readPendingBet = (
     typeof bet.location !== 'string' ||
     typeof bet.createdTime !== 'number' ||
     !Number.isFinite(bet.createdTime) ||
+    (bet.answerId !== undefined &&
+      (typeof bet.answerId !== 'string' || !bet.answerId)) ||
     (bet.outcome !== undefined &&
       bet.outcome !== 'YES' &&
       bet.outcome !== 'NO') ||
@@ -266,12 +269,21 @@ export const readPendingBet = (
     return undefined
   const age = now - bet.createdTime
   if (!(age >= 0 && age < PENDING_BET_TTL_MS)) return undefined
-  const { contractId, location, createdTime, outcome, enrolled, forced } = bet
+  const {
+    contractId,
+    location,
+    createdTime,
+    outcome,
+    answerId,
+    enrolled,
+    forced,
+  } = bet
   return {
     contractId,
     location,
     createdTime,
     ...(outcome ? { outcome } : {}),
+    ...(answerId ? { answerId } : {}),
     ...(enrolled ? { enrolled, forced: !!forced } : {}),
   }
 }
