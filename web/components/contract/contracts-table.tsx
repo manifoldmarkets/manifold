@@ -35,7 +35,9 @@ import { SweepiesCoin } from 'web/public/custom-components/sweepiesCoin'
 import { ContractMinibar } from '../charts/minibar'
 import { Col } from '../layout/col'
 import { Row } from '../layout/row'
+import { marketTipProps } from '../onboarding/market-tip'
 import { BinaryContractOutcomeLabel } from '../outcome-label'
+import { BrowseAnswerIcon } from './answer-format'
 import { MarketTitleLabel } from './market-title-label'
 import { UserHovercard } from '../user/user-hovercard'
 import { Avatar } from '../widgets/avatar'
@@ -203,6 +205,7 @@ export function ContractRow(props: {
   onTrackClick?: () => void
   trackingPostfix?: string
   compactMobile?: boolean
+  showAnswerFormat?: boolean
 }) {
   const contract = useLiveContract(props.contract)
   const isPoll = contract.outcomeType === 'POLL'
@@ -236,9 +239,10 @@ export function ContractRow(props: {
   )
 
   return (
-    <Col className=" w-full sm:mb-0.5">
+    <Col data-welcome-row="" className=" w-full sm:mb-0.5">
       <Link
         href={contractPath(contract)}
+        {...marketTipProps(contract)}
         onClick={(e) => {
           onTrackClick?.()
           if (!onClick) {
@@ -270,6 +274,7 @@ export function ContractRow(props: {
               contract.visibility === 'unlisted' && 'text-ink-600'
             )}
             hideAvatar={hideAvatar}
+            showAnswerFormat={props.showAnswerFormat}
             textClassName={
               compactMobile ? 'line-clamp-2 sm:line-clamp-none' : undefined
             }
@@ -543,6 +548,7 @@ function ContractQuestion(props: {
   className?: string
   hideAvatar?: boolean
   textClassName?: string
+  showAnswerFormat?: boolean
 }) {
   const { contract, className, hideAvatar, textClassName } = props
 
@@ -589,6 +595,7 @@ function ContractQuestion(props: {
         <MarketTitleLabel contract={contract} className="mr-1" />
         {removeEmojis(contract.question)}
       </span>
+      {props.showAnswerFormat && <BrowseAnswerIcon contract={contract} />}
     </Row>
   )
 }

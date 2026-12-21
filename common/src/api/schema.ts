@@ -134,6 +134,8 @@ import { Row } from 'common/supabase/utils'
 import type { ManaPayTxn, Txn } from 'common/txn'
 import { LEARN_STEPS } from '../learn-steps'
 import { z } from 'zod'
+import type { DailyTopicStatus } from '../daily-topic'
+import { WELCOME_TIPS } from '../onboarding'
 import { ModReport } from '../mod-report'
 import { AdminPrivateUserView, PrivateUser, User, UserBan } from '../user'
 import {
@@ -2139,6 +2141,15 @@ export const API = (_apiTypeCheck = {
     props: z.object({}),
     returns: {} as PrivateUser,
   },
+  'record-welcome-tip': {
+    method: 'POST',
+    visibility: 'private',
+    authed: true,
+    props: z
+      .object({ event: z.enum([...WELCOME_TIPS, 'start', 'skip']) })
+      .strict(),
+    returns: {} as { recorded: boolean },
+  },
   'me/private/update': {
     method: 'POST',
     visibility: 'private',
@@ -2944,6 +2955,14 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
   },
+  'get-welcome-activity': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: false,
+    cache: 'public, max-age=5, s-maxage=10',
+    props: z.object({}).strict(),
+    returns: {} as import('../welcome-activity').WelcomeActivity,
+  },
   'get-mana-supply': {
     method: 'GET',
     visibility: 'undocumented',
@@ -3672,6 +3691,14 @@ export const API = (_apiTypeCheck = {
         userId: z.string().optional(),
       })
       .strict(),
+  },
+  'get-daily-topic-quest': {
+    method: 'GET',
+    visibility: 'private',
+    authed: true,
+    cache: 'private, no-store',
+    props: z.object({}).strict(),
+    returns: {} as { topic: DailyTopicStatus | null },
   },
   'get-browse-personalization': {
     method: 'GET',

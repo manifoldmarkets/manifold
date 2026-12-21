@@ -1,0 +1,19 @@
+.digit {
+  display: inline-block;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .digit {
+    animation: tick 290ms ease-out;
+  }
+}
+@keyframes tick {
+  from {
+    color: rgb(var(--color-primary-600));
+    transform: translateY(0.14em);
+    opacity: 0.78;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}

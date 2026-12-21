@@ -1,7 +1,9 @@
-import { User } from 'common/user'
+import { hasFullBonusAccess, User } from 'common/user'
 import { Contract } from 'common/contract'
 import {
+  DAILY_TOPIC_QUEST_ENABLED,
   getNextQuestWeekStart,
+  getPacificDayPeriod,
   getQuestWeekStart,
   MARKET_CREATION_QUESTS,
   QUEST_DETAILS,
@@ -19,9 +21,7 @@ import {
 import { createQuestPayoutNotification } from 'shared/create-notification'
 import { setQuestScoreValue } from 'common/supabase/set-scores'
 import { millisToTs } from 'common/supabase/utils'
-import { pacificStartOfDayMs } from 'common/streak-snapshot'
-import { HOUR_MS } from 'common/util/time'
-import { log } from 'shared/utils'
+import { getUser, log } from 'shared/utils'
 import {
   getEffectiveBonusMultiplier,
   resolveEffectiveTier,
@@ -165,7 +165,7 @@ const payMarketCreationQuests = async (
   }
 }
 
-const notifyQuestPayout = async (
+export const notifyQuestPayout = async (
   user: User,
   questType: QuestType,
   txnId: string,
@@ -187,16 +187,6 @@ const notifyQuestPayout = async (
 
 // The day or week a quest reward pays for, as epoch ms [start, end).
 type QuestPeriod = { periodStart: number; periodEnd: number }
-
-// The Pacific calendar day containing `now`: 23 or 25 hours long on the DST
-// changes. 36 hours past its start is always inside the next day.
-const getPacificDayPeriod = (now: Date = new Date()): QuestPeriod => {
-  const periodStart = pacificStartOfDayMs(now)
-  return {
-    periodStart,
-    periodEnd: pacificStartOfDayMs(new Date(periodStart + 36 * HOUR_MS)),
-  }
-}
 
 const weekPeriod = (weekStart: number): QuestPeriod => ({
   periodStart: weekStart,
@@ -253,11 +243,12 @@ const getQuestTypesPaidForPeriod = async (
 // A bet that read this user's row before the payout committed may retry on a
 // serialization error, as it already would for a payout from another API
 // process.
-const awardQuestBonus = async (
+export const awardQuestBonus = async (
   user: User,
   questType: QuestType,
   period: QuestPeriod
 ) => {
+  if (questType === 'DAILY_TOPIC' && !DAILY_TOPIC_QUEST_ENABLED) return null
   const pg = createSupabaseDirectClient()
   return await pg.tx(async (tx) => {
     // Lock the user row to serialize concurrent quest reward grants for this
@@ -267,6 +258,20 @@ const awardQuestBonus = async (
     await tx.oneOrNone(`select 1 from users where id = $1 for no key update`, [
       user.id,
     ])
+    const topic = questType === 'DAILY_TOPIC'
+    if (topic) {
+      // Re-read under the same lock that protects the balance. A stale
+      // pre-trade user object cannot override a subsequent restriction.
+      const current = await getUser(user.id, tx)
+      if (
+        !current ||
+        current.isBot ||
+        current.userDeleted ||
+        !hasFullBonusAccess(current)
+      )
+        return null
+      user = current
+    }
     const paid = await getQuestTypesPaidForPeriod(tx, user.id, period)
     if (paid.includes(questType)) return null
 
@@ -279,11 +284,21 @@ const awardQuestBonus = async (
       entitlements,
       bonusEligibility: user.bonusEligibility,
     })
-    const questMultiplier = getEffectiveBonusMultiplier(effectiveTier, 'quest')
+    const multiplier = getEffectiveBonusMultiplier(effectiveTier, 'quest')
+    const questMultiplier = topic ? Math.min(1, multiplier) : multiplier
     const { rewardAmount: baseReward, requiredCount } = QUEST_DETAILS[questType]
     const rewardAmount = roundTierBonus(baseReward * questMultiplier)
     // runTxn rejects non-positive amounts (flagged accounts earn 0x).
-    if (!(rewardAmount > 0)) return { txn: undefined, bonusAmount: 0 }
+    if (!Number.isFinite(rewardAmount) || !(rewardAmount > 0))
+      return { txn: undefined, bonusAmount: 0 }
+    if (topic) {
+      const claim = await tx.oneOrNone(
+        `insert into daily_topic_claims (user_id, period_start) values ($1, $2)
+         on conflict do nothing returning user_id`,
+        [user.id, period.periodStart]
+      )
+      if (!claim) return null
+    }
 
     const bonusTxnData = {
       questType,

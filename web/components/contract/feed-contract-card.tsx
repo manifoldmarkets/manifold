@@ -45,6 +45,7 @@ import { MarketTitleLabel } from './market-title-label'
 import FeedContractCardDescription from '../feed/feed-contract-card-description'
 import { Col } from '../layout/col'
 import { Row } from '../layout/row'
+import { marketTipProps } from '../onboarding/market-tip'
 import { PollPanel } from '../poll/poll-panel'
 import { LiquidityTooltip } from '../tiers/liquidity-tooltip'
 import { UserHovercard } from '../user/user-hovercard'
@@ -249,11 +250,12 @@ export function FeedContractCard(props: {
           </Row>
         </Row>
 
-        <Col className={clsx(size === 'xs' ? '' : 'gap-4')}>
+        <Col data-welcome-row="" className={clsx(size === 'xs' ? '' : 'gap-4')}>
           {/* Title is link to contract for open in new tab and a11y */}
           <Link
             className="hover:text-primary-700 grow items-start transition-colors sm:text-lg"
             href={path}
+            {...marketTipProps(contract)}
             onClick={trackClick}
             style={{ fontWeight: 500 }}
           >
