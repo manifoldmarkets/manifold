@@ -68,6 +68,8 @@ export function getNewContract(
     // Multi-choice
     answers: string[]
     addAnswersMode?: add_answers_mode | undefined
+    // Only used when anyone can add answers.
+    answersNeedApproval?: boolean | undefined
     shouldAnswersSumToOne?: boolean | undefined
     answerShortTexts?: string[]
     answerImageUrls?: string[]
@@ -120,6 +122,7 @@ export function getNewContract(
     isLogScale,
     answers,
     addAnswersMode,
+    answersNeedApproval,
     shouldAnswersSumToOne,
     coverImageUrl,
     isAutoBounty,
@@ -151,8 +154,8 @@ export function getNewContract(
     BINARY: () => getBinaryCpmmProps(initialProb, ante),
     PSEUDO_NUMERIC: () =>
       getPseudoNumericCpmmProps(initialProb, ante, min, max, isLogScale),
-    MULTIPLE_CHOICE: () =>
-      getMultipleChoiceProps(
+    MULTIPLE_CHOICE: () => ({
+      ...getMultipleChoiceProps(
         id,
         creator.id,
         answers,
@@ -165,6 +168,10 @@ export function getNewContract(
         answerColors,
         cpmmMulti2Enabled
       ),
+      ...(addAnswersMode === 'ANYONE' && answersNeedApproval
+        ? { answersNeedApproval: true }
+        : {}),
+    }),
     STONK: () => getStonkCpmmProps(initialProb, ante),
     BOUNTIED_QUESTION: () => getBountiedQuestionProps(ante, isAutoBounty),
     POLL: () => getPollProps(answers, voterVisibility, pollType, maxSelections),

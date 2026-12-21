@@ -88,6 +88,7 @@ import { type LinkPreview } from 'common/link-preview'
 import { LiquidityProvision } from 'common/liquidity-provision'
 import type { LiquidityWithdrawalPreview } from 'common/liquidity-withdrawal'
 import { CandidateBet } from 'common/new-bet'
+import type { PendingAnswer } from 'common/pending-answer'
 import { Headline } from 'common/news'
 import { PERIODS } from 'common/period'
 import type { PerpTradeActivity } from 'common/perps/activity'
@@ -1220,6 +1221,19 @@ export const API = (_apiTypeCheck = {
       .object({
         contractId: z.string().max(MAX_ANSWER_LENGTH),
         text: z.string().min(1).max(MAX_ANSWER_LENGTH),
+      })
+      .strict(),
+  },
+  'market/:contractId/suggest-answer': {
+    method: 'POST',
+    visibility: 'public',
+    authed: true,
+    returns: {} as { pendingAnswer: PendingAnswer },
+    props: z
+      .object({
+        contractId: z.string().max(MAX_ANSWER_LENGTH),
+        text: z.string().trim().min(1).max(MAX_ANSWER_LENGTH),
+        expectedCost: z.number().finite().positive(),
       })
       .strict(),
   },
@@ -4255,6 +4269,44 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
     returns: {} as { success: boolean },
+  },
+  // Answers held for a market creator's approval (common/pending-answer.ts).
+  // The creator and mods get every pending answer on the market; anyone else
+  // gets only their own.
+  'get-pending-answers': {
+    method: 'GET',
+    authed: true,
+    visibility: 'undocumented',
+    props: z
+      .object({
+        contractId: z.string(),
+      })
+      .strict(),
+    returns: [] as PendingAnswer[],
+  },
+  // By the creator or a mod. Adds the answer using its hold.
+  'approve-pending-answer': {
+    method: 'POST',
+    authed: true,
+    visibility: 'undocumented',
+    props: z
+      .object({
+        pendingAnswerId: z.number().int().positive().safe(),
+      })
+      .strict(),
+    returns: {} as { newAnswerId: string },
+  },
+  // By the creator or a mod, to turn it down; by its submitter, to withdraw it.
+  'cancel-pending-answer': {
+    method: 'POST',
+    authed: true,
+    visibility: 'undocumented',
+    props: z
+      .object({
+        pendingAnswerId: z.number().int().positive().safe(),
+      })
+      .strict(),
+    returns: {} as { success: true },
   },
   'get-predictle-markets': {
     method: 'GET',

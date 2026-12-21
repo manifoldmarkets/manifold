@@ -44,6 +44,8 @@ export const MAIN_MANA_JOBS: { [name: string]: string } = {
   'sports-odds-create-midday':
     'creates Odds API markets, debiting their antes from the house',
   'sports-f1-create': 'creates F1 markets, debiting their antes from the house',
+  'refund-pending-answers':
+    'refunds held answer fees when review runs out or the market closes, resolves or is deleted',
 }
 
 export const isMainManaJob = (name: string) =>

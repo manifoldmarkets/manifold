@@ -94,6 +94,8 @@ export const BALANCE_CHANGE_TYPE_LABELS: Record<
   fill_bet: 'Fill order',
   loan_payment: 'Loan repayment',
   // Common txn types
+  ANSWER_HOLD: 'Held for an answer awaiting approval',
+  ANSWER_REFUND: 'Answer hold refunded',
   ADD_SUBSIDY: 'Add market subsidy',
   CHARITY_GIVEAWAY_TICKET: 'Charity giveaway ticket',
   LEAGUE_PRIZE: 'League prize',

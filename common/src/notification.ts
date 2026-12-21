@@ -194,6 +194,11 @@ export const NOTIFICATION_DESCRIPTIONS: notification_descriptions = {
     simple: 'All new answers',
     detailed: "All new answers on questions you're watching",
   },
+  answer_approvals: {
+    simple: 'Answer approvals',
+    detailed:
+      'Requests to review answers on your questions and updates on answers you submit',
+  },
   quest_payout: {
     simple: `Quest completion rewards`,
     detailed: `Bonuses paid out for completing quests`,

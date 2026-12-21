@@ -4,7 +4,7 @@ import {
   APIHandler,
   requireSignedInSession,
 } from 'api/helpers/endpoint'
-import { Contract } from 'common/contract'
+import { Contract, isMultiCpmm } from 'common/contract'
 import { ENV, isAdminId, isModId } from 'common/envs/constants'
 import { isMnxOwnedPerp } from 'common/perps/creator-accounts'
 import { getPerpFeedTicker } from 'common/perps/ticker'
@@ -36,6 +36,7 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
     const {
       visibility,
       addAnswersMode,
+      answersNeedApproval,
       closeTime,
       sort,
       question,
@@ -168,6 +169,32 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
       throw new APIError(403, 'Cannot update closeTime for resolved contracts')
     }
 
+    // Keep an explicit false so users can still find outstanding holds.
+    if (answersNeedApproval !== undefined) {
+      if (contract.outcomeType !== 'MULTIPLE_CHOICE' || !isMultiCpmm(contract))
+        throw new APIError(
+          400,
+          'Only multiple choice markets can review answers'
+        )
+      if (answersNeedApproval) {
+        if (contract.token !== 'MANA')
+          throw new APIError(400, 'Only mana markets can review answers')
+        if ((addAnswersMode ?? contract.addAnswersMode) !== 'ANYONE')
+          throw new APIError(
+            400,
+            'Allow everyone to add answers before enabling review'
+          )
+        if (
+          contract.shouldAnswersSumToOne &&
+          !contract.answers.some((a) => a.isOther)
+        )
+          throw new APIError(
+            400,
+            'This market needs an Other answer to accept suggestions'
+          )
+      }
+    }
+
     if (
       contract.siblingContractId &&
       (description != undefined || question != undefined) &&
@@ -187,6 +214,7 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
       visibility,
       unlistedById: visibility === 'unlisted' ? auth.uid : undefined,
       addAnswersMode,
+      answersNeedApproval,
       sort,
       description,
       display,
