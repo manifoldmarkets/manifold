@@ -139,6 +139,23 @@ export const addContractLiquidity = async (
 
     const subsidyAmount = (1 - SUBSIDY_FEE) * amount
 
+    // The market's row, locked now, in a statement of its own and after the
+    // debit above (taken before it, the lock would wait on a bet that holds
+    // the bets queue's slot for the market while waiting for the row); then
+    // the market read again under it. The read at the top took no lock, and a
+    // conversion to cpmm-multi-2 (the admin tool's, or another user's add)
+    // can have committed since: a linked market that now keeps LP shares has
+    // to be recorded as one, or this add is counted at par alongside rows
+    // that hold shares. Nothing changes the mechanism while this holds the
+    // row.
+    await tx.oneOrNone(`select 1 from contracts where id = $1 for update`, [
+      contractId,
+    ])
+    const locked = await getContract(tx, contractId)
+    if (!locked) throw new APIError(404, 'Contract not found')
+    if (locked.mechanism !== 'cpmm-1' && !isMultiCpmm(locked))
+      throw new APIError(403, 'Only cpmm-1 and cpmm-multi-1 are supported')
+
     // Lazy v1 -> v2 conversion: an explicit user addLiquidity is THE conversion trigger for a
     // cpmm-multi-1 market (the scheduler drizzle never converts — it must not flip fill semantics
     // under resting orders; see migration policy). Conversion is lossless in state: a cpmm-multi-1
@@ -147,29 +164,23 @@ export const addContractLiquidity = async (
     // persists each answer's concrete floated p. The mechanism flip is the API-visible version event
     // that switches reads/bets/drizzle to the v2 (lossless + reversible-fill) path. Gated behind its
     // own kill switch, separate from v2 creation, so it stays inert until deliberately enabled.
-    const shouldConvertToV2 = convertsToCpmmMulti2(contract)
+    const shouldConvertToV2 = convertsToCpmmMulti2(locked)
     // The market as this add leaves it.
     const kind = {
-      mechanism: shouldConvertToV2 ? 'cpmm-multi-2' : contract.mechanism,
+      mechanism: shouldConvertToV2 ? 'cpmm-multi-2' : locked.mechanism,
       shouldAnswersSumToOne:
-        'shouldAnswersSumToOne' in contract
-          ? contract.shouldAnswersSumToOne
+        'shouldAnswersSumToOne' in locked
+          ? locked.shouldAnswersSumToOne
           : undefined,
     }
 
-    // On a market that can keep LP shares, the market's row now, in a
-    // statement of its own and after the debit above (taken before it, the
-    // lock would wait on a bet that holds the bets queue's slot for the
-    // market while waiting for the row). Under it, before anything of this
-    // add is counted: pending the rows say they own beyond what a bucket
-    // holds is brought down to it, so this deposit is its provider's own
-    // whole (reconcileOwnPending); and whether the market keeps LP shares,
-    // which decides how the add is recorded.
+    // On a market that can keep LP shares, under the lock, before anything
+    // of this add is counted: pending the rows say they own beyond what a
+    // bucket holds is brought down to it, so this deposit is its provider's
+    // own whole (reconcileOwnPending); and whether the market keeps LP
+    // shares, which decides how the add is recorded.
     let keepsUnits = false
     if (usesLpUnits(kind)) {
-      await tx.oneOrNone(`select 1 from contracts where id = $1 for update`, [
-        contractId,
-      ])
       await reconcileOwnPending(tx, contractId)
       keepsUnits = await marketKeepsLpUnits(tx, contractId)
     }
@@ -222,8 +233,8 @@ export const addContractLiquidity = async (
       updatedAnswers = [convertAnswer(updated)]
     } else if (
       INDEPENDENT_LIQUIDITY_EARMARK_ENABLED &&
-      isMultiCpmm(contract) &&
-      !contract.shouldAnswersSumToOne
+      isMultiCpmm(locked) &&
+      !locked.shouldAnswersSumToOne
     ) {
       // An independent market's answers take the subsidy now, in equal shares
       // among those open, as their own pending subsidy: an answer added later
@@ -261,7 +272,7 @@ export const addContractLiquidity = async (
       ...getNewLiquidityProvision(
         userId,
         subsidyAmount,
-        contract,
+        locked,
         answerId,
         answerIds
       ),

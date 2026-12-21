@@ -31,9 +31,12 @@ import { LOCAL_ONLY } from 'shared/utils'
  *   npx ts-node convert-mc-to-cpmm-multi-2.ts wave-1.txt
  *   npx ts-node convert-mc-to-cpmm-multi-2.ts wave-1.txt --apply --env prod --operator <admin user id>
  *   npx ts-node convert-mc-to-cpmm-multi-2.ts --ids <id or slug>,<id or slug>
+ *   npx ts-node convert-mc-to-cpmm-multi-2.ts wave-2.txt --allow-resting-orders
  *
- * The markets wave 1 can take are listed by
- * convert-mc-to-cpmm-multi-2-eligible.sql.
+ * The markets a wave can take are listed by
+ * convert-mc-to-cpmm-multi-2-eligible.sql: wave 1 as it is, wave 2 (markets
+ * with resting limit orders too, with --allow-resting-orders) with its
+ * with_resting_orders setting turned on.
  */
 runScript(async ({ pg }) => {
   const { exitCode } = await runConversionCommand(pg, process.argv.slice(2), {
