@@ -42,7 +42,7 @@ export function ContractSummaryStats(props: {
           inEmbed={true}
         />
       ) : (
-        <Row className="ml-auto gap-4">
+        <Row className="ml-auto w-full flex-wrap items-center justify-between gap-x-1.5 gap-y-1 max-[359px]:text-xs sm:w-auto sm:justify-end sm:gap-x-4">
           {!isBlocked(privateUser, contract.creatorId) && (
             <ReactButton
               user={user}

@@ -8,6 +8,7 @@ import { ContractComment } from 'common/comment'
 import { Contract } from 'common/contract'
 import { BaseDashboard, DashboardItem } from 'common/dashboard'
 import { Group } from 'common/group'
+import type { ChartAnnotation } from 'common/supabase/chart-annotations'
 import { ReportProps } from 'common/report'
 import { auth } from '../firebase/users'
 export { APIError } from 'common/api/utils'
@@ -288,6 +289,15 @@ export function createChartAnnotation(params: {
   probChange?: number
 }) {
   return call(getApiUrl('create-chart-annotation'), 'POST', params)
+}
+
+export function editChartAnnotation(params: {
+  id: number
+  eventTime: number
+  text?: string
+  probChange: number | null
+}) {
+  return call(getApiUrl('edit-chart-annotation'), 'POST', params) as Promise<{annotation: ChartAnnotation}>
 }
 
 export function deleteChartAnnotation(params: { id: number }) {

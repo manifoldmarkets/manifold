@@ -217,6 +217,22 @@ export function broadcastNewChartAnnotation(
   )
 }
 
+// Older clients append every message on chart-annotation as a new note.
+// Keep edits and removals off that topic while those tabs are still open.
+export function broadcastChartAnnotationChange(
+  contract: Pick<Contract, 'id' | 'visibility'>,
+  change: { annotation: ChartAnnotation } | { deletedId: number }
+) {
+  // Unlisted markets are accessible by link. As with new notes, only
+  // subscribers to this market's own topic should receive the change.
+  if (contract.visibility !== 'public' && contract.visibility !== 'unlisted')
+    return
+  broadcast(
+    websocketTopic('contract/:contractId/chart-annotation-change', contract.id),
+    change
+  )
+}
+
 export function broadcastNotificationsRead(
   userId: string,
   notificationIds: string[]

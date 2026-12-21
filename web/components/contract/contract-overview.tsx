@@ -300,7 +300,7 @@ export const BinaryOverview = (props: {
   const isMobile = useIsMobile()
   return (
     <>
-      <Row className="items-end justify-between gap-2 sm:gap-4">
+      <Row className="flex-wrap items-end justify-between gap-y-1 sm:gap-x-4">
         <Col>
           <Row className="items-baseline">
             <BinaryResolutionOrChance contract={contract} />
@@ -308,7 +308,7 @@ export const BinaryOverview = (props: {
               <Tooltip text={`1-day probability change`}>
                 <Row
                   className={clsx(
-                    'text-ink-700 mx-1 inline-flex items-center rounded-full px-1 align-middle text-xs',
+                    'text-ink-700 inline-flex items-center rounded-full px-1 align-middle text-xs sm:mx-1',
                     contract.probChanges.day > 0
                       ? 'text-teal-600'
                       : 'text-scarlet-500'
@@ -326,7 +326,7 @@ export const BinaryOverview = (props: {
           </Row>
           {resolutionRating}
         </Col>
-        <Row className={'gap-1'}>
+        <Row className="ml-auto flex-wrap items-center justify-end gap-1">
           {loading && !isMobile && (
             <LoadingIndicator spinnerColor="border-ink-400" size="sm" />
           )}
@@ -348,6 +348,7 @@ export const BinaryOverview = (props: {
             setCurrentTimePeriod={setTimePeriod}
             maxRange={maxRange}
             color="green"
+            className="max-sm:gap-1"
             ignoreLabels={isMobile ? ['6H'] : undefined}
           />
         </Row>
@@ -560,7 +561,7 @@ const ChoiceOverview = (props: {
   })
   return (
     <>
-      <Row className="relative justify-between gap-2">
+      <Row className="relative flex-wrap justify-between gap-2">
         {contract.resolution === 'CANCEL' ? (
           <div className="flex items-end gap-2 text-2xl sm:text-3xl">
             <span className="text-base">Resolved</span>
@@ -571,7 +572,7 @@ const ChoiceOverview = (props: {
         )}
         {!hideGraph && (
           <>
-            <Row className={'relative gap-1'}>
+            <Row className="relative ml-auto flex-wrap items-center justify-end gap-1">
               {loading && (
                 <LoadingIndicator spinnerColor="border-ink-400" size="sm" />
               )}
@@ -754,7 +755,6 @@ const NumberOverview = (props: {
   const { points, contract, showResolver, resolutionRating, setShowResolver } =
     props
   const { min, max } = contract
-  const user = useUser()
   const {
     currentTimePeriod,
     setCustomTimePeriod,
@@ -775,10 +775,10 @@ const NumberOverview = (props: {
 
   return (
     <>
-      <Row className="justify-between gap-2">
+      <Row className="flex-wrap justify-between gap-2">
         <NumberResolutionOrExpectation contract={contract} />
         {resolutionRating}
-        <Row className={'gap-1'}>
+        <Row className="ml-auto flex-wrap items-center justify-end gap-1">
           {enableAdd && !showDistribution && (
             <EditChartAnnotationsButton
               pointerMode={pointerMode}
@@ -904,9 +904,9 @@ const MultiNumericOverview = (props: {
 
   return (
     <>
-      <Row className="relative justify-between gap-2">
+      <Row className="relative flex-wrap justify-between gap-2">
         <MultiNumericResolutionOrExpectation contract={contract} />
-        <Row className={'relative gap-1'}>
+        <Row className="relative ml-auto flex-wrap items-center justify-end gap-1">
           <TimeRangePicker
             className="h-[2.4rem]"
             currentTimePeriod={currentTimePeriod}
@@ -996,9 +996,9 @@ const MultiDateOverview = (props: {
 
   return (
     <>
-      <Row className="relative justify-between gap-2">
+      <Row className="relative flex-wrap justify-between gap-2">
         <MultiDateResolutionOrExpectation contract={contract} />
-        <Row className={'relative gap-1'}>
+        <Row className="relative ml-auto flex-wrap items-center justify-end gap-1">
           <TimeRangePicker
             className="h-[2.4rem]"
             currentTimePeriod={currentTimePeriod}
@@ -1079,7 +1079,6 @@ const BinaryChoiceOverview = (props: {
     setShowResolver,
     zoomY,
   } = props
-  const user = useUser()
 
   const [showZoomer, setShowZoomer] = useState(false)
   const { currentTimePeriod, setTimePeriod, maxRange, zoomParams } =
@@ -1119,7 +1118,7 @@ const BinaryChoiceOverview = (props: {
           )}
         </Row>
       )}
-      <Row className="justify-between gap-2">
+      <Row className="flex-wrap justify-between gap-2">
         {contract.resolution === 'CANCEL' ? (
           <div className="flex items-end gap-2 text-2xl sm:text-3xl">
             <span className="text-base">Resolved</span>
@@ -1128,7 +1127,7 @@ const BinaryChoiceOverview = (props: {
         ) : (
           <div />
         )}
-        <Row className={'gap-1'}>
+        <Row className="ml-auto flex-wrap items-center justify-end gap-1">
           {enableAdd && (
             <EditChartAnnotationsButton
               pointerMode={pointerMode}
@@ -1251,12 +1250,13 @@ const PseudoNumericOverview = (props: {
 
   return (
     <>
-      <Row className="items-end justify-between gap-4">
+      <Row className="flex-wrap items-end justify-between gap-x-4 gap-y-1">
         <Col>
           <PseudoNumericResolutionOrExpectation contract={contract} />
           {resolutionRating}
         </Col>
         <TimeRangePicker
+          className="ml-auto"
           currentTimePeriod={currentTimePeriod}
           setCurrentTimePeriod={setTimePeriod}
           maxRange={maxRange}
@@ -1296,9 +1296,10 @@ const StonkOverview = (props: {
 
   return (
     <>
-      <Row className="items-end justify-between gap-4">
+      <Row className="flex-wrap items-end justify-between gap-x-4 gap-y-1">
         <StonkPrice contract={contract} />
         <TimeRangePicker
+          className="ml-auto"
           currentTimePeriod={currentTimePeriod}
           setCurrentTimePeriod={setTimePeriod}
           maxRange={maxRange}
