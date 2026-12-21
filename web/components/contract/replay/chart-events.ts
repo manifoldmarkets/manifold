@@ -184,8 +184,11 @@ export function frameSnapshot(
   }
   const boardIndex = lo - 1
   const entry = p.tape.positions[upper(p.positionMoments, at) - 1]
+  // A transfer is itself a position entry. Only an actual subsequent
+  // execution can supersede its price on the single-answer chart.
+  const lastTrade = p.tape.trades[upper(p.moments, at) - 1]
   const split = p.splitFrames?.findLast(
-    (q) => q.at <= at && q.time > (entry?.time ?? 0)
+    (q) => q.at <= at && q.time > (lastTrade?.time ?? 0)
   )
   const time = Math.max(
     p.tape.answer?.createdTime ?? p.tape.market.createdTime,

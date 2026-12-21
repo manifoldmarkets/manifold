@@ -2069,6 +2069,68 @@ test('a YES-only Other split reprices both halves at creation without an Other r
     shares * after - 100
   )
 })
+test('a recorded Other NO conversion updates the individual quote until a later execution', () => {
+  const before = 0.29180734327740193,
+    after = before / 2
+  const shares = 145.4116762603052
+  const market = {
+    ...multi,
+    mechanism: 'cpmm-multi-2',
+    answers: [
+      answers[0],
+      answers[1],
+      { id: 'o', text: 'Other', isOther: true },
+      { id: 'z', text: 'New', createdTime: 3000, probability: after },
+    ],
+  }
+  const rows = [
+    bet(1, {
+      userId: 'u',
+      answerId: 'o',
+      createdTime: 2000,
+      amount: 100,
+      outcome: 'NO',
+      shares,
+      probBefore: 1 / 3,
+      probAfter: before,
+    }),
+    ...['o', 'x', 'y'].map((answerId, i) => {
+      const price = i === 0 ? after : (1 - before) / 2
+      return bet(i + 2, {
+        userId: 'u',
+        answerId,
+        createdTime: 3010,
+        amount: 0,
+        shares: i === 0 ? -shares : shares,
+        isRedemption: true,
+        outcome: i === 0 ? 'NO' : 'YES',
+        probBefore: price,
+        probAfter: price,
+      })
+    }),
+  ]
+  const next = bet(5, {
+    answerId: 'o',
+    createdTime: 6000,
+    probBefore: after,
+    probAfter: 0.18,
+  })
+  for (const history of [rows, [...rows, next]]) {
+    const p = makePlan(tape(market, history, market.answers[2]), 20, false, {
+      crowd: 'none',
+    })
+    const split = p.positionMoments[1]
+    assert.equal(frameSnapshot(p, p.moments[0]).split, undefined)
+    assert.equal(frameSnapshot(p, split).split?.price, after)
+    assert.equal(frameSnapshot(p, split).now, 3000)
+    assert.equal(
+      frameSnapshot(p, p.end).split?.price,
+      history === rows ? after : undefined
+    )
+    assert.equal(chartEvents(p, [note(1, 3000, 'o')])[0].price, after)
+    assert.ok(p.path.some(([, price]) => price === after))
+  }
+})
 test('a split funded partly by listed answers uses the new listed quotes', () => {
   const market = {
     ...multi,

@@ -326,6 +326,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     .filter((b) => b.contractId === m.id && (!a || a.id === b.answerId))
     .sort((x, y) => x.createdTime - y.createdTime)
   const seen = new Set<string>(),
+    transferQuotes = new Map<number, Quote>(),
     ts: Trade[] = [],
     adjustments: Adjustment[] = [],
     prices: { t: number; p: number }[] = []
@@ -368,6 +369,15 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
       (b.isRedemption || b.isRebalance || b.isAutoRedemption) &&
       (!b.visibility || b.visibility === 'public')
     const quotedTransfer = conversion && prob(b.probAfter)
+    // A single-answer replay has no board to advance its readout. Many
+    // accounts can receive the same quote in one transfer transaction.
+    if (a && quotedTransfer)
+      transferQuotes.set(b.createdTime, {
+        id: a.id,
+        time: b.createdTime,
+        price: b.probAfter,
+        split: true,
+      })
     if (!printable(b) && !linkedMove && !quotedTransfer) continue
     if (book && b.answerId) {
       if (!book.opening.has(b.answerId) && prob(b.probBefore))
@@ -435,13 +445,13 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
   let ip = 0,
     price = start
   const loaded = Date.now()
-  const answerSplits = a
-    ? splits.quotes.filter((q) => q.id === a.id)
-    : undefined
   if (book) book.quotes.push(...splits.quotes)
-  else if (answerSplits?.length) {
-    for (const q of answerSplits)
+  else if (a && splits.quotes.length) {
+    for (const q of splits.quotes) {
+      if (q.id !== a.id || transferQuotes.has(q.time)) continue
+      transferQuotes.set(q.time, q)
       if (q.price != null) prices.push({ t: q.time, p: q.price })
+    }
     prices.sort((x, y) => x.t - y.t)
   }
   const positions = adjustments.length
@@ -546,7 +556,9 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     book,
     trades: ts,
     positions,
-    splits: answerSplits,
+    splits: transferQuotes.size
+      ? [...transferQuotes.values()].sort((x, y) => x.time - y.time)
+      : undefined,
     quotes: book ? undefined : prices,
     open: start,
     last: price,
