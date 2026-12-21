@@ -9,6 +9,7 @@ import { scanMoves, storyWeights, type Move } from './replay-stories'
 import type { ChartTimeline } from './chart-events'
 import type { Bet as MarketBet } from 'common/bet'
 import { holderTracks, timeCrossings, type Holders } from './holders'
+import { otherSplits } from './other-splits'
 import { marketClock, marketRange, upper, type PositionEvent } from './timeline'
 export { upper } from './timeline'
 import {
@@ -16,8 +17,12 @@ import {
   favoriteLanes,
   type BoardFrame,
   type Book,
+  type Quote,
 } from './leaderboard'
 export type Answer = {
+  isOther?: boolean
+  pool?: { YES: number; NO: number }
+  p?: number
   createdTime?: number
   shortText?: string
   id: string
@@ -97,6 +102,7 @@ export type Adjustment = Pick<
 >
 export type Tape = {
   positions: PositionEvent[]
+  splits?: Quote[]
   market: Market
   answer?: Answer
   book?: Book
@@ -315,7 +321,8 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
         }
       : undefined
   const known = new Set(book?.answers.map((o) => o.id))
-  const rows = aligned(m, all, a)
+  const splits = otherSplits(m, all)
+  const rows = aligned(m, splits.bets, a)
     .filter((b) => b.contractId === m.id && (!a || a.id === b.answerId))
     .sort((x, y) => x.createdTime - y.createdTime)
   const seen = new Set<string>(),
@@ -428,6 +435,15 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
   let ip = 0,
     price = start
   const loaded = Date.now()
+  const answerSplits = a
+    ? splits.quotes.filter((q) => q.id === a.id)
+    : undefined
+  if (book) book.quotes.push(...splits.quotes)
+  else if (answerSplits?.length) {
+    for (const q of answerSplits)
+      if (q.price != null) prices.push({ t: q.time, p: q.price })
+    prices.sort((x, y) => x.t - y.t)
+  }
   const positions = adjustments.length
     ? [...adjustments, ...ts].sort((x, y) => x.time - y.time)
     : ts
@@ -490,7 +506,8 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
       const before = latest.get(id)
       while (ip < book.quotes.length && book.quotes[ip].time <= e.time) {
         const q = book.quotes[ip++]
-        latest.set(q.id, q.price)
+        if (q.price == null) latest.delete(q.id)
+        else latest.set(q.id, q.price)
       }
       e.price = latest.get(id) ?? 0
       e.movement = before == null ? 0 : Math.abs(e.price - before)
@@ -529,6 +546,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     book,
     trades: ts,
     positions,
+    splits: answerSplits,
     quotes: book ? undefined : prices,
     open: start,
     last: price,
@@ -586,6 +604,7 @@ export type Plan = {
   end: number
   moments: number[]
   positionMoments: number[]
+  splitFrames?: (Quote & { at: number })[]
   feed: number[]
   stars: Set<number>
   selected: string[]
@@ -824,12 +843,14 @@ export function makePlan(
   // Conversion rows have their own place on the timeline but never
   // consume an execution slot, sound, hold or trade counter.
   let positionMoments = moments
+  const executions: number[] = []
   if (positions !== ts) {
     const cursor = marketClock(ts, moments, start, end, marketRange(t))
-    let execution = 0
-    positionMoments = positions.map((e) =>
-      'price' in e ? moments[execution++] : cursor(e.time)
-    )
+    positionMoments = positions.map((e, i) => {
+      if (!('price' in e)) return cursor(e.time)
+      executions.push(i)
+      return moments[executions.length - 1]
+    })
   }
   const net = new Map<string, number>()
   let yes = 0,
@@ -882,10 +903,13 @@ export function makePlan(
         (swing && (i === swing.from || i === swing.to) ? pause : 0) +
         (finish.has(i) ? holdMove : 0),
       trader,
-      positions === ts
+      positions === ts ? undefined : executions
     )
     length += extra
     end += extra
+    executions.forEach((index, i) => {
+      moments[i] = positionMoments[index]
+    })
   }
   const feed: number[] = []
   for (let i = 0; i < n; i++) {
@@ -925,6 +949,14 @@ export function makePlan(
   )
   for (const i of marks)
     path.push([(moments[i] - start) / (end - start), ts[i].price])
+  let splitFrames: Plan['splitFrames']
+  if (t.splits?.length) {
+    const cursor = marketClock(ts, moments, start, end, marketRange(t))
+    splitFrames = t.splits.map((q) => ({ ...q, at: cursor(q.time) }))
+    for (const q of splitFrames)
+      if (q.price != null) path.push([(q.at - start) / (end - start), q.price])
+    path.sort((a, b) => a[0] - b[0])
+  }
   const snaps: Snapshot[] = [{ at: start - 0.2, points: new Map() }]
   // Give the cover, featured orders and switching accounts first access
   // to the portrait budget. Motion works independently of photo availability.
@@ -1011,6 +1043,7 @@ export function makePlan(
       showFeed,
       counts,
       positionMoments,
+      splitFrames,
       swing,
       length,
       start,
@@ -1064,6 +1097,7 @@ export function makePlan(
     showFeed,
     counts,
     positionMoments,
+    splitFrames,
     swing,
     length,
     start,

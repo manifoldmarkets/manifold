@@ -91,10 +91,17 @@ function drawTrail(
     }
   c.beginPath()
   let first = x(t)
+  let gap = false
   for (const [at, q] of line) {
     if (at > t) break
+    if (!Number.isFinite(q)) {
+      gap = true
+      continue
+    }
     first = Math.min(first, x(at))
-    c.lineTo(x(at), y(q))
+    if (gap) c.moveTo(x(at), y(q))
+    else c.lineTo(x(at), y(q))
+    gap = false
   }
   c.lineTo(x(t), y(price))
   c.strokeStyle = color

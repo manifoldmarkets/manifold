@@ -122,6 +122,8 @@ export function spotlightProfit(
   if (!book && entries !== trades)
     for (const q of tape.quotes ?? [])
       changes.push({ at: cursor(q.t), id: '', price: q.p })
+  for (const q of p.splitFrames ?? [])
+    changes.push({ at: q.at, id: '', price: q.price ?? NaN })
   if (book) {
     const paths =
       trails ?? answerTrails(book, trades, moments, p.start, p.end, true)

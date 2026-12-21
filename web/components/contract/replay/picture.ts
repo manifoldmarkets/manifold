@@ -15,6 +15,7 @@ import {
 } from './model'
 import {
   chartFrame,
+  frameSnapshot,
   eventOdds,
   type ChartEvent,
   type ChartTimeline,
@@ -361,7 +362,6 @@ export class Picture extends ReplayArt {
   private readout?: (t: number) => number
   private path: Plan['path']
   trails?: ReturnType<typeof answerTrails>
-  boardT: number[]
   labels = new Map<string, string>()
   feedT: number[]
   snapT: number[]
@@ -405,7 +405,6 @@ export class Picture extends ReplayArt {
       )
     if (style.mode && style.mode !== 'history')
       this.feature = new StoryPicture(this)
-    this.boardT = p.board?.map((s) => s.at) ?? []
     for (const a of p.tape.market.answers ?? [])
       this.labels.set(a.id, answerLabel(a))
     this.feedT = p.feed.map((i) => p.moments[i])
@@ -760,7 +759,7 @@ export class Picture extends ReplayArt {
         p.tape.status === 'Closed' ? 'Trading closed' : 'Still trading'
       if (result) {
         this.cap(
-          'Highest odds at last trade',
+          'Highest recorded odds at replay end',
           540,
           1001,
           23,
@@ -1365,7 +1364,13 @@ export class Picture extends ReplayArt {
       this.title(caption, h / 2 + 38, 64, 3, 790, true)
     })
   }
-  focusedOdds(t: number, idx: number, quote: number, now: number) {
+  focusedOdds(
+    t: number,
+    idx: number,
+    quote: number,
+    now: number,
+    shown: number
+  ) {
     const { tape, counts } = this.p
     const { market: m, answer } = tape
     const { ink, slate, accent, yes, no } = this.colors
@@ -1377,9 +1382,7 @@ export class Picture extends ReplayArt {
       numeric = m.outcomeType === 'PSEUDO_NUMERIC'
     if (answer) this.text(answer.text, 66, 319, 39, accent, 620, 'left', 949)
     this.text(
-      this.event
-        ? eventOdds(m, quote)
-        : priceLabel(m, this.readout?.(t) ?? quote),
+      this.event ? eventOdds(m, quote) : priceLabel(m, shown),
       59,
       y,
       this.event ? 132 : dense ? 118 : 152,
@@ -1402,7 +1405,7 @@ export class Picture extends ReplayArt {
     this.cap(zone(now), 1014, y + 29, 30, slate, 'right', 86)
     const bottom = this.style.showFeed ? this.feedTop - 87 : 1002
     this.graph(t, idx, quote, bottom - 80, bottom - y - 82)
-    const n = counts[idx] ?? { yes: 0, no: 0 }
+    const n = counts[upper(this.p.positionMoments, t) - 1] ?? { yes: 0, no: 0 }
     const baseline = bottom + 62
     this.text(
       (stock ? 'LONG' : numeric ? 'HIGHER' : 'YES') + '  ' + num(n.yes),
@@ -1442,24 +1445,18 @@ export class Picture extends ReplayArt {
     // A note may fall in a long gap. Don't jump the clock or an answer's
     // linked quote back to the previous fill when the pause ends.
     const latest = this.event ?? this.markers[upper(this.markerTimes, t) - 1]
-    const anchor =
-      latest && (idx < 0 || latest.time >= ts[idx].time) ? latest : undefined
-    const now =
-      anchor?.time ??
-      ts[idx]?.time ??
-      p.tape.answer?.createdTime ??
-      m.createdTime
-    const q = anchor?.price ?? (idx < 0 ? p.tape.open : ts[idx].price)
+    const { anchor, now, boardIndex, split } = frameSnapshot(
+      p,
+      t,
+      latest,
+      this.event
+    )
+    const q =
+      anchor?.price ?? split?.price ?? (idx < 0 ? p.tape.open : ts[idx].price)
+    const shown = this.event || split ? q : this.readout?.(t) ?? q
     this.title(this.style.title || m.question, 207, 53, 3)
     if (this.feature) {
-      this.feature.draw(
-        t,
-        idx,
-        now,
-        q,
-        this.event ? q : this.readout?.(t) ?? q,
-        this.event
-      )
+      this.feature.draw(t, idx, now, q, shown, this.event)
       return
     }
     if (p.board) {
@@ -1479,7 +1476,7 @@ export class Picture extends ReplayArt {
         this.mark(514, this.style.showFeed ? 602 : 755, 336, this.colors.accent)
       )
       if (anchor?.board) drawBoard(this, [anchor.board], t, 0, ease, this.event)
-      else drawBoard(this, p.board, t, upper(this.boardT, t) - 1, ease)
+      else drawBoard(this, p.board, t, boardIndex, ease)
       if (this.style.showFeed) this.feed(t, idx)
       else if (!this.event && p.crowd !== 'none')
         this.cap(
@@ -1493,7 +1490,7 @@ export class Picture extends ReplayArt {
       this.ticks(t, 1301)
       return
     }
-    if (p.crowd === 'none') return this.focusedOdds(t, idx, q, now)
+    if (p.crowd === 'none') return this.focusedOdds(t, idx, q, now, shown)
     const cut = p.tape.answer
     const tagged = this.markers.length > 0 && !cut
     let y = 381
@@ -1502,7 +1499,7 @@ export class Picture extends ReplayArt {
       y += 28
     }
     this.text(
-      this.event ? eventOdds(m, q) : priceLabel(m, this.readout?.(t) ?? q),
+      this.event ? eventOdds(m, q) : priceLabel(m, shown),
       59,
       tagged ? 347 : y + 41,
       tagged ? 82 : this.event ? 108 : cut ? 132 : 152,

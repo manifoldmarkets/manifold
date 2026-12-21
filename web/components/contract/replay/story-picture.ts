@@ -56,7 +56,8 @@ function latest(line: Line, t: number) {
     if (line[mid][0] <= t) a = mid + 1
     else b = mid
   }
-  return line[a - 1]?.[1]
+  const value = line[a - 1]?.[1]
+  return Number.isFinite(value) ? value : undefined
 }
 
 export class StoryPicture {
@@ -622,7 +623,7 @@ export class StoryPicture {
       const readout = book
         ? event?.board?.rows.find((r) => r.answer.id === option)?.price ??
           latest(base, at)
-        : event
+        : event || p.splitFrames?.length
         ? raw
         : ts[upper(p.moments, at) - 1]?.price ?? p.tape.open
       const value =
@@ -835,7 +836,7 @@ export class StoryPicture {
     const pic = this.pic,
       { p, style, colors } = pic
     if (style.mode === 'conviction') {
-      const count = p.counts.at(-1)
+      const count = p.counts[upper(p.positionMoments, p.moments.at(-1)!) - 1]
       if (!count) return false
       const people = shareYes(count)
       pic.text(
@@ -970,7 +971,7 @@ export class StoryPicture {
       return true
     }
     if (closing && style.mode === 'conviction') {
-      const count = p.counts.at(-1)
+      const count = p.counts[upper(p.positionMoments, p.moments.at(-1)!) - 1]
       if (!count) return false
       const people = shareYes(count)
       if (people == null) return false

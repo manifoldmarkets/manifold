@@ -22,6 +22,7 @@ import {
   chartEvents,
   chartFrame,
   markerTimeAt,
+  frameSnapshot,
   markerRange,
   markerPreview,
   eventOdds,
@@ -1246,6 +1247,49 @@ test('switchers beyond the initial portrait budget get their own bounded photo q
     )
   )
 })
+test('an unrelated grant cannot crowd hundreds of rapid switches out of the replay', () => {
+  const market = {
+    ...multi,
+    answers: [...answers, { id: 'other', text: 'Other', isOther: true }],
+  }
+  const rows = [
+    bet(2001, { userId: 's', answerId: 'other', createdTime: 100 }),
+    bet(2002, {
+      userId: 's',
+      answerId: 'z',
+      createdTime: 510,
+      amount: 0,
+      isRedemption: true,
+      probBefore: 0.2,
+      probAfter: 0.2,
+    }),
+    ...Array.from({ length: 352 }, (_, i) =>
+      bet(i + 1, {
+        userId: 'u',
+        answerId: i % 2 ? 'y' : 'x',
+        shares: i ? 40 : 20,
+        probBefore: 0.3,
+        probAfter: 0.31,
+      })
+    ),
+  ]
+  for (const all of [true, false]) {
+    const p = makePlan(tape(market, rows), 20, all, { crowd: 'all' })
+    const switches = p
+      .holders!.people.find((h) => h.id === 'u')!
+      .moves.filter((e) => e.crossing)
+    assert.equal(switches.length, 351)
+    assert.equal(switches.at(-1)!.to!.lane, 'y')
+    assert.ok(switches.every((s) => s.at + s.duration < p.end))
+    assert.ok(
+      p.moments.every(
+        (at, i) => !i || at - p.moments[i - 1] > (all ? 1 / 22 - 1e-8 : 0)
+      )
+    )
+    assert.equal(p.moments.length, 353)
+    assert.equal(p.positionMoments.length, 354)
+  }
+})
 test('a dense sequence of side changes gets screen time at both export rates', () => {
   const t = tape(
     m,
@@ -1355,6 +1399,40 @@ test('untraded independent answers first show their payout at settlement, includ
       )
     }
   }
+})
+test('a settlement advances the playhead past a stale marker, except while explicitly held', () => {
+  const day = (d: number) => Date.UTC(2026, 1, d, 12)
+  const market = {
+    ...multi,
+    createdTime: day(2),
+    shouldAnswersSumToOne: false,
+    answers: [
+      answers[0],
+      {
+        ...answers[1],
+        resolution: 'YES',
+        probability: 1,
+        resolutionTime: day(6),
+      },
+    ],
+  }
+  const p = makePlan(
+    tape(market, [
+      bet(1, { answerId: 'x', createdTime: day(3) }),
+      bet(2, { answerId: 'x', createdTime: day(9) }),
+    ]),
+    20,
+    false,
+    { crowd: 'none' }
+  )
+  const [marker] = chartEvents(p, [note(1, day(4), 'y')])
+  const snapshot = frameSnapshot(p, 12, marker)
+  assert.equal(snapshot.anchor, undefined)
+  assert.equal(snapshot.now, day(6))
+  assert.equal(markerTimeAt(p, 12, [marker]), day(6))
+  assert.equal(p.board![snapshot.boardIndex].rows[0].price, 1)
+  assert.equal(frameSnapshot(p, 12, marker, marker).now, day(4))
+  assert.equal(frameSnapshot(p, marker.cursor, marker).anchor, marker)
 })
 test('linked notes use current public text and never fall back to a stale copy', () => {
   const direct = { ...note(1, 1), comment_id: null }
@@ -1907,6 +1985,132 @@ test('spotlight includes share conversions in P&L without adding synthetic trade
   ])
   assert.equal(plan.tape.trades.length, 3)
   assert.deepEqual(marks, [0, 2, -0.5])
+})
+test('a YES-only Other split reprices both halves at creation without an Other redemption row', () => {
+  // Three 500/500 pools at 1/3. M100 into Other, then add an answer for M25.
+  const before = 0.4159930569619212,
+    after = before / 2,
+    shares = 267.2436434361483
+  const market = {
+    ...multi,
+    createdTime: 1000,
+    mechanism: 'cpmm-multi-2',
+    answers: ['x', 'y', 'other', 'new'].map((id) => ({
+      id,
+      text: id,
+      isOther: id === 'other',
+      createdTime: id === 'new' ? 3000 : 1000,
+    })),
+  }
+  const rows = [
+    bet(1, {
+      createdTime: 2000,
+      answerId: 'other',
+      amount: 100,
+      shares,
+      probBefore: 1 / 3,
+      probAfter: before,
+    }),
+    ...['x', 'y'].map((answerId, i) =>
+      bet(i + 2, {
+        answerId,
+        createdTime: 2000,
+        isRedemption: true,
+        amount: 0,
+        shares: 0,
+        probBefore: 1 / 3,
+        probAfter: (1 - before) / 2,
+      })
+    ),
+    bet(4, {
+      userId: 'u1',
+      answerId: 'new',
+      createdTime: 3010,
+      isRedemption: true,
+      amount: 0,
+      shares,
+      probBefore: after,
+      probAfter: after,
+    }),
+  ]
+  const lateNo = bet(5, {
+    answerId: 'other',
+    createdTime: 3013,
+    isRedemption: true,
+    outcome: 'NO',
+    amount: 0,
+    shares: -2,
+    probBefore: after,
+    probAfter: after,
+  })
+  for (const history of [rows, [...rows, lateNo]]) {
+    const p = makePlan(tape(market, history), 20)
+    const result = spotlightProfit(p, 'u1').at(p.end)!
+    assert.equal(result.profit?.toFixed(2), '11.17')
+    assert.equal(result.high.toFixed(2), '11.17')
+    assert.equal(p.tape.trades.length, 1)
+    const last = p.board!.at(-1)!
+    assert.ok(
+      Math.abs(last.rows.reduce((sum, r) => sum + r.price!, 0) - 1) < 1e-8
+    )
+    assert.deepEqual(
+      chartEvents(p, [
+        note(1, 2999, 'other'),
+        note(2, 3000, 'other'),
+        note(3, 3011, 'other'),
+      ]).map((e) => e.price),
+      [before, after, after]
+    )
+  }
+  const single = makePlan(tape(market, rows, market.answers[2]), 20)
+  assert.equal(frameSnapshot(single, single.end).split?.price, after)
+  assert.equal(
+    spotlightProfit(single, 'u1').at(single.end)?.profit,
+    shares * after - 100
+  )
+})
+test('a split funded partly by listed answers uses the new listed quotes', () => {
+  const market = {
+    ...multi,
+    mechanism: 'cpmm-multi-2',
+    answers: [
+      { id: 'x', text: 'A', probability: 0.97 },
+      { id: 'o', text: 'Other', isOther: true, probability: 0.01 },
+      { id: 'z', text: 'New', createdTime: 2000, probability: 0.02 },
+    ],
+  }
+  const rows = [
+    bet(1, { answerId: 'o', probBefore: 0.01, probAfter: 0.025 }),
+    bet(2, {
+      answerId: 'x',
+      probBefore: 0.99,
+      probAfter: 0.975,
+      createdTime: 1000,
+      isRedemption: true,
+      shares: 0,
+      amount: 0,
+    }),
+    bet(3, {
+      answerId: 'z',
+      userId: 'u1',
+      createdTime: 2003,
+      isRedemption: true,
+      amount: 0,
+      probBefore: 0.02,
+      probAfter: 0.02,
+    }),
+  ]
+  const p = makePlan(tape(market, rows), 20)
+  assert.deepEqual(
+    p.board!.at(-1)!.rows.map((r) => r.price),
+    [0.97, 0.02, 0.01]
+  )
+  assert.deepEqual(
+    chartEvents(p, [note(1, 1999, 'x'), note(2, 2000, 'x')]).map(
+      (e) => e.price
+    ),
+    [0.975, 0.97]
+  )
 })
 test('splitting Other grants YES shares before a sale, without a synthetic trade or phantom NO holder', () => {
   const market = {

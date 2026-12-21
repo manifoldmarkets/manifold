@@ -138,7 +138,7 @@ export function timeCrossings(
   fixed: number,
   holds: (i: number) => number,
   spotlight?: string,
-  retime = true
+  executions?: number[]
 ) {
   // A short overlap in the flights of different traders is fine. Let one
   // trader's repeat reversals queue for up to 160 ms before slowing the
@@ -159,12 +159,22 @@ export function timeCrossings(
     ((end - start) * 0.32) / Math.max(1, featured.size)
   )
   let extra = 0
-  // A mixed timeline also contains simultaneous, non-trading transfers.
-  // Those must stay at their actual time relative to the execution clock.
-  if (!retime) flight.set(moments)
-  else if (h.switches) {
-    const target = end - 0.73 - holds(moments.length - 1)
-    const floor = moments.map((_, i) => (i ? fixed + holds(i - 1) : 0))
+  if (h.switches) {
+    const n = executions?.length ?? moments.length
+    const target = end - 0.73 - holds(n - 1)
+    const floor = new Float64Array(moments.length)
+    // Transfers do not consume feed slots. Divide the minimum gap between
+    // two fills across any intervening transfers in proportion to their
+    // timing, keeping holds keyed to the real execution index.
+    for (let i = 1; i < n; i++) {
+      const left = executions?.[i - 1] ?? i - 1
+      const right = executions?.[i] ?? i
+      const span = moments[right] - moments[left]
+      if (span <= 0) continue
+      const minimumGap = fixed + holds(i - 1)
+      for (let j = left + 1; j <= right; j++)
+        floor[j] = (minimumGap * (moments[j] - moments[j - 1])) / span
+    }
     const gaps = moments.map((at, i) =>
       Math.max(0, at - (moments[i - 1] ?? start) - floor[i])
     )

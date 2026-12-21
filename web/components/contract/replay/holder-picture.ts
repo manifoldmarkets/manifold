@@ -48,6 +48,7 @@ export class HolderPicture {
   // two-sided markets, pick a portrait close to the center divider.
   previewTime(pic: Picture) {
     const frames = this.band ? undefined : pic.p.board
+    const boardTimes = frames?.map((f) => f.at) ?? []
     let best = -Infinity,
       time: number | undefined
     for (const { id, moves } of this.people.people) {
@@ -60,7 +61,7 @@ export class HolderPicture {
         const count = this.people.capacity[move.trade]
         let distance = 0
         if (frames) {
-          const index = Math.max(0, upper(pic.boardT, at) - 1)
+          const index = Math.max(0, upper(boardTimes, at) - 1)
           const rows = frames[index].rows
           if (
             ![from, to].every((place) =>

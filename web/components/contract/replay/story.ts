@@ -36,7 +36,7 @@ function comeback(p: Plan): Story | undefined {
       while (q < book.quotes.length && book.quotes[q].time <= trade.time) {
         const quote = book.quotes[q++]
         if (quote.id === winner.id) price = quote.price
-        else if (book.matchup) price = 1 - quote.price
+        else if (book.matchup && quote.price != null) price = 1 - quote.price
       }
     } else price = resolution === 'NO' ? 1 - trade.price : trade.price
     if (price == null) continue

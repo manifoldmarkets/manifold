@@ -5,8 +5,9 @@ import { marketClock, type PositionEvent, type TimeRange } from './timeline'
 export type Quote = {
   time: number
   id: string
-  price: number
+  price: number | undefined
   settlement?: boolean
+  split?: boolean
 }
 export type Book = {
   range?: TimeRange
@@ -52,8 +53,9 @@ export function answerTrails(
   const cursor = marketClock(trades, moments, start, end, book.range)
   for (const q of book.quotes) {
     const at = cursor(q.time)
-    put(q.id, at, q.price)
-    if (book.matchup)
+    // The chart line uses NaN to represent a pen lift across missing data.
+    put(q.id, at, q.price ?? NaN)
+    if (book.matchup && q.price != null)
       put(
         book.answers[0].id === q.id ? book.answers[1].id : book.answers[0].id,
         at,
@@ -71,7 +73,12 @@ export type Ranked = {
   count: number
   color: number
 }
-export type BoardFrame = { at: number; rows: Ranked[]; total: number }
+export type BoardFrame = {
+  at: number
+  time: number
+  rows: Ranked[]
+  total: number
+}
 export const capacity = 8
 const leaders = 3
 const spots = capacity - leaders
@@ -216,7 +223,8 @@ export function boardFrames(
       // market back into a full frame per automatic redemption.
       for (const trade of trades) changes.delete(trade.time)
     }
-    for (const q of book.quotes) if (q.settlement) changes.add(q.time)
+    for (const q of book.quotes)
+      if (q.settlement || q.split) changes.add(q.time)
     if (changes.size) {
       const cursor = marketClock(trades, moments, start, end, book.range)
       for (const time of changes) extraTimes.set(cursor(time), time)
@@ -285,6 +293,10 @@ export function boardFrames(
     }
     while (active && q < book.quotes.length && book.quotes[q].time <= time) {
       const update = book.quotes[q++]
+      if (update.price == null) {
+        prices.delete(update.id)
+        continue
+      }
       prices.set(update.id, update.price)
       if (book.matchup)
         prices.set(
@@ -340,7 +352,12 @@ export function boardFrames(
         }
       }
     for (const row of rows) seen.set(row.answer.id, at)
-    frames.push({ at, rows, total: ranked.length })
+    frames.push({
+      at,
+      time: active ? time : book.range?.start ?? 0,
+      rows,
+      total: ranked.length,
+    })
   }
   // Hold the final timestamp for extra pages on very large fields
   // or late additions. Never drop an answer to fit the requested duration.
@@ -351,7 +368,7 @@ export function boardFrames(
   ) {
     const at = frames.at(-1)!.at + 1.35
     const rows = visible(windowOf(lastRanks, seen, at))
-    frames.push({ at, rows, total: lastRanks.length })
+    frames.push({ at, time, rows, total: lastRanks.length })
   }
   return frames
 }

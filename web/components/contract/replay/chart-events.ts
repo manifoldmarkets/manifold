@@ -167,6 +167,36 @@ export function markerRange(p: Plan) {
   return marketRange(p.tape)
 }
 
+// Every consumer of the playhead needs the same wall clock. A split or
+// settlement can retire an earlier note even if there hasn't been a fill.
+export function frameSnapshot(
+  p: Plan,
+  at: number,
+  latest?: ChartEvent,
+  held?: ChartEvent
+) {
+  let lo = 0,
+    hi = p.board?.length ?? 0
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (p.board![mid].at <= at) lo = mid + 1
+    else hi = mid
+  }
+  const boardIndex = lo - 1
+  const entry = p.tape.positions[upper(p.positionMoments, at) - 1]
+  const split = p.splitFrames?.findLast(
+    (q) => q.at <= at && q.time > (entry?.time ?? 0)
+  )
+  const time = Math.max(
+    p.tape.answer?.createdTime ?? p.tape.market.createdTime,
+    p.board?.[boardIndex]?.time ?? 0,
+    split?.time ?? 0,
+    entry?.time ?? 0
+  )
+  const anchor = held ?? (latest && latest.time >= time ? latest : undefined)
+  return { boardIndex, anchor, split, now: anchor?.time ?? time }
+}
+
 // Mirror the date on the preview. In particular, don't interpolate forward
 // through a quiet week while the film still shows the previous trade.
 export function markerTimeAt(p: Plan, at: number, markers: ChartEvent[]) {
@@ -175,13 +205,8 @@ export function markerTimeAt(p: Plan, at: number, markers: ChartEvent[]) {
   const { time, index } = chartFrame(p.chart, at)
   if (index >= 0) return p.chart!.events[index].time
   const base = p.chart?.base ?? p
-  const trade = base.tape.trades[upper(base.moments, time) - 1]
   const latest = markers.findLast((e) => e.cursor <= time)
-  return clamp(
-    Math.max(latest?.time ?? start, trade?.time ?? start),
-    start,
-    end
-  )
+  return clamp(frameSnapshot(base, time, latest).now, start, end)
 }
 
 // Only holds shift trades, trade sounds and the closing card. Floating
