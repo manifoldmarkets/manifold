@@ -1399,11 +1399,9 @@ This approach treats each answer as an independent binary resolution, ensuring t
 
 #### For Numeric Markets
 
-- **outcome**: Either `CANCEL` or a number indicating the selected numeric bucket ID.
-- **value**: The value that the market resolves to.
-- **probabilityInt**: Required if `value` is provided. It should equal:
-  - For log scale: `log10(value - min + 1) / log10(max - min + 1)`
-  - Otherwise: `(value - min) / (max - min)`
+- **outcome**: Either `MKT` or `CANCEL`.
+- **value**: Required for `MKT`. The value that the market resolves to. Payouts use the probability this value maps to on the market's range (a value outside the range pays as its nearest end).
+- **probabilityInt** (optional, ignored): Earlier versions required this. The server now works it out from `value`.
 
 [Requires Auth](#authentication).
 
