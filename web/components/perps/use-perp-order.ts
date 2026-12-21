@@ -3,6 +3,19 @@ import { PerpOrder } from 'common/perps/orders'
 import { useUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
 import { toast } from 'react-hot-toast'
+import { notifyOwnTrade } from 'client-common/lib/own-trades'
+
+// The finished orders already told to the live views: the trade and close
+// panels each run this hook, and each sees the order finish.
+const notifiedOrders = new Set<string>()
+const notifyOrderFinished = (contractId: string, orderId: string) => {
+  if (notifiedOrders.has(orderId)) return
+  notifiedOrders.add(orderId)
+  // The oldest go first.
+  if (notifiedOrders.size > 200)
+    notifiedOrders.delete(notifiedOrders.values().next().value as string)
+  notifyOwnTrade(contractId)
+}
 
 // Server persistence, rather than component refs, recovers pending orders on
 // refresh and across tabs. The same hook disables both trade and close panels.
@@ -58,6 +71,9 @@ export const usePerpOrder = (contractId: string, onFilled?: () => void) => {
         if (next && next.status !== 'pending' && seen.current === next.id) {
           finished = true
           onFilledRef.current?.()
+          // A finished order settles its reserve, moving the balance: read it
+          // again, in case the broadcast is missed.
+          notifyOrderFinished(contractId, next.id)
           if (next.status === 'filled')
             toast.success('Order filled at the next price', {
               id: 'perp-order-' + next.id,

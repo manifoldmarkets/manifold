@@ -1,6 +1,12 @@
 import { JSONContent } from '@tiptap/core'
 import { apiWithAuth, callWithAuth } from 'client-common/lib/api'
-import { APIParams, APIPath } from 'common/api/schema'
+import {
+  isCommentReplyTrade,
+  mayHaveCommitted,
+  ownTradeBets,
+  ownTradeContractId,
+} from 'common/api/own-trade'
+import { APIParams, APIPath, APIResponse } from 'common/api/schema'
 import { getApiUrl } from 'common/api/utils'
 import { BaseApiCallOptions } from 'common/util/api'
 import { Bet } from 'common/bet'
@@ -10,6 +16,7 @@ import { BaseDashboard, DashboardItem } from 'common/dashboard'
 import { Group } from 'common/group'
 import { ReportProps } from 'common/report'
 import { auth } from '../firebase/users'
+import { notifyOwnTrade } from 'client-common/lib/own-trades'
 export { APIError } from 'common/api/utils'
 
 export async function call(
@@ -24,7 +31,42 @@ export async function api<P extends APIPath>(
   params: APIParams<P> = {},
   options?: BaseApiCallOptions
 ) {
-  return apiWithAuth(path, auth, params, options)
+  let result: APIResponse<P>
+  try {
+    result = await apiWithAuth(path, auth, params, options)
+  } catch (error) {
+    // A trade can commit even when its reply is lost: read it again anyway.
+    if (mayHaveCommitted(error)) {
+      const contractId = ownTradeContractId(path, params, undefined)
+      if (contractId)
+        notifyOwnTrade(contractId, undefined, isCommentReplyTrade(path, params))
+    }
+    throw error
+  }
+  const tradedContractId = ownTradeContractId(path, params, result)
+  if (tradedContractId)
+    notifyOwnTrade(
+      tradedContractId,
+      ownTradeBets(path, result),
+      isCommentReplyTrade(path, params, result)
+    )
+  return result
+}
+
+/** Cancels an order. A cancel names its market only in its reply, so if the
+ * reply is lost, the order's market is read again here. */
+export async function cancelBet(bet: {
+  id: string
+  contractId: string
+  replyToCommentId?: string
+}) {
+  try {
+    return await api('bet/cancel/:betId', { betId: bet.id })
+  } catch (error) {
+    if (mayHaveCommitted(error))
+      notifyOwnTrade(bet.contractId, undefined, !!bet.replyToCommentId)
+    throw error
+  }
 }
 
 // helper function for the old apis so we don't have to migrate them
