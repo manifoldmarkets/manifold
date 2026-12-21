@@ -7,11 +7,28 @@ import { postMessageToNative } from 'web/lib/native/post-message'
 import dayjs from 'dayjs'
 import { formatMoney } from 'common/util/format'
 import { PUSH_NOTIFICATION_BONUS } from 'common/economy'
+import {
+  PUSH_BONUS_MILESTONE,
+  getTrophyPrizeStanding,
+  resolveTrophyPrizeTier,
+  starterTrophiesLaunched,
+} from 'common/trophies'
+import {
+  MILESTONE_PRIZES,
+  applyPrizeStanding,
+  totalPrizes,
+} from 'common/trophy-prizes'
+import { BANNED_TRADING_USER_IDS } from 'common/envs/constants'
 import { api } from 'web/lib/api/api'
 import { useNativeMessages } from 'web/hooks/use-native-messages'
 import { nativeToWebMessageType } from 'common/native-message'
 import { MesageTypeMap } from 'common/native-message'
 import { useEvent } from 'client-common/hooks/use-event'
+import {
+  type UserTrophies,
+  refreshUserTrophies,
+  useUserTrophies,
+} from 'web/hooks/use-user-trophies'
 
 export function PushNotificationsModal(props: {
   privateUser: PrivateUser
@@ -97,19 +114,61 @@ export function PushNotificationsModal(props: {
     }
   }, [open])
 
-  const bonusEligible = hasFullBonusAccess(user) && !privateUser.pushToken
+  // Once Getting Started launches, the bonus ends and turning push on earns
+  // Stay in the Loop instead.
+  const getsTrophy = starterTrophiesLaunched()
+  // Wait for a read that started after the prompt opened before showing
+  // the amount. A read already in flight may predate a claim.
+  const readTrophies = open && getsTrophy && !privateUser.pushToken
+  const { trophies, loading, error } = useUserTrophies(
+    readTrophies ? user.id : undefined,
+    'if-stale',
+    Infinity
+  )
+  // The account whose read, started since the prompt opened, has finished.
+  // Keyed by account so another account never uses this one's read.
+  const [readFor, setReadFor] = useState<string>()
+  useEffect(() => {
+    if (!readTrophies) return
+    let ignore = false
+    refreshUserTrophies(user.id).then(
+      () => {
+        if (!ignore) setReadFor(user.id)
+      },
+      () => undefined
+    )
+    // Closing, a new push token or another account starts over.
+    return () => {
+      ignore = true
+      setReadFor(undefined)
+    }
+  }, [readTrophies, user.id])
+
+  const bonusEligible =
+    hasFullBonusAccess(user) && !getsTrophy && !privateUser.pushToken
+  const reward = privateUser.pushToken
+    ? 0
+    : getsTrophy
+    ? shouldHidePushReward({
+        trophies,
+        loading: loading || readFor !== user.id,
+        error,
+      })
+      ? 0
+      : getStayInTheLoopMana(user)
+    : bonusEligible
+    ? PUSH_NOTIFICATION_BONUS
+    : 0
 
   return (
     <Modal open={open} setOpen={setOpen}>
       <Col className="bg-canvas-0 text-ink-1000 w-full justify-start gap-3 rounded-md px-8 py-6">
         <span className="text-primary-700 mb-2 text-2xl font-semibold">
           Enable push notifications
-          {bonusEligible && (
+          {reward > 0 && (
             <>
               , earn{' '}
-              <span className={'text-teal-500'}>
-                {formatMoney(PUSH_NOTIFICATION_BONUS)}
-              </span>
+              <span className={'text-teal-500'}>{formatMoney(reward)}</span>
             </>
           )}
         </span>
@@ -123,14 +182,14 @@ export function PushNotificationsModal(props: {
           <Col className={'justify-between gap-2'}>
             <Col className={'gap-1 text-lg'}>
               <span>1. Go to your settings</span>
-              <span>3. Search & tap Manifold</span>
-              <span>2. Tap Notifications</span>
+              <span>2. Search & tap Manifold</span>
+              <span>3. Tap Notifications</span>
               <span>4. Tap Allow Notifications</span>
-              {bonusEligible && (
+              {reward > 0 && (
                 <span>
-                  5. We'll send you{' '}
+                  5. Earn{' '}
                   <span className={'font-semibold text-teal-500'}>
-                    {formatMoney(PUSH_NOTIFICATION_BONUS)}!
+                    {formatMoney(reward)}!
                   </span>
                 </span>
               )}
@@ -189,12 +248,12 @@ export function PushNotificationsModal(props: {
             >
               <span>
                 Enable notifications
-                {bonusEligible && (
+                {reward > 0 && (
                   <>
                     {' '}
                     for{' '}
                     <span className={'ml-1 text-teal-400'}>
-                      {formatMoney(PUSH_NOTIFICATION_BONUS)}
+                      {formatMoney(reward)}
                     </span>
                   </>
                 )}
@@ -205,4 +264,42 @@ export function PushNotificationsModal(props: {
       </Col>
     </Modal>
   )
+}
+
+// Hide the amount while loading, after a failed read or without Getting Started
+// stats. When in doubt, offering nothing is the safer mistake.
+// Also hide it if Stay in the Loop already paid or push reads as on without a
+// token. Only the old push bonus transaction does that (see push_enabled in
+// starter-trophy-stats), and claim-trophy pays no mana after that bonus.
+export function shouldHidePushReward(read: {
+  trophies: UserTrophies | undefined
+  loading: boolean
+  error: Error | undefined
+}): boolean {
+  const { trophies } = read
+  if (read.loading || read.error || !trophies?.starter) return true
+  const { trophyId, milestoneId } = PUSH_BONUS_MILESTONE
+  const rewarded = trophies.rewarded.some(
+    (r) => r.trophyId === trophyId && r.milestoneId === milestoneId
+  )
+  return rewarded || trophies.starter.pushEnabled > 0
+}
+
+// The mana that claiming Stay in the Loop pays this account, by the trophy
+// card's rules: none for bots, banned or bonus-blocked accounts.
+function getStayInTheLoopMana(user: User) {
+  if (user.isBot || BANNED_TRADING_USER_IDS.includes(user.id)) return 0
+  const { trophyId, milestoneId } = PUSH_BONUS_MILESTONE
+  const prize = MILESTONE_PRIZES[trophyId]?.[milestoneId]
+  if (!prize) return 0
+  const { mana } = applyPrizeStanding(
+    totalPrizes([prize]),
+    getTrophyPrizeStanding(
+      resolveTrophyPrizeTier({
+        entitlements: user.entitlements,
+        bonusEligibility: user.bonusEligibility,
+      })
+    )
+  )
+  return Number.isFinite(mana) && mana > 0 ? mana : 0
 }

@@ -11,6 +11,7 @@ import { broadcastUpdatedPrivateUser } from 'shared/websockets/helpers'
 import { APIError, APIHandler } from './helpers/endpoint'
 import { convertPrivateUser } from 'common/supabase/users'
 import { getPrivateUser, getUser, log } from 'shared/utils'
+import { starterTrophiesLaunched } from 'common/trophies'
 import { hasFullBonusAccess } from 'common/user'
 
 // for mobile or something?
@@ -58,6 +59,10 @@ export const setPushToken: APIHandler<'set-push-token'> = async (
     )
     const newPrivateUser = convertPrivateUser(updatedRow)
     if (oldPrivateUser.pushToken != newPrivateUser.pushToken) {
+      // From launch, Stay in the Loop covers push registration for every account.
+      if (starterTrophiesLaunched()) {
+        return { newPrivateUser, txn: null }
+      }
       // Only pay push notification bonus to users with full bonus access
       // (identity-verified, grandfathered, or purchase/admin-'eligible')
       if (hasFullBonusAccess(user)) {

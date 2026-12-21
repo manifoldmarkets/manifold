@@ -13,7 +13,7 @@ import { Row } from 'web/components/layout/row'
 import { GiOpenChest, GiTwoCoins } from 'react-icons/gi'
 import { TRADE_TERM } from 'common/envs/constants'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
-import { DAY_MS } from 'common/util/time'
+import { LOAN_CHEST_AGE_MS } from 'common/learn-steps'
 import { useIsMobile } from 'web/hooks/use-is-mobile'
 import { api } from 'web/lib/api/api'
 import { formatMoney } from 'common/util/format'
@@ -105,7 +105,7 @@ export function DailyLoan(props: {
     }
   }, [canClaimFreeLoan, isClaiming, handleClaimFreeLoan, userCanTakeLoans])
 
-  const createdRecently = user.createdTime > Date.now() - 2 * DAY_MS
+  const createdRecently = user.createdTime > Date.now() - LOAN_CHEST_AGE_MS
   if (createdRecently) {
     return null
   }

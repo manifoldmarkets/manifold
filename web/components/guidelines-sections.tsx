@@ -31,6 +31,10 @@ export const GUIDELINE_SECTIONS = [
     href: '/community-guidelines/leagues',
   },
   {
+    title: 'Trophies',
+    href: '/community-guidelines/trophies',
+  },
+  {
     title: 'Bots',
     href: '/community-guidelines/bots',
   },

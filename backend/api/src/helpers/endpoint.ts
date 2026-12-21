@@ -69,6 +69,7 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   'get-user-info',
   'get-user-private-data',
   'get-ticket-orders',
+  'unclaim-trophy',
   // Destinations, identity and eligibility
   'shop-purchase-merch',
   'recover-user',

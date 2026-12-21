@@ -14,7 +14,6 @@ import {
   SparklesIcon,
   StarIcon,
   SunIcon,
-  TrendingUpIcon,
 } from '@heroicons/react/outline'
 // import { PiTelevisionSimple } from 'react-icons/pi'
 import clsx from 'clsx'
@@ -36,6 +35,7 @@ import { NotificationsIcon } from 'web/components/notifications-icon'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useJobsNewBadge } from 'web/hooks/use-jobs-new-badge'
+import { useWrappedPromotion } from 'web/hooks/use-wrapped-promotion'
 import { useTheme } from 'web/hooks/use-theme'
 import { useUser } from 'web/hooks/use-user'
 import { firebaseLogin, firebaseLogout } from 'web/lib/firebase/users'
@@ -172,6 +172,7 @@ export default function Sidebar(props: {
   // Jobs moves up from "More" with a NEW badge until this browser opens /jobs
   // after the board changes (see use-jobs-new-badge.ts).
   const showJobsNewBadge = useJobsNewBadge(currentPage)
+  const showWrapped = useWrappedPromotion()
 
   const { data: sweepstakesData } = useAPIGetter('get-sweepstakes', {})
   const prizeCloseTime = sweepstakesData?.sweepstakes?.closeTime
@@ -203,7 +204,8 @@ export default function Sidebar(props: {
     toggleTheme,
     router,
     isMobile,
-    showJobsNewBadge
+    showJobsNewBadge,
+    showWrapped
   )
 
   const createMarketButton = user && !user.isBannedFromPosting && (
@@ -362,13 +364,12 @@ const jobsNavItem = (showNewBadge: boolean): NavItem => ({
 })
 
 // The hub pages, beside Browse in every nav. Sports, which the sidebar never
-// linked, is where new visitors go on to bet most often. Elections stays out
-// of the sidebar for now. /stats counts clicks on these by their event name
-// ('sidebar: Sports'), so a renamed item needs its new name added to
-// sidebarEvents in common/src/stat-surfaces.ts.
+// linked, is where new visitors go on to bet most often. Perps and Elections
+// stay out of the sidebar for now; Browse's pill row links both. /stats counts
+// clicks on these by their event name ('sidebar: Sports'), so a renamed item
+// needs its new name added to sidebarEvents in common/src/stat-surfaces.ts.
 const HUB_NAV_ITEMS: NavItem[] = [
   { name: 'Sports', href: '/sports', icon: TbBallBasketball },
-  { name: 'Perps', href: '/perps', icon: TrendingUpIcon },
 ]
 
 const getDesktopNav = (
@@ -514,9 +515,18 @@ const bottomNav = (
   toggleTheme: () => void,
   router: AppRouterInstance,
   isMobile: boolean | undefined,
-  showJobsNewBadge: boolean
+  showJobsNewBadge: boolean,
+  showWrapped: boolean
 ) =>
   buildArray<NavItem>(
+    loggedIn &&
+      showWrapped && {
+        name: 'Wrapped',
+        href: '/wrapped',
+        icon: SparklesIcon,
+        iconClassName: 'text-primary-500',
+        prefetch: false,
+      },
     loggedIn &&
       !isMobile && {
         name: 'Explore',

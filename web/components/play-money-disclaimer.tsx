@@ -1,5 +1,5 @@
 import { TokenNumber } from './widgets/token-number'
-import { STARTING_BALANCE } from 'common/economy'
+import { getStartingBalance } from 'common/economy'
 
 export const PlayMoneyDisclaimer = () => {
   return (
@@ -7,7 +7,7 @@ export const PlayMoneyDisclaimer = () => {
       Get{' '}
       <TokenNumber
         className="font-semibold"
-        amount={STARTING_BALANCE}
+        amount={getStartingBalance()}
         coinType="mana"
         isInline
       />{' '}
