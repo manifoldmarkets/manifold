@@ -1,10 +1,12 @@
 import Link from 'next/link'
 import clsx from 'clsx'
-import Image from 'next/image'
+import { useEffect, useState } from 'react'
 import { useUser } from 'web/hooks/use-user'
 import { ENV } from 'common/envs/constants'
-import { isAprilFools } from 'common/util/time'
+import { laWallClockMsPastMidnight } from 'common/streak-snapshot'
+import { DAY_MS, isAprilFools, isChristmasWindow } from 'common/util/time'
 import { LogoIcon } from '../icons/logo-icon'
+import { SantaHatSvg } from '../shop/item-svgs'
 
 function JesterHatLogoSvg({ className }: { className?: string }) {
   return (
@@ -31,6 +33,19 @@ export function ManifoldLogo(props: { className?: string; twoLine?: boolean }) {
   const { className } = props
   const user = useUser()
   const aprilFools = isAprilFools()
+  const [showSantaHat, setShowSantaHat] = useState(false)
+
+  // Check after hydration and at Pacific midnight for tabs left open.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    const update = () => {
+      const now = new Date()
+      setShowSantaHat(isChristmasWindow(now))
+      timer = setTimeout(update, DAY_MS - laWallClockMsPastMidnight(now))
+    }
+    update()
+    return () => clearTimeout(timer)
+  }, [])
 
   return (
     <div className="flex items-center gap-2">
@@ -41,14 +56,19 @@ export function ManifoldLogo(props: { className?: string; twoLine?: boolean }) {
           className
         )}
       >
-        {aprilFools ? (
-          <JesterHatLogoSvg className="h-10 w-10 shrink-0 transition-transform group-hover:rotate-12" />
-        ) : (
-          <LogoIcon
-            className="h-10 w-10 shrink-0 stroke-indigo-700 transition-transform group-hover:rotate-12 dark:stroke-white"
-            aria-hidden
-          />
-        )}
+        <span
+          className="relative h-10 w-10 shrink-0 transition-transform group-hover:rotate-12"
+          aria-hidden
+        >
+          {aprilFools ? (
+            <JesterHatLogoSvg className="h-full w-full" />
+          ) : (
+            <LogoIcon className="h-full w-full stroke-indigo-700 dark:stroke-white" />
+          )}
+          {showSantaHat && (
+            <SantaHatSvg className="absolute -left-0.5 -top-1 w-5 rotate-12 -scale-x-100 drop-shadow-[0_1px_1px_rgba(0,0,0,0.4)]" />
+          )}
+        </span>
         <div
           className={clsx('text-xl font-thin text-indigo-700 dark:text-white')}
         >
