@@ -20,9 +20,14 @@ import {
 } from '../social-post'
 import { isEsportsLeague } from '../bdl/esports-tournaments'
 import { PerpOrder } from '../perps/orders'
+import type { PerpFundingBasis } from '../perps/funding'
 import { PerpSuggestion } from '../perps/suggestion'
 import { MNX_LINK_LOCATIONS } from 'common/perps/mnx-cta'
-import { MnxDashboard, perpConfigFields } from 'common/perps/management'
+import {
+  MnxDashboard,
+  perpConfigFields,
+  PerpsDashboard,
+} from 'common/perps/management'
 import { randomStringRegex } from 'common/util/random'
 import type { BrowsePersonalization } from 'common/browse-personalization'
 import { MAX_ANSWER_LENGTH, type Answer } from 'common/answer'
@@ -1438,6 +1443,8 @@ export const API = (_apiTypeCheck = {
     returns: {} as {
       success: true
       maxLeverage: number
+      perpConfigRevision: number
+      fundingBasis: PerpFundingBasis
       maxFundingRate: number
       fundingSensitivity: number
       takerFeeBps: number
@@ -1457,6 +1464,12 @@ export const API = (_apiTypeCheck = {
         // Optimistic check of the values the operator reviewed. Trades do not
         // change these, so normal activity does not invalidate the preview.
         expectedConfig: perpConfigFields.optional(),
+        expectedConfigRevision: z
+          .number()
+          .int()
+          .nonnegative()
+          .safe()
+          .optional(),
         expectedManagerId: z.string().min(1).optional(),
       })
       .strict()
@@ -1475,8 +1488,17 @@ export const API = (_apiTypeCheck = {
     returns: {} as MnxDashboard,
     props: z.object({}).strict(),
   },
-  // Defaults to the signed-in manager; the MNX dashboard uses MNX funds.
-  // For 'both', amount is added to EACH side.
+  // Admin console over every perp market, whoever created it.
+  'get-perps-dashboard': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    returns: {} as PerpsDashboard,
+    props: z.object({}).strict(),
+  },
+  // Defaults to the signed-in manager. 'mnx' spends MNX funds on MNX markets
+  // (MNX dashboard); 'creator' spends the market creator's own funds (perps
+  // console). For 'both', amount is added to EACH side.
   // A request key makes retrying a dashboard operation safe after a timeout.
   'add-perp-subsidy': {
     method: 'POST',
@@ -1487,8 +1509,11 @@ export const API = (_apiTypeCheck = {
       .object({
         contractId: z.string().min(1),
         side: z.enum(['long', 'short', 'both']),
-        fundingAccount: z.enum(['mnx']).optional(),
+        fundingAccount: z.enum(['mnx', 'creator']).optional(),
         expectedManagerId: z.string().min(1).optional(),
+        // The payer the operator reviewed. A retry fails rather than charge
+        // someone else if the market's creator changed in between.
+        expectedFunderId: z.string().min(1).optional(),
         amount: z.number().finite().gt(0).lte(1_000_000),
         idempotencyKey: z
           .string()
@@ -1784,6 +1809,7 @@ export const API = (_apiTypeCheck = {
       userId: string | null
       direction: 'long' | 'short' | null
       eventType: 'open' | 'add' | 'close' | 'liquidation' | 'adl' | 'funding'
+      reason?: 'funding'
       oraclePrice: number
       sizeDelta: number
       costBasisDelta: number
@@ -1810,6 +1836,8 @@ export const API = (_apiTypeCheck = {
         userId: z.string().min(1).optional(),
         beforeId: z.coerce.number().int().optional(),
         limit: z.coerce.number().int().positive().max(200).optional(),
+        // Include notional margin transfers in an individual user's history.
+        includeFunding: coerceBoolean.optional(),
         // Drops trades placed with an API key, and partial ADL trims (adl
         // rows with no payout: one per winning holder per tick while price
         // sits on the ADL boundary). Liquidations and ADL closes stay: they

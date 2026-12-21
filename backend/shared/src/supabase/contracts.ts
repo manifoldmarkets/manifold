@@ -46,7 +46,8 @@ export const getUniqueBettorIds = async (
       from contract_perp_events
       where contract_id = $1
         and user_id is not null
-        and event_type in ('open', 'add', 'close')`,
+        and event_type in ('open', 'add', 'close')
+        and data->>'reason' is distinct from 'funding'`,
     [contractId]
   )
   return res.map((r) => r.user_id as string)

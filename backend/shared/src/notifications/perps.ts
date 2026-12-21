@@ -79,6 +79,7 @@ export const createPerpLiquidationNotification = async (
     oraclePrice: number
     size: number
     originalCostBasis: number
+    cause?: 'funding'
   }
 ) => {
   const privateUser = await getPrivateUser(userId)
@@ -96,24 +97,84 @@ export const createPerpLiquidationNotification = async (
     data.originalCostBasis > 0 ? data.size / data.originalCostBasis : 0
   const levText = leverage >= 1.5 ? `${Math.round(leverage)}× ` : ''
   const decimals = inferPriceDecimals([data.oraclePrice, data.liquidationPrice])
-  const sourceText = `Liquidated: your ${levText}${data.direction} on ${
+  const lost = `Liquidated: your ${levText}${data.direction} on ${
     contract.question
-  } lost its ${formatMoney(
-    data.originalCostBasis
-  )} margin. The price hit ${formatOraclePrice(
-    contract.oracleFeedId,
-    data.oraclePrice,
-    decimals
-  )}, past your liquidation price of ${formatOraclePrice(
-    contract.oracleFeedId,
-    data.liquidationPrice,
-    decimals
-  )}.`
+  } lost its ${formatMoney(data.originalCostBasis)} margin`
+  // A funding liquidation happens with the price unchanged, so the price
+  // sentence would be false. Name the actual cause instead.
+  const sourceText =
+    data.cause === 'funding'
+      ? `${lost} to funding payments.`
+      : `${lost}. The price hit ${formatOraclePrice(
+          contract.oracleFeedId,
+          data.oraclePrice,
+          decimals
+        )}, past your liquidation price of ${formatOraclePrice(
+          contract.oracleFeedId,
+          data.liquidationPrice,
+          decimals
+        )}.`
 
+  await insertPerpExitNotification(
+    pg,
+    contract,
+    userId,
+    'perp_liquidation',
+    sourceText,
+    data
+  )
+}
+
+export const createPerpFundingCloseNotification = async (
+  pg: SupabaseDirectClient,
+  contract: PerpContract,
+  userId: string,
+  data: {
+    direction: 'long' | 'short'
+    oraclePrice: number
+    fundingCharge: number
+    payout: number
+    size: number
+    originalCostBasis: number
+  }
+) => {
+  const privateUser = await getPrivateUser(userId)
+  if (!privateUser) return
+  const { sendToBrowser } = getNotificationDestinationsForUser(
+    privateUser,
+    'perp_funding_close'
+  )
+  if (!sendToBrowser) return
+
+  const sourceText = `Your ${data.direction} on ${
+    contract.question
+  } closed because the ${formatMoneyPrecise(
+    data.fundingCharge
+  )} funding charge left too little margin. Your payout was ${formatMoneyPrecise(
+    data.payout
+  )}.`
+  await insertPerpExitNotification(
+    pg,
+    contract,
+    userId,
+    'perp_funding_close',
+    sourceText,
+    data
+  )
+}
+
+const insertPerpExitNotification = async (
+  pg: SupabaseDirectClient,
+  contract: PerpContract,
+  userId: string,
+  reason: 'perp_liquidation' | 'perp_funding_close',
+  sourceText: string,
+  data: Record<string, unknown>
+) => {
   const notification: Notification = {
     id: nanoid(6),
     userId,
-    reason: 'perp_liquidation',
+    reason,
     createdTime: Date.now(),
     isSeen: false,
     sourceId: contract.id,
@@ -129,7 +190,7 @@ export const createPerpLiquidationNotification = async (
     sourceSlug: contract.slug,
     sourceTitle: contract.question,
     sourceText,
-    data: data as any,
+    data,
   }
   await insertNotificationToSupabase(notification, pg)
 }

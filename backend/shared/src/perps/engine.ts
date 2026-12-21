@@ -23,17 +23,21 @@ import {
   AdlSettlement,
   applyADL,
   applyFundingWithSolvency,
+  applyNotionalFundingWithSolvency,
   assertPerpFundingConfig,
   assertPerpPositionNumbers,
   assertPerpStateNumbers,
   assertPerpStateSolvent,
   closePosition as closePositionMath,
   computeFundingRate,
+  FundingClose,
   getLeverage,
   getPerpBackingPool,
   getPerpOpenInterest,
   getPerpOpenInterestCapacity,
+  getPerpOpenUnits,
   getPositionValue,
+  getUnrealizedEquity,
   isPerpSideSolvent,
   liquidationPrice as computeLiquidationPrice,
   MIN_PERP_LEVERAGE,
@@ -116,7 +120,11 @@ import {
 import { assertPerpEscrowBalance } from './escrow'
 import { buildPerpUserContractMetricsQuery } from './user-contract-metrics'
 import { log } from 'shared/utils'
-import { getFundingPeriodMs, shouldApplyFunding } from 'common/perps/funding'
+import {
+  getFundingPeriodMs,
+  getPerpFundingBasis,
+  shouldApplyFunding,
+} from 'common/perps/funding'
 
 // -----------------------------------------------------------------------
 // helpers
@@ -434,7 +442,13 @@ const assertIdempotencyKey = (idempotencyKey: string | undefined) => {
  */
 const openInterestPatch = (positions: PerpPosition[]) => {
   const { long, short } = getPerpOpenInterest(positions)
-  return { openInterestLong: long, openInterestShort: short }
+  const units = getPerpOpenUnits(positions)
+  return {
+    openInterestLong: long,
+    openInterestShort: short,
+    openUnitsLong: units.long,
+    openUnitsShort: units.short,
+  }
 }
 
 const diffForWrite = (
@@ -1852,11 +1866,12 @@ const buildAdlEvents = (
   ]
 }
 
-const payAdlSettlements = async (
+const payPerpSettlements = async (
   pgTrans: SupabaseTransaction,
   contractId: string,
   oraclePrice: number,
-  settled: AdlSettledPosition[]
+  settled: AdlSettledPosition[],
+  reason: 'adl' | 'funding' = 'adl'
 ) => {
   for (const { position, payout } of settled) {
     if (payout <= 0) continue
@@ -1879,13 +1894,47 @@ const payAdlSettlements = async (
           ),
           entryPrice: position.entryPrice,
           closePrice: oraclePrice,
-          reason: 'adl',
+          reason,
         },
       },
       true
     )
   }
 }
+
+const buildLiquidationEvent = (
+  contract: PerpContract,
+  liq: PerpPosition,
+  newPrice: number,
+  ts: number,
+  appliedTime: number,
+  reason?: 'funding'
+) =>
+  asEvent(contract, {
+    userId: liq.userId,
+    eventType: 'liquidation',
+    direction: liq.direction,
+    leverage: 0,
+    sizeDelta: -liq.size,
+    costBasisDelta: -liq.costBasis,
+    originalCostBasisDelta: -liq.originalCostBasis,
+    data: {
+      pnl: getUserFacingPnlFromPayout(
+        0,
+        liq.originalCostBasis,
+        liq.takerFeeCostBasis
+      ),
+      entryPrice: liq.entryPrice,
+      liquidationPrice: liq.liquidationPrice,
+      originalCostBasis: liq.originalCostBasis,
+      takerFeeCostBasis: liq.takerFeeCostBasis ?? 0,
+      payout: 0, // margin forfeited to pool
+      ...(reason ? { reason } : {}),
+    },
+    appliedTime,
+    ts,
+    oraclePrice: newPrice,
+  })
 
 /**
  * Apply one oracle update (liquidation + ADL) to an already-loaded state and
@@ -1915,36 +1964,9 @@ export const applyOracleUpdate = (
   const finalState = adlRes.state
   assertPerpStateSolvent(finalState, newPrice)
 
-  const events: PerpEvent[] = []
-
-  for (const liq of liqRes.liquidated) {
-    events.push(
-      asEvent(contract, {
-        userId: liq.userId,
-        eventType: 'liquidation',
-        direction: liq.direction,
-        leverage: 0,
-        sizeDelta: -liq.size,
-        costBasisDelta: -liq.costBasis,
-        originalCostBasisDelta: -liq.originalCostBasis,
-        data: {
-          pnl: getUserFacingPnlFromPayout(
-            0,
-            liq.originalCostBasis,
-            liq.takerFeeCostBasis
-          ),
-          entryPrice: liq.entryPrice,
-          liquidationPrice: liq.liquidationPrice,
-          originalCostBasis: liq.originalCostBasis,
-          takerFeeCostBasis: liq.takerFeeCostBasis ?? 0,
-          payout: 0, // margin forfeited to pool
-        },
-        appliedTime,
-        ts,
-        oraclePrice: newPrice,
-      })
-    )
-  }
+  const events = liqRes.liquidated.map((liq) =>
+    buildLiquidationEvent(contract, liq, newPrice, ts, appliedTime)
+  )
 
   const adlAdjusted = collectAdlAdjusted(
     liqRes.state.positions,
@@ -2312,7 +2334,7 @@ export const runOracleUpdate = async (
         if (applied.adlSettled.length > 0) {
           await assertPerpEscrowBalance(pgTrans, contractId, state.pool)
         }
-        await payAdlSettlements(
+        await payPerpSettlements(
           pgTrans,
           contractId,
           newPrice,
@@ -2642,6 +2664,84 @@ export const settlePerpOrderBacklog = async () => {
 
 export type FundingUpdateResult = AdlNotificationResult & {
   fundingEvent: PerpFundingEvent
+  fundingLiquidations: PerpPosition[]
+  fundingCloses: FundingClose[]
+}
+
+export const buildNotionalFundingEvents = (
+  contract: PerpContract,
+  result: ReturnType<typeof applyNotionalFundingWithSolvency>,
+  fundingRate: number,
+  appliedTime: number,
+  ts: number
+) => {
+  const events = result.changes.map((change) => {
+    const { position, notional } = change
+    const payment =
+      'charge' in change ? { charge: change.charge } : { credit: change.credit }
+    return asEvent(contract, {
+      userId: position.userId,
+      eventType: 'funding',
+      direction: position.direction,
+      leverage: position.leverage,
+      sizeDelta: 0,
+      costBasisDelta: change.costBasisDelta,
+      originalCostBasisDelta: 0,
+      data: { fundingRate, basis: 'notional', notional, ...payment },
+      appliedTime,
+      ts,
+    })
+  })
+  // Liquidation consumes only the remaining basis. Replay must first see
+  // the charge that left the position at that basis.
+  for (const liq of result.liquidated) {
+    events.push(
+      buildLiquidationEvent(
+        contract,
+        liq,
+        contract.oraclePrice,
+        ts,
+        appliedTime,
+        'funding'
+      )
+    )
+  }
+  // A forced exit already withholds the charge from its payout. Recording
+  // another funding delta would subtract it again during reverse replay.
+  for (const { position, charge, payout } of result.closed) {
+    const { originalCostBasis, takerFeeCostBasis = 0, entryPrice } = position
+    events.push(
+      asEvent(contract, {
+        userId: position.userId,
+        eventType: 'close',
+        direction: position.direction,
+        leverage: 0,
+        sizeDelta: -position.size,
+        costBasisDelta: -position.costBasis,
+        originalCostBasisDelta: -originalCostBasis,
+        data: {
+          reason: 'funding',
+          fundingCharge: charge,
+          payout,
+          pnl: getUserFacingPnlFromPayout(
+            payout,
+            originalCostBasis,
+            takerFeeCostBasis
+          ),
+          pricePnl: getUnrealizedEquity(position, contract.oraclePrice),
+          entryPrice,
+          closePrice: contract.oraclePrice,
+          originalCostBasis,
+          takerFeeCostBasis,
+          fraction: 1,
+          remainingSize: 0,
+        },
+        appliedTime,
+        ts,
+      })
+    )
+  }
+  return events
 }
 
 export const runFunding = async (
@@ -2732,16 +2832,15 @@ export const runFunding = async (
     })
     await assertPerpEscrowBalance(pgTrans, contractId, state.pool)
 
-    // Open interest, NOT the pools. The pools hold margin, so their ratio
-    // only tracks exposure when both sides run comparable leverage; where
-    // they don't it can invert the sign and pay the crowded side (BTC and
-    // the OpenRouter market were both doing exactly that before this).
-    // Computed from the positions loaded under the advisory lock, never from
-    // the contract's denormalized copy.
-    const openInterest = getPerpOpenInterest(state.positions)
+    // Leverage can make pool balances imply the opposite funding direction.
+    // Use the positions under lock so a stale contract cache cannot set the rate.
+    const isNotional = getPerpFundingBasis(contract) === 'notional'
+    const exposure = isNotional
+      ? getPerpOpenUnits(state.positions)
+      : getPerpOpenInterest(state.positions)
     const fundingRate = computeFundingRate(
-      openInterest.long,
-      openInterest.short,
+      exposure.long,
+      exposure.short,
       contract.fundingSensitivity,
       contract.maxFundingRate
     )
@@ -2749,14 +2848,20 @@ export const runFunding = async (
     const poolLongBefore = state.pool.L
     const poolShortBefore = state.pool.S
 
-    // Funding scales the receiving side's existing mark-to-market PnL. Apply
-    // ADL again at the unchanged oracle price and fail closed on any invalid
-    // or under-solvent result before constructing persistence queries.
-    const fundingResult = applyFundingWithSolvency(
-      state,
-      fundingRate,
-      contract.oraclePrice
-    )
+    // Only margin funding can trigger ADL. Keep those adjustments separate
+    // from the funding events used for replay.
+    const notional = isNotional
+      ? applyNotionalFundingWithSolvency(
+          state,
+          fundingRate,
+          contract.oraclePrice
+        )
+      : undefined
+    const fundingResult =
+      notional ??
+      applyFundingWithSolvency(state, fundingRate, contract.oraclePrice)
+    const fundingLiquidations = notional?.liquidated ?? []
+    const fundingCloses = notional?.closed ?? []
     const next = fundingResult.state
     const fundedState = fundingResult.fundedState
     const { upserts, deletes } = diffForWrite(state.positions, next.positions)
@@ -2793,7 +2898,9 @@ export const runFunding = async (
       poolShortBefore,
       poolShortAfter: next.pool.S,
       fundingRate,
-      numLiquidations: priorOracleResult?.liquidated.length ?? 0,
+      numLiquidations:
+        (priorOracleResult?.liquidated.length ?? 0) +
+        fundingLiquidations.length,
       adlFactorLong,
       adlFactorShort,
     }
@@ -2804,7 +2911,13 @@ export const runFunding = async (
       ...openInterestPatch(next.positions),
       lastFundingTime: ts,
       fundingRate,
-      lastUpdatedTime: adlEvents.length > 0 ? ts : undefined,
+      // Like ADL, a funding liquidation or close removes positions.
+      lastUpdatedTime:
+        adlEvents.length > 0 ||
+        fundingLiquidations.length > 0 ||
+        fundingCloses.length > 0
+          ? ts
+          : undefined,
     })
 
     const affectedUsers = Array.from(
@@ -2814,36 +2927,53 @@ export const runFunding = async (
     // Keep the funding transition and any immediately-required ADL as
     // separate per-user events. Combining their size deltas would make a
     // receiver's funding bonus look like a single unexplained exposure cut.
-    const perUserFundingEvents: PerpEvent[] = fundedState.positions
-      .filter((p) => p.size > 0)
-      .map((p) => {
-        const before = state.positions.find(
-          (q) => q.userId === p.userId && q.direction === p.direction
-        )
-        if (!before) return null
-        const sizeDelta = p.size - before.size
-        const costBasisDelta = p.costBasis - before.costBasis
-        if (sizeDelta === 0 && costBasisDelta === 0) return null
-        return asEvent(contract, {
-          userId: p.userId,
-          eventType: 'funding',
-          direction: p.direction,
-          leverage: p.leverage,
-          sizeDelta,
-          costBasisDelta,
-          originalCostBasisDelta: 0,
-          data: {
-            fundingRate,
-          },
+    const perUserFundingEvents: PerpEvent[] = notional
+      ? buildNotionalFundingEvents(
+          contract,
+          notional,
+          fundingRate,
           appliedTime,
-          ts,
-          oraclePrice: contract.oraclePrice,
-        })
-      })
-      .filter(Boolean) as PerpEvent[]
+          ts
+        )
+      : (fundedState.positions
+          .filter((p) => p.size > 0)
+          .map((p) => {
+            const before = state.positions.find(
+              (q) => q.userId === p.userId && q.direction === p.direction
+            )
+            if (!before) return null
+            const sizeDelta = p.size - before.size
+            const costBasisDelta = p.costBasis - before.costBasis
+            if (sizeDelta === 0 && costBasisDelta === 0) return null
+            return asEvent(contract, {
+              userId: p.userId,
+              eventType: 'funding',
+              direction: p.direction,
+              leverage: p.leverage,
+              sizeDelta,
+              costBasisDelta,
+              originalCostBasisDelta: 0,
+              data: {
+                fundingRate,
+              },
+              appliedTime,
+              ts,
+              oraclePrice: contract.oraclePrice,
+            })
+          })
+          .filter(Boolean) as PerpEvent[])
     const perUserEvents = [...perUserFundingEvents, ...adlEvents]
 
-    await payAdlSettlements(
+    if (fundingCloses.length)
+      await payPerpSettlements(
+        pgTrans,
+        contractId,
+        contract.oraclePrice,
+        fundingCloses,
+        'funding'
+      )
+
+    await payPerpSettlements(
       pgTrans,
       contractId,
       contract.oraclePrice,
@@ -2871,6 +3001,8 @@ export const runFunding = async (
 
     return {
       fundingEvent,
+      fundingLiquidations,
+      fundingCloses,
       adlAdjusted,
       adlSettled: fundingResult.settled,
     }
@@ -2999,7 +3131,12 @@ export const resolvePerp = async (
     ]
 
     let runningState = applied.finalState
-    await payAdlSettlements(pgTrans, contractId, finalPrice, applied.adlSettled)
+    await payPerpSettlements(
+      pgTrans,
+      contractId,
+      finalPrice,
+      applied.adlSettled
+    )
     for (const p of applied.finalState.positions) {
       if (p.size <= 0) continue
       const res = closePositionMath(runningState, p, finalPrice)
@@ -3094,8 +3231,7 @@ export const resolvePerp = async (
       poolLong: 0,
       poolShort: 0,
       // Resolution settles every open position.
-      openInterestLong: 0,
-      openInterestShort: 0,
+      ...openInterestPatch([]),
       oraclePrice: finalPrice,
       oraclePriceTime: oracleTs,
       oracleSourceTime: oracleSourceTime ?? null,

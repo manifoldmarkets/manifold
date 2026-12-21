@@ -11,6 +11,7 @@ import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { runTxnOutsideBetQueue } from 'shared/txn/run-txn'
 import { getContract } from 'shared/utils'
 import { addPerpPoolSubsidy } from './engine'
+import { getPerpLaunchCreatorId } from './launch-manifest'
 import { setPerpConfig } from './manage-config'
 import { addManagedPerpSubsidy } from './manage-subsidy'
 import { requirePerpManager } from './management-auth'
@@ -44,14 +45,24 @@ jest.mock('./queries', () => ({
 }))
 
 const mnx = 'mnx-test'
+const house = getPerpLaunchCreatorId(ENV)
+// The older tests sign in as adminIds[0] (the house account itself in PROD)
+// and read adminBalance. This admin is neither, and has its own balance, so
+// the house paying is distinguishable from the signed-in manager paying.
+const admin = ENV_CONFIG.adminIds.find(
+  (id) => id !== house && id !== ENV_CONFIG.adminIds[0]
+)!
 const ids = { ...MNX_CREATOR_IDS }
 let contract: PerpContract
 let balance: number
 let adminBalance: number
-let mnxAccountData: {
+let otherAdminBalance: number
+type AccountData = {
   userDeleted?: boolean
   isBannedFromPosting?: boolean
 } | null
+let mnxAccountData: AccountData
+let houseAccountData: AccountData
 let ledger: number
 let receipts: { fromId: string; amount: number; side: string; key: string }[]
 let locked: boolean
@@ -67,7 +78,9 @@ beforeEach(() => {
   MNX_CREATOR_IDS[ENV] = mnx
   balance = 1000
   adminBalance = 1000
+  otherAdminBalance = 1000
   mnxAccountData = {}
+  houseAccountData = {}
   ledger = 200
   receipts = []
   locked = false
@@ -128,12 +141,23 @@ beforeEach(() => {
         return convert ? convert(row) : row
       }
       if (query.includes('from users')) {
-        if (values[0] === mnx && mnxAccountData === null) return null
+        const data =
+          values[0] === mnx
+            ? mnxAccountData
+            : values[0] === house
+            ? houseAccountData
+            : {}
+        if (data === null) return null
         const row = {
           id: values[0],
           username: values[0] === mnx ? 'RenamedMNX' : 'Admin',
-          balance: values[0] === mnx ? balance : adminBalance,
-          data: values[0] === mnx ? mnxAccountData : {},
+          balance:
+            values[0] === mnx
+              ? balance
+              : values[0] === admin
+              ? otherAdminBalance
+              : adminBalance,
+          data,
         }
         return convert ? convert(row) : row
       }
@@ -147,6 +171,7 @@ beforeEach(() => {
   jest.mocked(runTxnOutsideBetQueue).mockImplementation(async (_tx, txn) => {
     expect(locked).toBe(true)
     if (txn.fromId === mnx) balance -= txn.amount
+    else if (txn.fromId === admin) otherAdminBalance -= txn.amount
     else adminBalance -= txn.amount
     ledger += txn.amount
     receipts.push({
@@ -261,6 +286,108 @@ it('preserves personal funding for existing non-dashboard subsidy callers', asyn
   expect(adminBalance).toBe(900)
 })
 
+const creatorSubsidyRequest = {
+  ...mnxSubsidyRequest,
+  fundingAccount: 'creator' as const,
+}
+const pinned = (expectedFunderId: string) => ({
+  ...creatorSubsidyRequest,
+  expectedFunderId,
+})
+
+it('debits the house creator, not the admin, for a house market, including on retry', async () => {
+  contract = { ...contract, creatorId: house, oracleFeedId: 'btc-usd' }
+  await expect(
+    addManagedPerpSubsidy(pinned(house), admin)
+  ).resolves.toMatchObject({ funderId: house, poolLong: 150, poolShort: 150 })
+  await expect(
+    addManagedPerpSubsidy(pinned(house), admin)
+  ).resolves.toMatchObject({ replayed: true })
+  expect(receipts).toEqual([
+    { fromId: house, amount: 100, side: 'both', key: 'abcdefghjk' },
+  ])
+  // adminBalance is the house's here (see `admin` above).
+  expect(adminBalance).toBe(900)
+  expect(otherAdminBalance).toBe(1000)
+  expect(balance).toBe(1000)
+})
+
+it('refuses a creator-funded retry once a different account would pay', async () => {
+  contract = { ...contract, creatorId: house, oracleFeedId: 'btc-usd' }
+  const reviewed = pinned(house)
+  await addManagedPerpSubsidy(reviewed, admin)
+  // Ownership moves to MNX before the operator retries the lost response.
+  contract = { ...contract, creatorId: mnx, oracleFeedId: 'mnx-openai-mark' }
+  await expect(addManagedPerpSubsidy(reviewed, admin)).rejects.toThrow(
+    'paying for this market changed'
+  )
+  expect(receipts.map((r) => r.fromId)).toEqual([house])
+  expect(balance).toBe(1000)
+})
+
+it('spends MNX funds as the creator only on MNX-owned MNX markets', async () => {
+  await expect(
+    addManagedPerpSubsidy(pinned(mnx), admin)
+  ).resolves.toMatchObject({ funderId: mnx })
+  expect(balance).toBe(900)
+  contract = { ...contract, oracleFeedId: 'btc-usd' }
+  await expect(
+    addManagedPerpSubsidy(
+      { ...pinned(mnx), idempotencyKey: 'bcdefghjkm' },
+      admin
+    )
+  ).rejects.toThrow('MNX-owned MNX markets')
+  expect(runTxnOutsideBetQueue).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  [
+    'an account that is not a perp creator',
+    'personal-admin',
+    {},
+    'perp creator account',
+  ],
+  [
+    'a deleted house account',
+    house,
+    { userDeleted: true },
+    'active and unbanned',
+  ],
+  [
+    'a banned house account',
+    house,
+    { isBannedFromPosting: true },
+    'active and unbanned',
+  ],
+] as const)(
+  'refuses creator funding from %s',
+  async (_, creatorId, data, message) => {
+    contract = { ...contract, creatorId, oracleFeedId: 'btc-usd' }
+    houseAccountData = data
+    await expect(
+      addManagedPerpSubsidy(pinned(creatorId), admin)
+    ).rejects.toThrow(message)
+    expect(locked).toBe(true)
+    expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
+  }
+)
+
+it('never lets the MNX account spend house funds as the creator', async () => {
+  contract = { ...contract, creatorId: house, oracleFeedId: 'btc-usd' }
+  await expect(addManagedPerpSubsidy(pinned(house), mnx)).rejects.toThrow(
+    'Only admins'
+  )
+  expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
+})
+
+it('refuses creator funding that does not name the payer it reviewed', async () => {
+  contract = { ...contract, creatorId: house, oracleFeedId: 'btc-usd' }
+  await expect(
+    addManagedPerpSubsidy(creatorSubsidyRequest, admin)
+  ).rejects.toThrow('expected payer')
+  expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
+})
+
 it('funds both sides in one transaction and debits the combined cost exactly once', async () => {
   expect(
     await addPerpPoolSubsidy('c1', mnx, 'both', 50, options)
@@ -339,11 +466,13 @@ it('updates the partner rules with an audit record inside the same transaction',
       takerFeeApiBps: 20,
       fundingSensitivity: 2,
       expectedConfig,
+      expectedConfigRevision: 0,
     },
     mnx
   )
   expect(result.takerFeeApiBps).toBe(20)
   expect(result.fundingSensitivity).toBe(2)
+  expect(result.perpConfigRevision).toBe(1)
   expect(tx.none).toHaveBeenCalledWith(
     expect.stringContaining('insert into contract_edits'),
     expect.arrayContaining(['c1', mnx])
@@ -355,10 +484,127 @@ it('updates the partner rules with an audit record inside the same transaction',
       takerFeeApiBps: 20,
       fundingSensitivity: 2,
       expectedConfig,
+      expectedConfigRevision: 0,
     },
     mnx
   )
   expect(tx.none).toHaveBeenCalledTimes(1)
+  expect(contract.perpConfigRevision).toBe(1)
+})
+
+it('rejects a lost-response retry after another operator reverts the edit', async () => {
+  const request = {
+    contractId: 'c1',
+    maxLeverage: 5,
+    expectedConfig: getPerpConfig(contract),
+    expectedConfigRevision: 0,
+  }
+  await setPerpConfig(request, mnx)
+  await setPerpConfig(
+    { contractId: 'c1', maxLeverage: 3, expectedConfigRevision: 1 },
+    ENV_CONFIG.adminIds[0]
+  )
+  expect(getPerpConfig(contract)).toEqual(request.expectedConfig)
+  await expect(setPerpConfig(request, mnx)).rejects.toMatchObject({
+    code: 409,
+    message: expect.stringContaining('Market rules changed since this preview'),
+  })
+  expect(contract).toMatchObject({ maxLeverage: 3, perpConfigRevision: 2 })
+  expect(tx.none).toHaveBeenCalledTimes(2)
+})
+
+it('only applies the first of two different edits previewed at the same revision', async () => {
+  const preview = { contractId: 'c1', expectedConfigRevision: 0 }
+  const before = contract
+  await setPerpConfig({ ...preview, maxLeverage: 5 }, mnx)
+  // Both operators saw the same unlocked row. Only the locked read sees
+  // the first write when the second operator gets the lock.
+  jest.mocked(getContract).mockResolvedValueOnce(before)
+  locked = false
+  await expect(
+    setPerpConfig({ ...preview, fundingSensitivity: 2 }, ENV_CONFIG.adminIds[0])
+  ).rejects.toMatchObject({ code: 409 })
+  expect(contract).toMatchObject({
+    maxLeverage: 5,
+    fundingSensitivity: 1,
+    perpConfigRevision: 1,
+  })
+  expect(tx.none).toHaveBeenCalledTimes(1)
+})
+
+it('requires a cap in the same write for either funding switch', async () => {
+  for (const fundingBasis of ['notional', 'margin'] as const) {
+    contract.fundingBasis = fundingBasis === 'margin' ? 'notional' : undefined
+    await expect(
+      setPerpConfig({ contractId: 'c1', fundingBasis }, mnx)
+    ).rejects.toMatchObject({
+      code: 400,
+      message: expect.stringContaining('funding cap'),
+    })
+  }
+  expect(tx.none).not.toHaveBeenCalled()
+  expect(tx.any).not.toHaveBeenCalled()
+})
+
+it('stamps an explicit margin default without marking a switch', async () => {
+  const request = { contractId: 'c1', fundingBasis: 'margin' as const }
+  await setPerpConfig(request, mnx)
+  await setPerpConfig(request, mnx)
+  expect(contract.fundingBasis).toBe('margin')
+  expect(contract.fundingBasisTime).toBeUndefined()
+  expect(contract.fundingBasisChanges).toBeUndefined()
+  expect(contract.perpConfigRevision).toBe(1)
+  expect(tx.none).toHaveBeenCalledTimes(1)
+})
+
+it('backfills units under lock once and rejects a stale basis on a cap edit', async () => {
+  const expectedConfig = getPerpConfig(contract)
+  const request = {
+    contractId: 'c1',
+    fundingBasis: 'notional' as const,
+    maxFundingRate: 0.0001,
+    expectedConfig,
+  }
+  jest.mocked(tx.any).mockImplementationOnce(async () => {
+    expect(locked).toBe(true)
+    return [
+      { direction: 'long', size: 100, entry_price: 25 },
+      { direction: 'short', size: 120, entry_price: 10 },
+    ]
+  })
+  const result = await setPerpConfig(request, mnx)
+  expect(tx.any).toHaveBeenCalledWith('positions:c1')
+  expect(result).toMatchObject({
+    fundingBasis: 'notional',
+    maxFundingRate: 0.0001,
+    fundingBasisTime: expect.any(Number),
+    openUnitsLong: 4,
+    openUnitsShort: 12,
+  })
+  await setPerpConfig(request, mnx)
+  expect(tx.any).toHaveBeenCalledTimes(1)
+  expect(contract.fundingBasisChanges).toEqual([
+    { time: result.fundingBasisTime, basis: 'notional' },
+  ])
+  await expect(
+    setPerpConfig(
+      {
+        contractId: 'c1',
+        maxFundingRate: 0.002,
+        expectedConfig: { fundingBasis: 'margin' },
+      },
+      mnx
+    )
+  ).rejects.toMatchObject({ code: 409 })
+  expect(tx.none).toHaveBeenCalledTimes(1)
+  const reverted = await setPerpConfig(
+    { contractId: 'c1', fundingBasis: 'margin', maxFundingRate: 0.002 },
+    mnx
+  )
+  expect(reverted.fundingBasisChanges).toEqual([
+    { time: result.fundingBasisTime, basis: 'notional' },
+    { time: reverted.fundingBasisTime, basis: 'margin' },
+  ])
 })
 
 it('refuses a stale preview without overwriting another operator', async () => {

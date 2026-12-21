@@ -755,3 +755,158 @@ describe('calculatePerpProfitSince', () => {
     ])
   })
 })
+
+describe('notional funding replay', () => {
+  const funding = (costBasisDelta: number, id = 1) =>
+    event({
+      id,
+      eventType: 'funding',
+      appliedTime: NOW,
+      costBasisDelta,
+      data: { basis: 'notional' },
+    })
+  it.each([-12, 12])(
+    'reverses a margin-only change of %s without changing exposure',
+    (delta) => {
+      const result = calculatePerpMetricPeriods({
+        currentPositions: [position({ costBasis: 100 + delta })],
+        events: [funding(delta)],
+        currentPrice: 110,
+        periods: periods(100),
+      })
+      expect(result?.from.day).toMatchObject({
+        prevValue: 100,
+        value: 200 + delta,
+        profit: 100 + delta,
+        invested: 100,
+      })
+    }
+  )
+
+  it.each([10, 100])(
+    'replays a charge of %s and subsequent funding liquidation as one loss',
+    (charge) => {
+      const result = calculatePerpMetricPeriods({
+        currentPositions: [],
+        events: [
+          funding(-charge),
+          event({
+            id: 2,
+            eventType: 'liquidation',
+            appliedTime: NOW,
+            sizeDelta: -1000,
+            costBasisDelta: -(100 - charge),
+            originalCostBasisDelta: -100,
+            data: { reason: 'funding', entryPrice: 100, payout: 0 },
+          }),
+        ],
+        currentPrice: charge === 100 ? 100 : 91,
+        periods: periods(100),
+      })
+      expect(result?.from.week).toMatchObject({
+        prevValue: 100,
+        value: 0,
+        profit: -100,
+        invested: 100,
+      })
+    }
+  )
+
+  it('counts only the net payout on a funding close', () => {
+    const result = calculatePerpMetricPeriods({
+      currentPositions: [],
+      events: [
+        event({
+          id: 1,
+          eventType: 'close',
+          appliedTime: NOW,
+          sizeDelta: -1000,
+          costBasisDelta: -10,
+          originalCostBasisDelta: -10,
+          data: {
+            reason: 'funding',
+            entryPrice: 100,
+            closePrice: 120,
+            payout: 198,
+            fundingCharge: 12,
+          },
+        }),
+      ],
+      currentPrice: 120,
+      periods: periods(120, 100),
+    })
+    expect(result?.from.day).toMatchObject({
+      prevValue: 210,
+      value: 0,
+      profit: -12,
+    })
+    expect(result?.from.week).toMatchObject({
+      prevValue: 10,
+      value: 0,
+      profit: 188,
+    })
+  })
+
+  it('reconstructs both sides of the switch from margin to notional funding', () => {
+    const result = calculatePerpMetricPeriods({
+      currentPositions: [position({ size: 900, costBasis: 110 })],
+      events: [
+        event({
+          id: 1,
+          eventType: 'funding',
+          appliedTime: NOW - 2 * DAY_MS,
+          sizeDelta: -100,
+          costBasisDelta: -10,
+        }),
+        funding(20, 2),
+      ],
+      currentPrice: 110,
+      periods: periods(110, 100),
+    })
+    expect(result?.from.day).toMatchObject({
+      prevValue: 180,
+      value: 200,
+      profit: 20,
+    })
+    expect(result?.from.month).toMatchObject({
+      prevValue: 100,
+      value: 200,
+      profit: 100,
+    })
+  })
+
+  it('rejects inconsistent signs, original margin changes and unpaired zero-margin exits', () => {
+    for (const change of [
+      { sizeDelta: -1 },
+      { originalCostBasisDelta: 1 },
+      { sizeDelta: 1000 },
+    ]) {
+      expect(
+        calculatePerpMetricPeriods({
+          currentPositions: [position()],
+          events: [{ ...funding(10), ...change }],
+          currentPrice: 100,
+          periods: periods(100),
+        })
+      ).toBeUndefined()
+    }
+    expect(
+      calculatePerpMetricPeriods({
+        currentPositions: [],
+        events: [
+          event({
+            id: 1,
+            eventType: 'liquidation',
+            appliedTime: NOW,
+            sizeDelta: -1000,
+            costBasisDelta: 0,
+            originalCostBasisDelta: -100,
+            data: { reason: 'funding', entryPrice: 100, payout: 0 },
+          }),
+        ],
+        currentPrice: 100,
+        periods: periods(100),
+      })
+    ).toBeUndefined()
+  })
+})

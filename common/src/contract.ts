@@ -1,3 +1,4 @@
+import type { PerpFundingBasis } from './perps/funding'
 import type { OracleFeedHealth } from './perps/oracle-health'
 import { JSONContent } from '@tiptap/core'
 import type { OgCardProps } from './contract-seo'
@@ -318,7 +319,12 @@ export type Stonk = {
 export type Perp = {
   outcomeType: 'PERP'
   maxLeverage: number // ℓ_max
-  maxFundingRate: number // f_max per period
+  // The per-period cap applies to the configured basis. Legacy markets use margin.
+  maxFundingRate: number
+  fundingBasis?: PerpFundingBasis
+  fundingBasisTime?: number // Time of the last basis change in milliseconds.
+  fundingBasisChanges?: { time: number; basis: PerpFundingBasis }[]
+  perpConfigRevision?: number // Starts at zero. Only applied rule edits advance it.
   fundingSensitivity: number // k
   maxOraclePriceAgeMs: number // block trades if feed stale
   // Taker fee in basis points of NOTIONAL, charged when opening or adding
@@ -372,6 +378,9 @@ export type PerpMechanism = {
   // zero exposure (see getPerpFundingRate).
   openInterestLong?: number
   openInterestShort?: number
+  // The mark cancels in the imbalance ratio, so these survive price-only ticks.
+  openUnitsLong?: number
+  openUnitsShort?: number
   oracleFeedId: string // free-text; matches oracle_prices.feed_id
   oraclePrice: number // last applied P
   oraclePriceTime?: number // ts of last applied P

@@ -153,6 +153,13 @@ const reverseEvent = (
   }
 
   const isFullExit = afterSize === 0 && beforeSize > 0
+  // At the entry price a capped charge can use the entire margin. Only the
+  // temporary row between that charge and its liquidation may have zero basis.
+  const exhaustedByFunding =
+    event.eventType === 'liquidation' &&
+    event.data?.reason === 'funding' &&
+    costBasisDelta <= 0 &&
+    beforeCostBasis === 0
   switch (event.eventType) {
     case 'open':
       if (
@@ -193,7 +200,7 @@ const reverseEvent = (
       // Never partial: liquidation forfeits the whole position's margin.
       if (
         sizeDelta >= 0 ||
-        costBasisDelta >= 0 ||
+        (costBasisDelta >= 0 && !exhaustedByFunding) ||
         originalCostBasisDelta >= 0 ||
         !isFullExit
       ) {
@@ -205,7 +212,7 @@ const reverseEvent = (
         originalCostBasisDelta !== 0 ||
         beforeSize <= 0 ||
         afterSize <= 0 ||
-        Math.sign(sizeDelta) !== Math.sign(costBasisDelta)
+        (sizeDelta !== 0 && Math.sign(sizeDelta) !== Math.sign(costBasisDelta))
       ) {
         return undefined
       }
@@ -251,7 +258,11 @@ const reverseEvent = (
     delete positions[event.direction]
     return { cashDeposited, payout }
   }
-  if (beforeCostBasis <= 0 || beforeOriginalCostBasis <= 0) return undefined
+  if (
+    (!exhaustedByFunding && beforeCostBasis <= 0) ||
+    beforeOriginalCostBasis <= 0
+  )
+    return undefined
 
   let entryPrice: number | undefined
   if (event.eventType === 'add') {
@@ -307,12 +318,19 @@ const reverseToCutoff = (
   }
   for (const event of events) {
     if (event.appliedTime < cutoff) continue
+    if (
+      event.direction &&
+      state.positions[event.direction]?.costBasis === 0 &&
+      event.eventType !== 'funding'
+    )
+      return undefined
     const reversed = reverseEvent(state.positions, event)
     if (!reversed) return undefined
     state.cashDeposited += reversed.cashDeposited
     state.payouts += reversed.payout
   }
   if (
+    Object.values(state.positions).some((p) => p.costBasis <= 0) ||
     !Number.isFinite(state.cashDeposited) ||
     !Number.isFinite(state.payouts)
   ) {

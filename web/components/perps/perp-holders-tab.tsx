@@ -5,12 +5,20 @@ import clsx from 'clsx'
 import { orderBy, sumBy } from 'lodash'
 import { useEffect } from 'react'
 import { PerpContract } from 'common/contract'
+import { getPerpOpenUnits } from 'common/perps/amm'
+import {
+  displayedOpenInterest,
+  displayedPositionSize,
+  fundingBasisLabel,
+  fundingDirectionLabel,
+} from 'common/perps/funding-display'
 import { getUserFacingPnl } from 'common/perps/pnl'
 import { PerpPosition } from 'common/perps/position'
 import { inferPriceDecimals } from 'common/perps/format'
 import {
   fundingPeriodUnit,
   getFundingPeriodMs,
+  getPerpFundingBasis,
   getPerpFundingRate,
 } from 'common/perps/funding'
 import {
@@ -82,10 +90,7 @@ export const PerpHoldersTab = (props: {
   const longs = holders.filter((h) => h.direction === 'long')
   const shorts = holders.filter((h) => h.direction === 'short')
 
-  // `size` is the position's notional (q = margin × leverage), so summing it
-  // per side is the market's open interest — the same quantity funding is
-  // now derived from. Computed from the rows on screen rather than the
-  // contract's denormalized copy so the header always agrees with the list.
+  // Compute the bar and funding rate from the same rows on screen.
   //
   // Rows that failed row-level sanity are excluded from the LIST (nothing can
   // safely render them) but must still count toward these SUMS:
@@ -94,23 +99,31 @@ export const PerpHoldersTab = (props: {
   // flip the summary to "longs only, so no funding is flowing" on a market
   // that does have shorts.
   const exposure = [...holders, ...unsound.filter((h) => h.size > 0)]
-  const longNotional = sumBy(
-    exposure.filter((h) => h.direction === 'long'),
-    (h) => h.size
-  )
-  const shortNotional = sumBy(
-    exposure.filter((h) => h.direction === 'short'),
-    (h) => h.size
-  )
+  const units = getPerpOpenUnits(exposure)
+  const book = {
+    ...contract,
+    openUnitsLong: units.long,
+    openUnitsShort: units.short,
+    openInterestLong: sumBy(exposure, (h) =>
+      h.direction === 'long' ? h.size : 0
+    ),
+    openInterestShort: sumBy(exposure, (h) =>
+      h.direction === 'short' ? h.size : 0
+    ),
+  }
+  const margin = (h: Holder) =>
+    getPerpFundingBasis(contract) === 'notional'
+      ? h.costBasis
+      : h.originalCostBasis
 
   // Sorters are descending "most interesting first" except liquidation
   // distance, where the nearest position is the interesting one.
   const sortValue = (h: Holder) => {
     switch (sortKey) {
       case 'exposure':
-        return h.size
+        return displayedPositionSize(contract, h)
       case 'margin':
-        return h.originalCostBasis
+        return margin(h)
       case 'leverage':
         return h.leverage
       case 'liquidation':
@@ -130,11 +143,9 @@ export const PerpHoldersTab = (props: {
   return (
     <Col className="gap-3">
       <PerpHoldersSummary
-        contract={contract}
-        longNotional={longNotional}
-        shortNotional={shortNotional}
-        longMargin={sumBy(longs, (h) => h.originalCostBasis)}
-        shortMargin={sumBy(shorts, (h) => h.originalCostBasis)}
+        contract={book}
+        longMargin={sumBy(longs, margin)}
+        shortMargin={sumBy(shorts, margin)}
         longCount={longs.length}
         shortCount={shorts.length}
       />
@@ -172,6 +183,8 @@ export const PerpHoldersTab = (props: {
           </Row>
           {sortHolders(longs).map((h) => (
             <HolderRow
+              exposure={displayedPositionSize(contract, h)}
+              margin={margin(h)}
               feedId={contract.oracleFeedId}
               key={h.userId + h.direction}
               holder={h}
@@ -191,6 +204,8 @@ export const PerpHoldersTab = (props: {
           </Row>
           {sortHolders(shorts).map((h) => (
             <HolderRow
+              exposure={displayedPositionSize(contract, h)}
+              margin={margin(h)}
               feedId={contract.oracleFeedId}
               key={h.userId + h.direction}
               holder={h}
@@ -214,32 +229,23 @@ export const PerpHoldersTab = (props: {
  */
 const PerpHoldersSummary = (props: {
   contract: PerpContract
-  longNotional: number
-  shortNotional: number
   longMargin: number
   shortMargin: number
   longCount: number
   shortCount: number
 }) => {
-  const {
-    contract,
-    longNotional,
-    shortNotional,
-    longMargin,
-    shortMargin,
-    longCount,
-    shortCount,
-  } = props
-  const total = longNotional + shortNotional
+  const { contract, longMargin, shortMargin, longCount, shortCount } = props
+  const { long: longNotional, short: shortNotional } =
+    displayedOpenInterest(contract)
+  const basis = getPerpFundingBasis(contract)
+  const total = Number.isFinite(longNotional + shortNotional)
+    ? longNotional + shortNotional
+    : 0
   const longShare = total > 0 ? longNotional / total : 0.5
 
   // Live rate off the same open interest shown here, so the bar and the
   // funding direction can't tell different stories.
-  const fundingRate = getPerpFundingRate({
-    ...contract,
-    openInterestLong: longNotional,
-    openInterestShort: shortNotional,
-  })
+  const fundingRate = getPerpFundingRate(contract)
   const fundingUnit = fundingPeriodUnit(getFundingPeriodMs(contract))
 
   return (
@@ -286,7 +292,11 @@ const PerpHoldersSummary = (props: {
 
       <Row className="text-ink-500 flex-wrap gap-x-1.5 text-xs">
         <Tooltip
-          text="Open interest: the notional each side is carrying (margin × leverage) — what the market is actually long or short, which is what funding is priced off."
+          text={
+            basis === 'notional'
+              ? 'Open positions valued at the current oracle price.'
+              : 'Total position size at entry. The imbalance sets the funding rate.'
+          }
           className="underline decoration-dotted underline-offset-2"
         >
           {formatMoney(total)} open interest
@@ -304,9 +314,12 @@ const PerpHoldersSummary = (props: {
               } only, so no funding is flowing`
             : fundingRate === 0
             ? 'sides balanced, no funding flowing'
-            : `${(longShare * 100).toFixed(0)}% long · ${
-                fundingRate > 0 ? 'longs pay shorts' : 'shorts pay longs'
-              } ${Math.abs(fundingRate * 100).toFixed(3)}%/${fundingUnit}`}
+            : `${(longShare * 100).toFixed(0)}% long · ${fundingDirectionLabel(
+                fundingRate,
+                basis
+              )} ${Math.abs(fundingRate * 100).toFixed(
+                3
+              )}%/${fundingUnit} of ${fundingBasisLabel(basis)}`}
         </span>
       </Row>
     </Col>
@@ -327,6 +340,8 @@ const getUserFacingPnlForHolder = (
   )
 
 const HolderRow = (props: {
+  exposure: number
+  margin: number
   feedId: string
   holder: Holder
   oraclePrice: number
@@ -362,10 +377,11 @@ const HolderRow = (props: {
             {formatMoneyPrecise(pnl)}
           </span>
           <span className="text-ink-500 text-xs">
-            {formatMoney(holder.size)} notional · {holder.leverage.toFixed(2)}×
+            {formatMoney(props.exposure)} notional ·{' '}
+            {holder.leverage.toFixed(2)}×
           </span>
           <span className="text-ink-500 text-xs">
-            {formatMoney(holder.originalCostBasis)} margin · liq{' '}
+            {formatMoney(props.margin)} margin · liq{' '}
             {formatOraclePrice(
               props.feedId,
               holder.liquidationPrice,

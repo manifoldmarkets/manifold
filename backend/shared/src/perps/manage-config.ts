@@ -1,10 +1,24 @@
-import { getPerpConfig, PerpConfigPatch } from 'common/perps/management'
+import { getPerpOpenUnits } from 'common/perps/amm'
+import {
+  getFundingBasisChanges,
+  getPerpFundingBasis,
+} from 'common/perps/funding'
+import {
+  getPerpConfig,
+  getPerpConfigRevision,
+  PerpConfigPatch,
+} from 'common/perps/management'
 import { PerpContract } from 'common/contract'
 import { convertContract } from 'common/supabase/contracts'
 import { removeUndefinedProps } from 'common/util/object'
 import { getMinTradingMarkAgeMs, getOracleFeed } from 'shared/oracle-feeds'
 import { requirePerpManager } from 'shared/perps/management-auth'
-import { advisoryLockQuery, mergeContractDataQuery } from 'shared/perps/queries'
+import {
+  advisoryLockQuery,
+  mergeContractDataQuery,
+  rowToPosition,
+  selectPositionsForUpdateQuery,
+} from 'shared/perps/queries'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { getContract } from 'shared/utils'
@@ -12,7 +26,8 @@ import { APIError } from 'common/api/utils'
 import type { ValidatedAPIParams } from 'common/api/schema'
 
 // Config edits serialize with trades, funding, and settlement. Fees apply to
-// subsequent opens/adds; funding changes apply to the next funding event.
+// subsequent opens/adds. The next funding event uses the basis and cap in
+// effect when it runs, including for positions opened before the change.
 // Lower leverage caps grandfather existing positions. The leverage cap is
 // Manifold's own setting: on an MNX feed it may exceed the leverage MNX
 // offers, so changing it never consults the provider. Freshness gates affect
@@ -21,7 +36,13 @@ export const setPerpConfig = async (
   body: ValidatedAPIParams<'update-perp-config'>,
   userId: string
 ): Promise<PerpContract> => {
-  const { contractId, expectedConfig, expectedManagerId, ...fields } = body
+  const {
+    contractId,
+    expectedConfig,
+    expectedConfigRevision,
+    expectedManagerId,
+    ...fields
+  } = body
   if (expectedManagerId !== undefined && expectedManagerId !== userId)
     throw new APIError(
       409,
@@ -56,14 +77,29 @@ export const setPerpConfig = async (
     // field, or the market keeps failing closed (or follows a later default
     // change) while the dashboard reports success.
     if (keys.every((key) => patch[key] === contract[key])) return contract
+    // Values can match the preview again after a later edit and revert.
+    const revision = getPerpConfigRevision(contract)
     const current = getPerpConfig(contract)
-    for (const [key, value] of Object.entries(expectedConfig ?? {})) {
-      if (value !== undefined && current[key as keyof typeof current] !== value)
-        throw new APIError(
-          409,
-          'Market rules changed since this preview. Refresh and review again.'
-        )
-    }
+    if (
+      (expectedConfigRevision !== undefined &&
+        expectedConfigRevision !== revision) ||
+      Object.entries(expectedConfig ?? {}).some(
+        ([key, value]) =>
+          value !== undefined && current[key as keyof typeof current] !== value
+      )
+    )
+      throw new APIError(
+        409,
+        'Market rules changed since this preview. Refresh and review again.'
+      )
+    const changingBasis =
+      patch.fundingBasis !== undefined &&
+      patch.fundingBasis !== getPerpFundingBasis(contract)
+    if (changingBasis && patch.maxFundingRate === undefined)
+      throw new APIError(
+        400,
+        'Changing how funding is charged needs a new funding cap in the same change.'
+      )
     if (patch.maxOraclePriceAgeMs !== undefined) {
       const feed = getOracleFeed(contract.oracleFeedId)
       if (!feed) throw new APIError(400, 'Unknown oracle feed')
@@ -74,7 +110,25 @@ export const setPerpConfig = async (
           `Oracle age must be at least ${min / 1000} seconds for this feed.`
         )
     }
-    const changes = { ...patch, lastUpdatedTime: Date.now() }
+    const now = Date.now()
+    const changes: Partial<PerpContract> = {
+      ...patch,
+      perpConfigRevision: revision + 1,
+      lastUpdatedTime: now,
+    }
+    if (changingBasis && patch.fundingBasis !== undefined) {
+      changes.fundingBasisTime = now
+      changes.fundingBasisChanges = [
+        ...getFundingBasisChanges(contract),
+        { time: now, basis: patch.fundingBasis },
+      ]
+      if (patch.fundingBasis === 'notional') {
+        const rows = await tx.any(selectPositionsForUpdateQuery(contractId))
+        const units = getPerpOpenUnits(rows.map(rowToPosition))
+        changes.openUnitsLong = units.long
+        changes.openUnitsShort = units.short
+      }
+    }
     await tx.one(mergeContractDataQuery(contractId, changes))
     // Audit is committed with the edit, so a post-response failure cannot lose it.
     await tx.none(

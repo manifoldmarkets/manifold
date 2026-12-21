@@ -102,6 +102,12 @@ export const ActivityCard = memo(function ActivityCard(props: {
   // Filter items to show (exclude replies from main list)
   const displayItems = orderBy(
     items.filter((item) => {
+      if (
+        item.type === 'perp' &&
+        'reason' in item.data &&
+        item.data.reason === 'funding'
+      )
+        return false
       if (item.type === 'comment') {
         const comment = item.data
         return !comment.replyToCommentId
