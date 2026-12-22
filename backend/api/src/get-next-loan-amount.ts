@@ -110,6 +110,7 @@ export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
 
   // Calculate free loan available
   const eligibleMetrics = metrics.filter((m) => {
+    if (m.idsMatch === false) return false
     const contract = contractsById[m.contractId]
     if (!contract) return false
     if (contract.token !== 'MANA') return false

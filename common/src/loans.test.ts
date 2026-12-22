@@ -787,6 +787,15 @@ describe('getMarginLoanPositions', () => {
     expect(positions).toEqual([])
   })
 
+  it('leaves out a position whose ids do not match', () => {
+    const metric = metricOn('binary', null, { YES: 100 })
+    const [checked, mismatched] = [true, false].map((idsMatch) =>
+      getMarginLoanPositions([{ ...metric, idsMatch }], contracts)
+    )
+    expect(checked).toHaveLength(1)
+    expect(mismatched).toEqual([])
+  })
+
   it('makes no room from a price or shares that are not numbers', () => {
     const byId = { ...contracts, noPrice: binaryAt(NaN) } as unknown as Record<
       string,

@@ -7,8 +7,9 @@ jest.mock('shared/supabase/init', () => {
 })
 
 import { PGlite } from '@electric-sql/pglite'
-import { sortBy } from 'lodash'
+import { sortBy, sumBy } from 'lodash'
 import { claimFreeLoan } from 'api/claim-free-loan'
+import { getFreeLoanAvailable } from 'api/get-free-loan-available'
 import { getNextLoanAmount } from 'api/get-next-loan-amount'
 import { requestLoan } from 'api/request-loan'
 import { getDefaultMetric } from 'common/calculate-metrics'
@@ -435,29 +436,77 @@ describe('a market that resolves while a loan is being made', () => {
 })
 
 describe('recording a loan', () => {
-  // The columns have the ids that count, and data has a copy that nothing keeps
-  // right. By a wrong copy, the debt went to no row, or the position was
-  // left out along with what it owes.
+  // The debt is written by a position's columns, but collected by the copy of
+  // its ids in data when the market resolves. By a wrong copy, it could go to
+  // no row, be lost, or be taken from someone else.
   describe.each([
-    ["a position's answerId", 'user_contract_metrics', 'answerId'],
-    ["a position's contractId", 'user_contract_metrics', 'contractId'],
-    ["a market's id", 'contracts', 'id'],
-  ])('when the copy of %s is wrong', (_, table, id) => {
-    it.each(loans)('puts %s on the right positions', async (_, take) => {
-      for (const contractId of ['x', 'y']) {
-        await seedMarket(contractId)
-        await seedPosition(contractId, 1000)
-      }
-      await rows(`update ${table} set data = data || '{"${id}": "wrong"}'`)
+    ["copy of its answer's id is missing", 'a2', `data - 'answerId'`],
+    [
+      "copy of its answer's id is another position's",
+      'a2',
+      `data || '{"answerId": "a1"}'`,
+    ],
+    [
+      "copy of its answer's id is wrong",
+      'a2',
+      `data || '{"answerId": "none"}'`,
+    ],
+    [
+      'copy has an answer, on a binary market',
+      'y',
+      `data || '{"answerId": "none"}'`,
+    ],
+    [
+      "copy of its market's id is another position's",
+      'y',
+      `data || '{"contractId": "x"}'`,
+    ],
+    [
+      "copy of its market's id is wrong",
+      'y',
+      `data || '{"contractId": "none"}'`,
+    ],
+    [
+      "copy of its owner's id is someone else's",
+      'y',
+      `data || '{"userId": "someone else"}'`,
+    ],
+    ['data is empty', 'y', `'{}'`],
+  ])('a position whose %s', (_, key, data) => {
+    beforeEach(async () => {
+      await seedMarket('x')
+      await seedMarket('y')
+      await seedMarket('set', ['a1', 'a2'])
+      await seedPosition('x', 1000)
+      await seedPosition('y', 1000)
+      await seedPosition('set', 1000, { answerId: 'a1' })
+      await seedPosition('set', 1000, { answerId: 'a2' })
+      await rows(
+        `update user_contract_metrics set data = ${data}
+         where coalesce(answer_id, contract_id) = $1`,
+        [key]
+      )
+    })
 
+    it.each(loans)('takes none of %s', async (_, take) => {
       await take()
 
       const { balance, owed } = await getBooks()
       expect(balance).toBeGreaterThan(0)
-      expect(owed.map((o) => [o.key, o.free + o.margin])).toEqual([
-        ['x', balance / 2],
-        ['y', balance / 2],
-      ])
+      expect(owed.map((o) => o.key)).toEqual(
+        ['a1', 'a2', 'x', 'y'].filter((k) => k !== key)
+      )
+      expect(sumBy(owed, (o) => o.free + o.margin)).toBeCloseTo(balance, 9)
+    })
+
+    it('is not in the daily free loan on offer', async () => {
+      const limits = await getLimits()
+      const offer = await getFreeLoanAvailable({ userId: USER }, undefined, req)
+      await claim()
+
+      const { balance } = await getBooks()
+      expect(limits).toMatchObject({ freeLoanAvailable: balance })
+      expect(offer).toMatchObject({ available: balance })
     })
   })
 

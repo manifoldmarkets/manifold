@@ -472,6 +472,14 @@ export type ExactDebt = { exactDebt?: string }
 export type ExactProb = { exactProb?: string }
 
 /**
+ * Whether the copy of a position's ids in its data is right. A loan is written
+ * by the columns, but collected by that copy when the market resolves. Where
+ * the two disagree it could be lost, or taken from someone else, so no loan
+ * goes on such a position.
+ */
+export type CheckedIds = { idsMatch?: boolean }
+
+/**
  * Contracts keyed by id, with each multiple choice contract's answers
  * replaced by `answers`: the unresolved answers read from the answers table
  * for the positions being valued. The copy denormalized onto the contract
@@ -537,14 +545,17 @@ const getCollateralValue = (
  *
  * A position whose free or margin loan is negative or not finite is left
  * out: incrementLoanFieldsQuery floors each column at zero separately, so
- * netting a bad value against the other would record less debt than paid.
+ * netting a bad value against the other would record less debt than paid. A
+ * position whose ids don't match is left out too (see CheckedIds).
  */
 export const getMarginLoanPositions = (
-  metrics: (ContractMetric & ExactDebt)[],
+  metrics: (ContractMetric & ExactDebt & CheckedIds)[],
   contractsById: Record<string, Contract | undefined>
 ): MarginLoanPosition[] =>
   filterDefined(
     metrics.map((m) => {
+      if (m.idsMatch === false) return undefined
+
       const contract = contractsById[m.contractId]
       if (!contract || contract.isResolved || contract.token !== 'MANA') {
         return undefined

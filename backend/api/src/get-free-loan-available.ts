@@ -65,7 +65,9 @@ export const getFreeLoanAvailable: APIHandler<
 
   // Get all unresolved contract metrics and contracts
   const { metrics, contracts } =
-    await getUnresolvedContractMetricsContractsAnswers(pg, [userId])
+    await getUnresolvedContractMetricsContractsAnswers(pg, [userId], {
+      checkIds: true,
+    })
   const contractsById = keyBy(contracts, 'id')
 
   // Calculate portfolio value (net of loans).
@@ -112,6 +114,7 @@ export const getFreeLoanAvailable: APIHandler<
 
   // Filter to eligible MANA markets with positions
   const eligibleMetrics = metrics.filter((m) => {
+    if (m.idsMatch === false) return false
     const contract = contractsById[m.contractId]
     if (!contract) return false
     if (contract.token !== 'MANA') return false

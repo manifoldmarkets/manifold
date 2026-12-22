@@ -31,7 +31,7 @@ import { bulkInsert } from 'shared/supabase/utils'
 import { type User } from 'common/user'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { Answer } from 'common/answer'
-import { ExactDebt, ExactProb } from 'common/loans'
+import { CheckedIds, ExactDebt, ExactProb } from 'common/loans'
 import {
   renderSql,
   select,
@@ -252,9 +252,11 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     // the decimals the database holds, too. Leaves out answers whose
     // probability is missing or isn't from 0 to 1.
     exact?: boolean
+    // Says for each position whether the copy of its ids in data is right.
+    checkIds?: boolean
   } = {}
 ): Promise<{
-  metrics: (RankedContractMetric & ExactDebt)[]
+  metrics: (RankedContractMetric & ExactDebt & CheckedIds)[]
   contracts: MarketContract[]
   answers: (Answer & ExactProb)[]
   updatedMetricsByContract: Dictionary<Omit<ContractMetric, 'id'>[]>
@@ -269,16 +271,22 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
   ]
   const metricsSql = renderSql(
     select(
-      `ucm.data, ucm.contract_id, ucm.answer_id, ucm.loan, ucm.margin_loan, coalesce((c.data->'isRanked')::boolean, true) as is_ranked`
+      `ucm.data, ucm.loan, ucm.margin_loan, coalesce((c.data->'isRanked')::boolean, true) as is_ranked`
     ),
     options.exact && select('(ucm.loan + ucm.margin_loan)::text as exact_debt'),
+    options.checkIds &&
+      select(`(
+        ucm.data->>'userId' = ucm.user_id
+        and ucm.data->>'contractId' = ucm.contract_id
+        and ucm.data->>'answerId' is not distinct from ucm.answer_id
+      ) is true as ids_match`),
     from('user_contract_metrics ucm'),
     join('contracts as c on ucm.contract_id = c.id'),
     leftJoin('answers as a on ucm.answer_id = a.id'),
     ...sharedClauses
   )
   const contractsSql = renderSql(
-    select(`distinct on (c.id) c.id, ${prefixedContractColumnsToSelect}`),
+    select(`distinct on (c.id) ${prefixedContractColumnsToSelect}`),
     from('contracts as c'),
     join('user_contract_metrics ucm on ucm.contract_id = c.id'),
     leftJoin('answers as a on ucm.answer_id = a.id'),
@@ -312,20 +320,14 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     (r) =>
       ({
         ...r.data,
-        // Loans and repayments are written by these columns. A wrong copy in
-        // data would send them to another row, or to none.
-        contractId: r.contract_id,
-        answerId: r.answer_id,
         loan: r.loan ?? r.data.loan ?? 0,
         marginLoan: r.margin_loan ?? r.data.marginLoan ?? 0,
         isRanked: r.is_ranked,
         ...(options.exact && { exactDebt: r.exact_debt ?? undefined }),
-      } as RankedContractMetric & ExactDebt)
+        ...(options.checkIds && { idsMatch: r.ids_match }),
+      } as RankedContractMetric & ExactDebt & CheckedIds)
   )
-  const contracts = results[1].map((r) => ({
-    ...convertContract<MarketContract>(r),
-    id: r.id as string,
-  }))
+  const contracts = results[1].map<MarketContract>(convertContract)
   const loadedContractIds = new Set(contracts.map((c) => c.id))
   // Callers that run this on their own connection without oneSnapshot get
   // no snapshot guarantee, so never hand back a metric or answer whose
