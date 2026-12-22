@@ -1966,9 +1966,11 @@ export const API = (_apiTypeCheck = {
     visibility: 'undocumented',
     authed: true,
     props: z.object({
+      // Loans are made in whole millionths of a mana, so anything finer is
+      // dropped. `amount` in the reply is what was lent.
       amount: z.number().positive().finite(),
       // Lend up to `amount`, cut to the live limit instead of failing when
-      // the limit has dropped below it. `amount` in the reply is what was lent.
+      // the limit has dropped below it.
       clampToLimit: z.boolean().optional(),
       contractId: z.string().optional(),
       answerId: z.string().optional(),
@@ -3298,6 +3300,10 @@ export const API = (_apiTypeCheck = {
       freeLoanAvailable?: number
       canClaimFreeLoan?: boolean
       hasMarginLoanAccess?: boolean
+      // Room for margin loan under each eligible position's loan-to-value
+      // cap (request-loan rejects more), and that cap as a fraction
+      marginLoanCapacity?: number
+      maxPositionLoanToValue?: number
       // Equity-based calculation fields (equity = portfolioValue - loans)
       equity?: number
       portfolioValue?: number

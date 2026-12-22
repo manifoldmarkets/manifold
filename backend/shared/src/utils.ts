@@ -208,14 +208,16 @@ export const getContractAndMetricsAndLiquidities = async (
   const { id: contractId } = unresolvedContract
   const isMulti = isMultiCpmm(unresolvedContract)
   const sumsToOne = isMulti && unresolvedContract.shouldAnswersSumToOne
+  const metricColumns =
+    'user_id, contract_id, answer_id, data, margin_loan, loan'
   const metricsQuery = sumsToOne
     ? `
-     select data, margin_loan, loan from user_contract_metrics
+     select ${metricColumns} from user_contract_metrics
      where contract_id = $1 and
      answer_id is not null`
     : isMulti
     ? `
-    select data, margin_loan, loan from user_contract_metrics
+    select ${metricColumns} from user_contract_metrics
       where contract_id = $1
       and (answer_id = $2 or (
             -- Only get summary metric if they've bet on the answer
@@ -227,7 +229,7 @@ export const getContractAndMetricsAndLiquidities = async (
               )
             )
           )`
-    : `select data, margin_loan, loan from user_contract_metrics where contract_id = $1`
+    : `select ${metricColumns} from user_contract_metrics where contract_id = $1`
 
   const results = await pg.multi(
     `select ${contractColumnsToSelect} from contracts where id = $1;
@@ -248,6 +250,14 @@ export const getContractAndMetricsAndLiquidities = async (
     (row) =>
       ({
         ...row.data,
+        // Loans were written by the columns. By a wrong copy of the ids in data
+        // they'd be collected from another position, or that one overwritten.
+        userId: row.user_id,
+        contractId: row.contract_id,
+        // Many rows without an answer have no such key in data. Leave it so. And
+        // don't give a binary position an answer: it's looked up without one.
+        ...((row.data.answerId ?? null) !== row.answer_id &&
+          (isMulti || row.answer_id === null) && { answerId: row.answer_id }),
         loan: row.loan ?? row.data.loan ?? 0,
         marginLoan: row.margin_loan ?? row.data.marginLoan ?? 0,
       } as ContractMetric)

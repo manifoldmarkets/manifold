@@ -59,8 +59,15 @@ export function DailyLoan(props: {
       userId: user.id,
     }
   )
-  const hasAnyLoanAvailable =
-    (loanData?.available ?? 0) >= 1 || canClaimFreeLoan
+  // The same limits as the loan modal's
+  const marginLoanAvailable = loanData
+    ? Math.min(
+        loanData.available,
+        loanData.availableToday,
+        loanData.marginLoanCapacity ?? Infinity
+      )
+    : 0
+  const hasAnyLoanAvailable = marginLoanAvailable >= 1 || canClaimFreeLoan
 
   // Still loading data
   const isLoading = freeLoanLoading || loanLoading

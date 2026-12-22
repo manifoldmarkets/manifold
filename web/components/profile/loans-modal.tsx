@@ -67,6 +67,10 @@ export function LoansModal(props: {
   const availableToday = loanData?.availableToday ?? 0
   const hasOutstandingLoan = (latestPortfolio?.loanTotal ?? 0) > 0
   const hasMarginLoanAccess = loanData?.hasMarginLoanAccess ?? false
+  // Margin loans only go on eligible positions, each up to a share of its
+  // value, so their room can run out before the limits above.
+  const marginLoanCapacity = loanData?.marginLoanCapacity ?? Infinity
+  const maxPositionLoanToValue = loanData?.maxPositionLoanToValue
   // Perps don't back loans, so the equity here is lower than the portfolio
   // value shown elsewhere. Call the difference out rather than let it look
   // like a bug.
@@ -143,7 +147,13 @@ export function LoansModal(props: {
   }, [isOpen, user.hasSeenLoanModal])
 
   // Store actual max (before rounding) for use in API calls and validation
-  const requestLoanMaxActual = Math.min(availableGeneralLoan, availableToday)
+  const requestLoanMaxActual = Math.min(
+    availableGeneralLoan,
+    availableToday,
+    marginLoanCapacity
+  )
+  const isCappedByPositions =
+    marginLoanCapacity < Math.min(availableGeneralLoan, availableToday)
   // Round down for display/slider max
   const requestLoanMax = Math.floor(requestLoanMaxActual)
 
@@ -281,6 +291,13 @@ export function LoansModal(props: {
             <span className="text-ink-500 text-xs">
               Daily limit: {formatMoney(dailyLimit)} • Total max:{' '}
               {formatMoney(maxGeneralLoan)}
+              {isCappedByPositions && maxPositionLoanToValue !== undefined && (
+                <>
+                  <br />
+                  Limited by your eligible positions: each can owe up to{' '}
+                  {Math.round(maxPositionLoanToValue * 100)}% of its value
+                </>
+              )}
             </span>
           </Col>
           <Col className="border-ink-200 flex-1 gap-1 border-l pl-3">
@@ -324,16 +341,9 @@ export function LoansModal(props: {
               </h3>
               <Row className="flex-wrap gap-2">
                 {[50, 100, 1000, 5000].map((quickAmount) => {
-                  const maxAvailable = Math.min(
-                    availableGeneralLoan,
-                    availableToday
-                  )
                   const isButtonLoading = quickLoanLoading === quickAmount
                   const isDisabled =
-                    controlsLocked ||
-                    quickAmount > maxAvailable ||
-                    quickAmount > availableGeneralLoan ||
-                    quickAmount > availableToday
+                    controlsLocked || quickAmount > requestLoanMaxActual
 
                   return (
                     <button
@@ -396,8 +406,7 @@ export function LoansModal(props: {
                 <p className="text-ink-900 mb-1 font-medium">Loan limits</p>
                 <p>
                   Daily limit is {formatPercent(DAILY_LOAN_NET_WORTH_PERCENT)}{' '}
-                  of equity. Loans are distributed proportionally across your
-                  unresolved positions.
+                  of equity. Loans are spread across your eligible positions.
                 </p>
                 <p className="mt-2">
                   Your current max total loan is{' '}
@@ -527,8 +536,8 @@ export function LoansModal(props: {
                   Request loan
                 </h3>
                 <p className="text-ink-600 text-xs">
-                  Enter the amount you want to borrow. It will be distributed
-                  proportionally across your positions.
+                  Enter the amount you want to borrow. It will be spread across
+                  your eligible positions, by how much more each can owe.
                 </p>
               </div>
               <Col className="gap-3">
@@ -544,7 +553,8 @@ export function LoansModal(props: {
                   token="M$"
                   disregardUserBalance
                 />
-                {requestLoanSliderValues.length > 0 && (
+                {/* With one amount to choose there is nothing to slide. */}
+                {requestLoanSliderValues.length > 1 && (
                   <Slider
                     className="mt-3"
                     min={0}

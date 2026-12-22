@@ -1,26 +1,18 @@
 import { APIError, type APIHandler } from './helpers/endpoint'
-import {
-  createSupabaseDirectClient,
-  SupabaseTransaction,
-} from 'shared/supabase/init'
+import { SupabaseTransaction } from 'shared/supabase/init'
 import { getUser, log } from 'shared/utils'
 import {
-  distributeLoanProportionally,
-  filterLoanEquityMetrics,
+  distributeMarginLoan,
   getGeneralLoanHeadroom,
-  isMarketEligibleForLoan,
+  getMarginLoanCapacity,
+  getMarginLoanPositions,
+  getMaxPositionLoanToValue,
   getMidnightPacific,
   sizeGeneralLoan,
 } from 'common/loans'
-import { Contract } from 'common/contract'
 import { MarginLoanTxn } from 'common/txn'
+import { exactDecimalSum } from 'common/util/math'
 import { txnToRow } from 'shared/txn/run-txn'
-import { sumBy } from 'lodash'
-import {
-  getUnresolvedContractMetricsContractsAnswers,
-  getUnresolvedStatsForToken,
-} from 'shared/update-user-portfolio-histories-core'
-import { keyBy } from 'lodash'
 import { convertPortfolioHistory } from 'common/supabase/portfolio-metrics'
 import { getInsertQuery } from 'shared/supabase/utils'
 import {
@@ -32,8 +24,12 @@ import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import {
   accrueLoanTrackingQuery,
+  assertLoanMarketsUnresolved,
+  assertLoansRecorded,
+  assertLoansSwitchedOn,
   getTransactionStartTime,
   incrementLoanFieldsQuery,
+  LoanMarketResolvedError,
 } from 'shared/helpers/user-contract-loans'
 import {
   canAccessMarginLoans,
@@ -41,21 +37,10 @@ import {
 } from 'common/supporter-config'
 import { type Row } from 'common/supabase/utils'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
+import { getLoanPortfolio } from './helpers/loan-portfolio'
 
 export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
   const { amount, clampToLimit, contractId, answerId: _answerId } = props
-  const pg = createSupabaseDirectClient()
-
-  // Check if loans are globally enabled
-  const loanStatus = await pg.oneOrNone<{ status: boolean }>(
-    `SELECT status FROM system_trading_status WHERE token = 'LOAN'`
-  )
-  if (loanStatus && !loanStatus.status) {
-    throw new APIError(
-      503,
-      'Loans are currently disabled. Please try again later.'
-    )
-  }
 
   if (amount <= 0) {
     throw new APIError(400, 'Loan amount must be positive')
@@ -86,6 +71,8 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
           user.id,
         ])
         const now = Date.now()
+
+        await assertLoansSwitchedOn(tx)
 
         // Check if user has margin loan access (Pro or Premium tier required)
         const entitlements = await getActiveSupporterEntitlements(tx, auth.uid)
@@ -153,11 +140,19 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
            ${loanTrackingQ};
            ${incrementLoansQ}`
         )
+        assertLoansRecorded(res[3], distributions)
+        await assertLoanMarketsUnresolved(tx, distributions)
+        await assertLoansSwitchedOn(tx, { untilCommit: true })
         const userUpdates = res[0] as UserUpdate[]
         return { userUpdates, loanAmount, distributions }
       },
       3,
-      { mode: 'default', isExpectedError: (error) => error instanceof APIError }
+      {
+        mode: 'default',
+        isExpectedError: (error) => error instanceof APIError,
+        // Plan the loan again without the market that resolved.
+        isRetryableError: (error) => error instanceof LoanMarketResolvedError,
+      }
     )
   }, [auth.uid])
   const { userUpdates, loanAmount, distributions } = loan
@@ -182,27 +177,10 @@ const planGeneralLoan = async (
   maxLoanPercent: number,
   midnightPT: Date
 ) => {
-  // General loan - distribute proportionally across all markets
-  const { contracts, metrics } =
-    await getUnresolvedContractMetricsContractsAnswers(tx, [userId])
-  const contractsById = keyBy(contracts, 'id')
-  // Perps neither receive loans nor collateralize them — exclude from equity.
-  const { value: portfolioValueNet } = getUnresolvedStatsForToken(
-    'MANA',
-    filterLoanEquityMetrics(metrics, contractsById),
-    contractsById
+  const { metrics, contractsById, loanTotal, equity } = await getLoanPortfolio(
+    tx,
+    userId
   )
-
-  // Calculate current loan from live contract metrics (not cached portfolio history)
-  // to stay consistent with get-next-loan-amount which also sums from metrics.
-  const currentFreeLoan = sumBy(metrics, (m) => m.loan ?? 0)
-  const currentMarginLoan = sumBy(metrics, (m) => m.marginLoan ?? 0)
-  const loanTotal = currentFreeLoan + currentMarginLoan
-
-  // Calculate equity from net portfolio value (already excludes loans).
-  // Using equity prevents the compounding loop where borrowing increases borrowing capacity.
-  // Note: Balance is not included since loans are taken against positions.
-  const equity = Math.max(0, portfolioValueNet)
 
   // Daily limit is 10% of equity per day, resetting at midnight PT.
   const todayLoansResult = await tx.oneOrNone<{ total: number }>(
@@ -215,6 +193,23 @@ const planGeneralLoan = async (
   )
   const todayLoans = todayLoansResult?.total ?? 0
 
+  // Only unresolved MANA markets that meet the eligibility criteria take the
+  // loan. Perps are inherently leveraged and never do.
+  const positions = getMarginLoanPositions(metrics, contractsById)
+
+  if (positions.length === 0) {
+    throw new APIError(
+      400,
+      'No eligible markets to distribute loan across. Markets must be listed, ranked, have >10 traders, and be at least 24 hours old.'
+    )
+  }
+
+  // Each position can owe at most getMaxPositionLoanToValue of its current
+  // value, so selling one doesn't cost more in loan repayment than it brings
+  // in. The total and daily limits count every position, but only these take
+  // the loan, so their room can run out first.
+  const capacity = getMarginLoanCapacity(positions, maxLoanPercent)
+
   // Total limit is tier-specific. Use the live loanTotal so validation
   // matches the UI display.
   const { maxLoan, dailyLimit, availableTotal, availableToday } =
@@ -222,6 +217,7 @@ const planGeneralLoan = async (
   const sized = sizeGeneralLoan(amount, clampToLimit, {
     availableTotal,
     availableToday,
+    availableRoom: capacity,
   })
   if ('exceeded' in sized) {
     throw new APIError(
@@ -231,55 +227,38 @@ const planGeneralLoan = async (
             2
           )}, current loan: ${loanTotal.toFixed(
             2
-          )}, available: ${availableTotal.toFixed(2)}`
-        : `Daily loan limit exceeded. You can borrow up to ${dailyLimit.toFixed(
+          )}, available: ${formatAvailable(availableTotal)}`
+        : sized.exceeded === 'daily'
+        ? `Daily loan limit exceeded. You can borrow up to ${dailyLimit.toFixed(
             2
           )} per day (resets at midnight PT). You've already borrowed ${todayLoans.toFixed(
             2
-          )} today. Available today: ${availableToday.toFixed(2)}`
-    )
-  }
-  const { loanAmount } = sized
-
-  // Filter to only unresolved MANA markets that meet eligibility criteria
-  const unresolvedManaMetrics = metrics.filter((m) => {
-    const contract = contractsById[m.contractId]
-    if (!contract || contract.isResolved || contract.token !== 'MANA') {
-      return false
-    }
-    // Perps are inherently leveraged — exclude from the loans system.
-    if ((contract as Contract).mechanism === 'perp') return false
-    // Apply market eligibility criteria for new loans
-    return isMarketEligibleForLoan({
-      visibility: contract.visibility,
-      isRanked: contract.isRanked,
-      uniqueBettorCount: contract.uniqueBettorCount,
-      createdTime: contract.createdTime,
-    }).eligible
-  })
-
-  if (unresolvedManaMetrics.length === 0) {
-    throw new APIError(
-      400,
-      'No eligible markets to distribute loan across. Markets must be listed, ranked, have >10 traders, and be at least 24 hours old.'
+          )} today. Available today: ${formatAvailable(availableToday)}`
+        : `Loan amount exceeds what your eligible positions can carry. Each position can owe up to ${Math.round(
+            getMaxPositionLoanToValue(maxLoanPercent) * 100
+          )}% of its current value. Available: ${formatAvailable(capacity)}`
     )
   }
 
-  // Distribute loan proportionally
-  const distributions = distributeLoanProportionally(
-    loanAmount,
-    unresolvedManaMetrics
+  const distributions = distributeMarginLoan(
+    sized.loanAmount,
+    positions,
+    maxLoanPercent
   )
-
+  // There is room, so only an amount too small to split gives nothing.
   if (distributions.length === 0) {
-    throw new APIError(
-      400,
-      'No markets with investment to distribute loan across'
-    )
+    throw new APIError(400, 'Loan amount is too small')
   }
 
+  // Pay out exactly what the positions will owe.
+  const loanAmount = exactDecimalSum(distributions.map((d) => d.loanAmount))
   return { loanAmount, distributions }
 }
+
+// Rounded down, so that asking for the amount shown isn't refused as well. The
+// tiny extra keeps 1.15, which times 100 is 114.99999999999999, at 1.15.
+const formatAvailable = (amount: number) =>
+  (Math.floor(amount * 100 + 1e-6) / 100).toFixed(2)
 
 const payUserLoan = (userId: string, payout: number) => {
   const loanTxn: Omit<MarginLoanTxn, 'id' | 'createdTime'> = {

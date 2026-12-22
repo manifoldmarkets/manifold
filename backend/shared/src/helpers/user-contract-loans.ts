@@ -3,6 +3,7 @@ import {
   SupabaseDirectClient,
   SupabaseTransaction,
 } from 'shared/supabase/init'
+import { APIError } from 'common/api/utils'
 import { MS_PER_DAY } from 'common/loans'
 import { uniqBy } from 'lodash'
 
@@ -19,6 +20,37 @@ export const getTransactionStartTime = async (tx: SupabaseTransaction) => {
     `select (extract(epoch from now()) * 1000)::float8 as ms`
   )
   return new Date(ms)
+}
+
+/**
+ * Throws if loans are switched off. A loan checks this first, to stop early,
+ * and again with `untilCommit` as the last thing it does. That holds the
+ * switch, so switching loans off waits for the loan to commit, and once they
+ * are off no loan does.
+ *
+ * One loan holds it at a time, for as long as it takes to commit, and the rest
+ * queue. If they could share it, a steady stream of overlapping loans could
+ * keep it on.
+ */
+export const assertLoansSwitchedOn = async (
+  tx: SupabaseTransaction,
+  { untilCommit = false } = {}
+) => {
+  // A switch that was never used has no row to hold.
+  if (untilCommit)
+    await tx.none(
+      `insert into system_trading_status (token, status) values ('LOAN', true)
+       on conflict (token) do nothing`
+    )
+  const loans = await tx.oneOrNone<{ status: boolean }>(
+    `select status from system_trading_status where token = 'LOAN'
+     ${untilCommit ? 'for no key update' : ''}`
+  )
+  if (loans && !loans.status)
+    throw new APIError(
+      503,
+      'Loans are currently disabled. Please try again later.'
+    )
 }
 
 export type LoanTrackingRow = {
@@ -147,10 +179,72 @@ export const incrementLoanFieldsQuery = (
       `
      WHERE ucm.user_id = $1
        AND ucm.contract_id = v.contract_id
-       AND coalesce(ucm.answer_id, '') = coalesce(v.answer_id, '')`,
+       AND coalesce(ucm.answer_id, '') = coalesce(v.answer_id, '')
+     RETURNING ucm.id`,
       [userId]
     )
   )
+}
+
+/**
+ * Throws unless incrementLoanFieldsQuery, which returned `recorded`, updated a
+ * row for every position lent on, so that the caller's transaction rolls back.
+ * The part it missed would be paid out and owed nowhere.
+ */
+export const assertLoansRecorded = (
+  recorded: unknown[],
+  distributions: unknown[]
+) => {
+  if (recorded.length !== distributions.length)
+    throw new Error(
+      `A loan was recorded on ${recorded.length} of its ${distributions.length} positions`
+    )
+}
+
+/** A market a loan was planned on resolved before the loan was recorded. */
+export class LoanMarketResolvedError extends APIError {
+  constructor() {
+    super(
+      409,
+      'One of your markets resolved while your loan was being made. Please try again.'
+    )
+  }
+}
+
+/**
+ * Throws if any position that was just lent on is in a resolved market or
+ * answer, so the caller's transaction rolls back and the loan can be planned
+ * again without it. Run it right after incrementLoanFieldsQuery, in a READ
+ * COMMITTED transaction.
+ *
+ * A loan is planned from markets read before their positions are locked. One
+ * that resolved in between has paid out already, without taking the new loan
+ * back, so the loan would never be collected. Resolving a market writes the
+ * same position rows as the increment. Once the increment holds them, either
+ * the resolution has committed and this query sees it, or it can't commit
+ * until the loan has, and then it fails and has to start over with the loan
+ * counted.
+ */
+export const assertLoanMarketsUnresolved = async (
+  tx: SupabaseTransaction,
+  keys: { contractId: string; answerId?: string | null }[]
+) => {
+  if (keys.length === 0) return
+  const values = keys
+    .map((k) =>
+      pgp.as.format('($1::text, $2::text)', [k.contractId, k.answerId ?? null])
+    )
+    .join(', ')
+  const { resolved } = await tx.one<{ resolved: boolean }>(
+    `select exists (
+       select 1
+       from (values ${values}) as v(contract_id, answer_id)
+       join contracts c on c.id = v.contract_id
+       left join answers a on a.id = v.answer_id
+       where c.resolution_time is not null or a.resolution_time is not null
+     ) as resolved`
+  )
+  if (resolved) throw new LoanMarketResolvedError()
 }
 
 /**
