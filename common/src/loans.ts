@@ -1,4 +1,13 @@
-import { countBy, groupBy, keyBy, orderBy, range, sum, sumBy } from 'lodash'
+import {
+  countBy,
+  groupBy,
+  keyBy,
+  orderBy,
+  partition,
+  range,
+  sum,
+  sumBy,
+} from 'lodash'
 import { PortfolioMetrics } from './portfolio-metrics'
 import { ContractMetric } from './contract-metric'
 import { Answer } from './answer'
@@ -472,12 +481,11 @@ export type ExactDebt = { exactDebt?: string }
 export type ExactProb = { exactProb?: string }
 
 /**
- * Whether the copy of a position's ids in its data is right. A loan is written
- * by the columns, but collected by that copy when the market resolves. Where
- * the two disagree it could be lost, or taken from someone else, so no loan
- * goes on such a position.
+ * Whether a new loan on a position would be collected when its market
+ * resolves: once, and from the borrower. Broken rows in the database could
+ * lose it or charge it twice, so no loan goes on those.
  */
-export type CheckedIds = { idsMatch?: boolean }
+export type Collectable = { collectable?: boolean }
 
 /**
  * Contracts keyed by id, with each multiple choice contract's answers
@@ -517,6 +525,9 @@ export type MarginLoanPosition = {
  * (sell-shares' calculateSellResult), so a position holding both YES and NO
  * is only as good as its smaller side. Trades redeem YES/NO pairs, so this is
  * almost always just the payout. Holdings too small to sell don't count.
+ *
+ * Some old positions hold one side and owe shares of the other. Those count
+ * against what they hold, as they do in the payout.
  */
 const getCollateralValue = (
   totalShares: { [outcome: string]: number },
@@ -528,11 +539,13 @@ const getCollateralValue = (
       shares: totalShares.NO ?? 0,
       price: subtractDecimals(toDecimal(1), prob),
     },
-  ].filter((s) => Number.isFinite(s.shares) && s.shares > EPSILON)
-  const [first = toDecimal(0), second = first] = sides.map((s) =>
-    multiplyDecimals(toDecimal(s.shares), s.price)
+  ].filter((s) => Number.isFinite(s.shares) && Math.abs(s.shares) > EPSILON)
+  const [held, owed] = partition(sides, (s) => s.shares > 0).map((side) =>
+    side.map((s) => multiplyDecimals(toDecimal(s.shares), s.price))
   )
-  return subtractDecimals(first, second).digits > 0 ? second : first
+  const [first = toDecimal(0), second = first] = held
+  const smaller = subtractDecimals(first, second).digits > 0 ? second : first
+  return owed.reduce(addDecimals, smaller)
 }
 
 /**
@@ -546,15 +559,15 @@ const getCollateralValue = (
  * A position whose free or margin loan is negative or not finite is left
  * out: incrementLoanFieldsQuery floors each column at zero separately, so
  * netting a bad value against the other would record less debt than paid. A
- * position whose ids don't match is left out too (see CheckedIds).
+ * position that a loan couldn't be collected from is left out too.
  */
 export const getMarginLoanPositions = (
-  metrics: (ContractMetric & ExactDebt & CheckedIds)[],
+  metrics: (ContractMetric & ExactDebt & Collectable)[],
   contractsById: Record<string, Contract | undefined>
 ): MarginLoanPosition[] =>
   filterDefined(
     metrics.map((m) => {
-      if (m.idsMatch === false) return undefined
+      if (m.collectable === false) return undefined
 
       const contract = contractsById[m.contractId]
       if (!contract || contract.isResolved || contract.token !== 'MANA') {

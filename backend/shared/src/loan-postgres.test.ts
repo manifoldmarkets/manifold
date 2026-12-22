@@ -13,12 +13,16 @@ import { getFreeLoanAvailable } from 'api/get-free-loan-available'
 import { getNextLoanAmount } from 'api/get-next-loan-amount'
 import { requestLoan } from 'api/request-loan'
 import { getDefaultMetric } from 'common/calculate-metrics'
+import { MarketContract } from 'common/contract'
 import {
   createSupabaseDirectClient,
   pgp,
   SupabaseDirectClient,
+  SupabaseTransaction,
 } from 'shared/supabase/init'
+import { bulkUpdateContractMetricsQuery } from 'shared/helpers/user-contract-metrics'
 import { getUnresolvedContractMetricsContractsAnswers } from 'shared/update-user-portfolio-histories-core'
+import { getContractAndMetricsAndLiquidities } from 'shared/utils'
 
 // The loan endpoints against Postgres (PGlite): the real handlers, limits and
 // writes. What a loan pays out has to be owed, on markets that are still open
@@ -155,10 +159,13 @@ beforeAll(async () => {
     create table user_contract_metrics (
       id bigserial primary key, user_id text not null,
       contract_id text not null, answer_id text, data jsonb not null,
-      loan numeric not null default 0, margin_loan numeric not null default 0
+      loan numeric not null default 0, margin_loan numeric not null default 0,
+      has_shares boolean, has_yes_shares boolean, has_no_shares boolean,
+      total_shares_yes numeric, total_shares_no numeric, profit numeric
     );
     create unique index on user_contract_metrics
       (user_id, contract_id, coalesce(answer_id, ''));
+    create table contract_liquidity (contract_id text, data jsonb);
     create table user_contract_loans (
       id bigserial primary key, user_id text not null,
       contract_id text not null, answer_id text,
@@ -436,43 +443,69 @@ describe('a market that resolves while a loan is being made', () => {
 })
 
 describe('recording a loan', () => {
-  // The debt is written by a position's columns, but collected by the copy of
-  // its ids in data when the market resolves. By a wrong copy, it could go to
-  // no row, be lost, or be taken from someone else.
+  // Rows that a loan could be lost on, taken from someone else, or collected
+  // from twice. It goes on the others.
+  const setData = (key: string, data: string) =>
+    `update user_contract_metrics set data = ${data}
+     where coalesce(answer_id, contract_id) = '${key}'`
   describe.each([
-    ["copy of its answer's id is missing", 'a2', `data - 'answerId'`],
+    [
+      "copy of its answer's id is missing",
+      setData('a2', `data - 'answerId'`),
+      ['a1', 'x', 'y'],
+    ],
+    // Nor does the other position: this row could be written over it.
     [
       "copy of its answer's id is another position's",
-      'a2',
-      `data || '{"answerId": "a1"}'`,
+      setData('a2', `data || '{"answerId": "a1"}'`),
+      ['x', 'y'],
     ],
     [
       "copy of its answer's id is wrong",
-      'a2',
-      `data || '{"answerId": "none"}'`,
+      setData('a2', `data || '{"answerId": "none"}'`),
+      ['a1', 'x', 'y'],
     ],
     [
       'copy has an answer, on a binary market',
-      'y',
-      `data || '{"answerId": "none"}'`,
+      setData('y', `data || '{"answerId": "none"}'`),
+      ['a1', 'a2', 'x'],
     ],
     [
       "copy of its market's id is another position's",
-      'y',
-      `data || '{"contractId": "x"}'`,
+      setData('y', `data || '{"contractId": "x"}'`),
+      ['a1', 'a2'],
     ],
     [
       "copy of its market's id is wrong",
-      'y',
-      `data || '{"contractId": "none"}'`,
+      setData('y', `data || '{"contractId": "none"}'`),
+      ['a1', 'a2', 'x'],
     ],
     [
       "copy of its owner's id is someone else's",
-      'y',
-      `data || '{"userId": "someone else"}'`,
+      setData('y', `data || '{"userId": "someone else"}'`),
+      ['a1', 'a2', 'x'],
     ],
-    ['data is empty', 'y', `'{}'`],
-  ])('a position whose %s', (_, key, data) => {
+    ['data is empty', setData('y', `'{}'`), ['a1', 'a2', 'x']],
+    // Production copies the second row's loans over the first's.
+    [
+      'market is binary, but that has a second row with an answer',
+      `insert into user_contract_metrics (user_id, contract_id, answer_id, data)
+       select user_id, contract_id, 'undefined', data || '{"answerId": "undefined"}'
+       from user_contract_metrics where contract_id = 'y'`,
+      ['a1', 'a2', 'x'],
+    ],
+    [
+      'market has another as its id',
+      `update contracts set data = data || '{"id": "x"}' where id = 'y'`,
+      ['a1', 'a2', 'x'],
+    ],
+    ['answer is gone', `delete from answers where id = 'a2'`, ['a1', 'x', 'y']],
+    [
+      "answer is another market's",
+      `update answers set contract_id = 'x' where id = 'a2'`,
+      ['a1', 'x', 'y'],
+    ],
+  ])('a position whose %s', (_, breakRow, takeLoans) => {
     beforeEach(async () => {
       await seedMarket('x')
       await seedMarket('y')
@@ -481,11 +514,7 @@ describe('recording a loan', () => {
       await seedPosition('y', 1000)
       await seedPosition('set', 1000, { answerId: 'a1' })
       await seedPosition('set', 1000, { answerId: 'a2' })
-      await rows(
-        `update user_contract_metrics set data = ${data}
-         where coalesce(answer_id, contract_id) = $1`,
-        [key]
-      )
+      await rows(breakRow)
     })
 
     it.each(loans)('takes none of %s', async (_, take) => {
@@ -493,9 +522,7 @@ describe('recording a loan', () => {
 
       const { balance, owed } = await getBooks()
       expect(balance).toBeGreaterThan(0)
-      expect(owed.map((o) => o.key)).toEqual(
-        ['a1', 'a2', 'x', 'y'].filter((k) => k !== key)
-      )
+      expect(owed.map((o) => o.key)).toEqual(takeLoans)
       expect(sumBy(owed, (o) => o.free + o.margin)).toBeCloseTo(balance, 9)
     })
 
@@ -507,6 +534,44 @@ describe('recording a loan', () => {
       const { balance } = await getBooks()
       expect(limits).toMatchObject({ freeLoanAvailable: balance })
       expect(offer).toMatchObject({ available: balance })
+    })
+  })
+
+  it("values no position by another market's price", async () => {
+    await seedMarket('x')
+    await seedMarket('y')
+    await seedMarket('z')
+    // 2,000 shares at 1%, on a market whose id another one at 90% has a copy of.
+    await seedPosition('x', 20, { totalShares: { YES: 2000 } })
+    await seedPosition('y', 1000)
+    await seedPosition('z', 1000)
+    await db.exec(`
+      update contracts set data = data || '{"prob": 0.01}' where id = 'x';
+      update contracts set data = data || '{"prob": 0.9, "id": "x"}' where id = 'y';
+    `)
+
+    // Half of x's 20 and of z's 1000.
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 510 })
+    await borrow(102)
+    expect((await getBooks()).owed).toEqual([
+      { key: 'x', free: 0, margin: 2 },
+      { key: 'z', free: 0, margin: 100 },
+    ])
+  })
+
+  it('counts what is owed on a market with the wrong id', async () => {
+    for (const id of ['x', 'y']) await seedMarket(id)
+    await seedPosition('x', 1000)
+    await seedPosition('y', 1000, { marginLoan: 300 })
+    await rows(
+      `update contracts set data = data || '{"id": "x"}' where id = 'y'`
+    )
+
+    expect(await getLimits()).toMatchObject({
+      equity: 1700,
+      currentLoan: 300,
+      available: 1400,
+      marginLoanCapacity: 500,
     })
   })
 
@@ -889,6 +954,95 @@ describe('request-loan', () => {
       { key: 'good', free: 0, margin: 110 },
     ])
   })
+})
+
+describe('the daily free loan on offer', () => {
+  // The copy of an answer's probability on its market is a minute behind. The
+  // claim goes by it, and the limits of a margin loan by the live one.
+  it.each([
+    [0.49, 0.5],
+    [0.5, 0.49],
+  ])('is what a claim pays with a copy at %d of %d', async (copy, live) => {
+    await seedMarket('set', ['answer'])
+    await seedPosition('set', 1000, { answerId: 'answer' })
+    await rows(
+      `update contracts set data = data || '{"answers": [{"id": "answer", "prob": ${copy}}]}'`
+    )
+    await setAnswerProb('answer', live)
+    // Borrowed today and paid back: all but M$2 of a tenth of 1000.
+    await rows(
+      `insert into txns (amount, category, from_id, from_type, to_id, to_type, token)
+       values (98, 'MARGIN_LOAN', 'BANK', 'BANK', '${USER}', 'USER', 'M$')`
+    )
+
+    const limits = await getLimits()
+    const offer = await getFreeLoanAvailable({ userId: USER }, undefined, req)
+    const claimed = copy === 0.5 ? 2 : 0
+
+    expect(limits).toMatchObject({
+      freeLoanAvailable: expect.closeTo(claimed, 9),
+      canClaimFreeLoan: claimed > 0,
+    })
+    expect(offer).toMatchObject({ available: expect.closeTo(claimed, 9) })
+    if (claimed)
+      expect(await claim()).toMatchObject({
+        amount: expect.closeTo(claimed, 9),
+      })
+    else await expect(claim()).rejects.toMatchObject({ code: 400 })
+  })
+})
+
+describe('collecting a loan', () => {
+  // As the resolver does: read the positions, and write them back.
+  const readForResolving = async (contractId: string, answerId?: string) => {
+    const [{ data }] = await rows<{ data: MarketContract }>(
+      `select data from contracts where id = $1`,
+      [contractId]
+    )
+    const { contractMetrics } = await getContractAndMetricsAndLiquidities(
+      client as unknown as SupabaseTransaction,
+      data,
+      answerId
+    )
+    return contractMetrics
+  }
+
+  it('goes by the ids the loan was written by', async () => {
+    await seedMarket('set', ['a1', 'a2'])
+    await seedPosition('set', 1000, { answerId: 'a1', marginLoan: 50 })
+    await seedPosition('set', 0, { answerId: 'a2', loan: 5 })
+    await rows(
+      `update user_contract_metrics set data = data ||
+         '{"userId": "someone else", "contractId": "y", "answerId": "a1"}'
+       where answer_id = 'a2'`
+    )
+
+    const metrics = await readForResolving('set', 'a2')
+    expect(metrics).toMatchObject([
+      { userId: USER, contractId: 'set', answerId: 'a2', loan: 5 },
+    ])
+    // With the other position's ids, this overwrote it, loan and all.
+    await rows(bulkUpdateContractMetricsQuery(metrics))
+    expect((await getBooks()).owed).toEqual([
+      { key: 'a1', free: 0, margin: 50 },
+      { key: 'a2', free: 5, margin: 0 },
+    ])
+  })
+
+  // Half of all rows are a binary position without the key. Code such as
+  // isSummary can tell that from null, so it isn't filled in.
+  it.each(['data', `data - 'answerId'`])(
+    'takes a position with the right ids as it is: %s',
+    async (data) => {
+      await seedMarket('y')
+      await seedPosition('y', 1000, { loan: 1, marginLoan: 2 })
+      const [stored] = await rows<{ data: unknown }>(
+        `update user_contract_metrics set data = ${data} returning data`
+      )
+
+      expect(await readForResolving('y')).toStrictEqual([stored.data])
+    }
+  )
 })
 
 describe('switching loans off', () => {

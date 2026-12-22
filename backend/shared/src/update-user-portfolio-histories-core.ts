@@ -31,7 +31,7 @@ import { bulkInsert } from 'shared/supabase/utils'
 import { type User } from 'common/user'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { Answer } from 'common/answer'
-import { CheckedIds, ExactDebt, ExactProb } from 'common/loans'
+import { Collectable, ExactDebt, ExactProb } from 'common/loans'
 import {
   renderSql,
   select,
@@ -239,6 +239,34 @@ export async function updateUserPortfolioHistoriesCore(userIds?: string[]) {
   log('Done.')
 }
 
+// Whether a new loan on the position would be collected (see Collectable).
+// Loans and trades find a position by the ids in its data, and write to the
+// row that has those as its own. So they have to be this row's, and no other
+// row may have them.
+//
+// A binary position has no answer. A few have a stray second row that does,
+// and then a trigger (update_null_answer_metrics) overwrites the loans of the
+// first with those of the second.
+const COLLECTABLE_SQL = `(
+  ucm.data->>'userId' = ucm.user_id
+  and ucm.data->>'contractId' = ucm.contract_id
+  and ucm.data->>'answerId' is not distinct from ucm.answer_id
+  and count(*) over (
+    partition by ucm.data->>'userId', ucm.data->>'contractId',
+      ucm.data->>'answerId'
+  ) = 1
+  and c.data->>'id' = c.id
+  and case when c.mechanism in ${MULTI_CPMM_MECHANISMS_SQL}
+    then a.contract_id = c.id
+    else not exists (
+      select 1 from user_contract_metrics other
+      where other.user_id = ucm.user_id
+        and other.contract_id = ucm.contract_id
+        and other.answer_id is not null
+    )
+  end
+) is true`
+
 export const getUnresolvedContractMetricsContractsAnswers = async (
   pg: SupabaseDirectClient,
   userIds: string[],
@@ -252,11 +280,11 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     // the decimals the database holds, too. Leaves out answers whose
     // probability is missing or isn't from 0 to 1.
     exact?: boolean
-    // Says for each position whether the copy of its ids in data is right.
-    checkIds?: boolean
+    // Says for each position whether a loan on it would be collected.
+    checkCollectable?: boolean
   } = {}
 ): Promise<{
-  metrics: (RankedContractMetric & ExactDebt & CheckedIds)[]
+  metrics: (RankedContractMetric & ExactDebt & Collectable)[]
   contracts: MarketContract[]
   answers: (Answer & ExactProb)[]
   updatedMetricsByContract: Dictionary<Omit<ContractMetric, 'id'>[]>
@@ -274,12 +302,7 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
       `ucm.data, ucm.loan, ucm.margin_loan, coalesce((c.data->'isRanked')::boolean, true) as is_ranked`
     ),
     options.exact && select('(ucm.loan + ucm.margin_loan)::text as exact_debt'),
-    options.checkIds &&
-      select(`(
-        ucm.data->>'userId' = ucm.user_id
-        and ucm.data->>'contractId' = ucm.contract_id
-        and ucm.data->>'answerId' is not distinct from ucm.answer_id
-      ) is true as ids_match`),
+    options.checkCollectable && select(`${COLLECTABLE_SQL} as collectable`),
     from('user_contract_metrics ucm'),
     join('contracts as c on ucm.contract_id = c.id'),
     leftJoin('answers as a on ucm.answer_id = a.id'),
@@ -287,6 +310,7 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
   )
   const contractsSql = renderSql(
     select(`distinct on (c.id) ${prefixedContractColumnsToSelect}`),
+    options.checkCollectable && select('c.id as own_id'),
     from('contracts as c'),
     join('user_contract_metrics ucm on ucm.contract_id = c.id'),
     leftJoin('answers as a on ucm.answer_id = a.id'),
@@ -324,10 +348,14 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
         marginLoan: r.margin_loan ?? r.data.marginLoan ?? 0,
         isRanked: r.is_ranked,
         ...(options.exact && { exactDebt: r.exact_debt ?? undefined }),
-        ...(options.checkIds && { idsMatch: r.ids_match }),
-      } as RankedContractMetric & ExactDebt & CheckedIds)
+        ...(options.checkCollectable && { collectable: r.collectable }),
+      } as RankedContractMetric & ExactDebt & Collectable)
   )
-  const contracts = results[1].map<MarketContract>(convertContract)
+  const contracts = results[1].map((r) => ({
+    ...convertContract<MarketContract>(r),
+    // By a wrong copy of its id, a market could pass for another.
+    ...(options.checkCollectable && { id: r.own_id as string }),
+  }))
   const loadedContractIds = new Set(contracts.map((c) => c.id))
   // Callers that run this on their own connection without oneSnapshot get
   // no snapshot guarantee, so never hand back a metric or answer whose

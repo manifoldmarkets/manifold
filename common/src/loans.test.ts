@@ -654,6 +654,23 @@ describe('getMarginLoanPositions', () => {
     expect(toNumber(dust.value)).toBe(25)
   })
 
+  // A few hundred old positions have a negative side.
+  it.each([
+    [{ YES: 100, NO: -20 }, 10],
+    [{ YES: -20, NO: 100 }, 70],
+    [{ YES: 100, NO: -40 }, 0],
+    [{ YES: -100, NO: -20 }, 0],
+    // As much as a sale leaves behind. It isn't held or owed.
+    [{ YES: 100, NO: -1e-12 }, 25],
+  ])('counts shares that are owed against the rest: %j', (shares, worth) => {
+    const positions = getMarginLoanPositions(
+      [metricOn('binary', null, shares)],
+      contracts
+    )
+    // At the lowest tier, half of what it is worth.
+    expect(getMarginLoanCapacity(positions, 1)).toBe(worth / 2)
+  })
+
   // The room of one position, and what it is in whole numbers, which have no
   // roundings: at a price in hundredths of a percent, a share is worth price ×
   // 100 millionths of a mana. The debt is in millionths too.
@@ -787,13 +804,13 @@ describe('getMarginLoanPositions', () => {
     expect(positions).toEqual([])
   })
 
-  it('leaves out a position whose ids do not match', () => {
+  it('leaves out a position that a loan could not be collected from', () => {
     const metric = metricOn('binary', null, { YES: 100 })
-    const [checked, mismatched] = [true, false].map((idsMatch) =>
-      getMarginLoanPositions([{ ...metric, idsMatch }], contracts)
+    const [checked, broken] = [true, false].map((collectable) =>
+      getMarginLoanPositions([{ ...metric, collectable }], contracts)
     )
     expect(checked).toHaveLength(1)
-    expect(mismatched).toEqual([])
+    expect(broken).toEqual([])
   })
 
   it('makes no room from a price or shares that are not numbers', () => {

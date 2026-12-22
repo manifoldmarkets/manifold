@@ -25,7 +25,7 @@ export const getLoanPortfolio = async (
     await getUnresolvedContractMetricsContractsAnswers(pg, [userId], {
       oneSnapshot: true,
       exact: true,
-      checkIds: true,
+      checkCollectable: true,
     })
   // Value answers at their live probability, not the copy on the contract.
   const contractsById = keyContractsWithLiveAnswers(contracts, answers)
@@ -48,6 +48,7 @@ export const getLoanPortfolio = async (
 
   return {
     metrics,
+    contracts,
     contractsById,
     freeLoan,
     marginLoan,

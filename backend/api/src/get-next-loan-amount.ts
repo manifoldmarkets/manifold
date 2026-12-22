@@ -1,13 +1,16 @@
+import { keyBy, sumBy } from 'lodash'
 import { type APIHandler } from './helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getUser } from 'shared/utils'
 import {
   canClaimDailyFreeLoan,
   calculateTotalFreeLoanAvailable,
+  filterLoanEquityMetrics,
   getGeneralLoanHeadroom,
   getMarginLoanCapacity,
   getMarginLoanPositions,
   getMaxPositionLoanToValue,
+  getTotalLoan,
   isMarketEligibleForLoan,
   getMidnightPacific,
   sumExcludedPerpEquity,
@@ -18,6 +21,7 @@ import {
   getMaxLoanNetWorthPercent,
 } from 'common/supporter-config'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
+import { getUnresolvedStatsForToken } from 'shared/update-user-portfolio-histories-core'
 import { Contract } from 'common/contract'
 import { convertPortfolioHistory } from 'common/supabase/portfolio-metrics'
 import { type Row } from 'common/supabase/utils'
@@ -70,6 +74,7 @@ export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
 
   const {
     metrics,
+    contracts,
     contractsById,
     freeLoan: currentFreeLoan,
     marginLoan: currentMarginLoan,
@@ -110,7 +115,7 @@ export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
 
   // Calculate free loan available
   const eligibleMetrics = metrics.filter((m) => {
-    if (m.idsMatch === false) return false
+    if (m.collectable === false) return false
     const contract = contractsById[m.contractId]
     if (!contract) return false
     if (contract.token !== 'MANA') return false
@@ -133,6 +138,21 @@ export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
     maxLoanPercent
   )
 
+  // claim-free-loan has these limits too, but values an answer by the copy on
+  // its market, which can lag the live probability. So the offer does as well.
+  const contractsAsClaimed = keyBy(contracts, 'id')
+  const { value: valueAsClaimed } = getUnresolvedStatsForToken(
+    'MANA',
+    filterLoanEquityMetrics(metrics, contractsAsClaimed),
+    contractsAsClaimed
+  )
+  const freeLoanHeadroom = getGeneralLoanHeadroom(
+    Math.max(0, valueAsClaimed),
+    maxLoanPercent,
+    sumBy(metrics, getTotalLoan),
+    todayLoans
+  )
+
   const freeLoanAvailable = canClaimFreeLoan
     ? Math.min(
         calculateTotalFreeLoanAvailable(
@@ -142,8 +162,8 @@ export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
           })),
           freeLoanRate
         ),
-        available,
-        availableToday
+        freeLoanHeadroom.availableTotal,
+        freeLoanHeadroom.availableToday
       )
     : 0
 
