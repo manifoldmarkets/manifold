@@ -640,9 +640,11 @@ export function AnswerPosition(props: {
 
   if (floatingEqual(yesWinnings, 0) && floatingEqual(noWinnings, 0)) return null
 
-  // Free and margin loan both come out of this answer's sale proceeds.
+  // Free and margin loan both come out of this answer's sale proceeds. Once it
+  // resolves, its payout has settled them.
   const answerLoan = (loan ?? 0) + (marginLoan ?? 0)
-  const hasLoan = answerLoan > 0
+  const hasLoan =
+    answerLoan > 0 && !contract.isResolved && !answer.resolutionTime
 
   return (
     <>

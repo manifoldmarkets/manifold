@@ -240,7 +240,12 @@ export async function updateUserPortfolioHistoriesCore(userIds?: string[]) {
 
 export const getUnresolvedContractMetricsContractsAnswers = async (
   pg: SupabaseDirectClient,
-  userIds: string[]
+  userIds: string[],
+  // Reads everything as of one moment, in any transaction. Without it, and
+  // outside a repeatable-read transaction, trades can land between the three
+  // queries: the prices of a market and of an answer may never have held
+  // together.
+  options: { oneSnapshot?: boolean } = {}
 ): Promise<{
   metrics: RankedContractMetric[]
   contracts: MarketContract[]
@@ -279,14 +284,20 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     ...sharedClauses
   )
 
-  const results = await pg.multi(
-    `
+  const results = options.oneSnapshot
+    ? await multiInOneStatement(
+        pg,
+        [metricsSql, contractsSql, answersSql],
+        [userIds]
+      )
+    : await pg.multi(
+        `
     ${metricsSql};
     ${contractsSql};
     ${answersSql};
     `,
-    [userIds]
-  )
+        [userIds]
+      )
   const allMetrics = results[0].map(
     (r) =>
       ({
@@ -298,7 +309,7 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
   )
   const contracts = results[1].map<MarketContract>(convertContract)
   const loadedContractIds = new Set(contracts.map((c) => c.id))
-  // Callers that run this on their own connection (the loan endpoints) get
+  // Callers that run this on their own connection without oneSnapshot get
   // no snapshot guarantee, so never hand back a metric or answer whose
   // contract did not come with it: the consumers index contractsById and
   // would throw. Under the scheduler's repeatable-read transaction this does
@@ -348,6 +359,27 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     answers,
     updatedMetricsByContract: metricsByContract,
   }
+}
+
+// Like pg.multi, but as a single statement, which always sees one snapshot.
+// The rows come as JSON: same numbers, with timestamps as ISO strings.
+const multiInOneStatement = async (
+  pg: SupabaseDirectClient,
+  queries: string[],
+  values: unknown[]
+): ReturnType<SupabaseDirectClient['multi']> => {
+  const rows = await pg.manyOrNone(
+    queries
+      .map(
+        (query, i) =>
+          `select ${i} as query, row_to_json(q) as row from (${query}) q`
+      )
+      .join('\nunion all\n'),
+    values
+  )
+  return queries.map((_, i) =>
+    rows.filter((r) => r.query === i).map((r) => r.row)
+  )
 }
 
 const getPortfolioSnapshot = async (

@@ -162,7 +162,7 @@ export function PayBackLoanForm(props: {
             showSlider={false}
             token="M$"
           />
-          {paybackSliderValues.length > 0 && (
+          {paybackSliderValues.length > 1 && (
             <Slider
               className="mt-3"
               min={0}

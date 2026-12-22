@@ -4,16 +4,13 @@ import { getUser } from 'shared/utils'
 import {
   canClaimDailyFreeLoan,
   calculateTotalFreeLoanAvailable,
-  filterLoanEquityMetrics,
   getGeneralLoanHeadroom,
   getMarginLoanCapacity,
   getMarginLoanPositions,
   getMaxPositionLoanToValue,
   isMarketEligibleForLoan,
   getMidnightPacific,
-  keyContractsWithLiveAnswers,
   sumExcludedPerpEquity,
-  withoutNegativeLoans,
 } from 'common/loans'
 import {
   canAccessMarginLoans,
@@ -21,14 +18,10 @@ import {
   getMaxLoanNetWorthPercent,
 } from 'common/supporter-config'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
-import {
-  getUnresolvedContractMetricsContractsAnswers,
-  getUnresolvedStatsForToken,
-} from 'shared/update-user-portfolio-histories-core'
-import { sumBy } from 'lodash'
 import { Contract } from 'common/contract'
 import { convertPortfolioHistory } from 'common/supabase/portfolio-metrics'
 import { type Row } from 'common/supabase/utils'
+import { getLoanPortfolio } from './helpers/loan-portfolio'
 
 export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
   userId,
@@ -75,32 +68,17 @@ export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
   const maxLoanPercent = getMaxLoanNetWorthPercent(entitlements)
   const freeLoanRate = getFreeLoanRate(entitlements)
 
-  const { metrics, contracts, answers } =
-    await getUnresolvedContractMetricsContractsAnswers(pg, [userId])
-  // Value answers at their live probability, as request-loan does.
-  const contractsById = keyContractsWithLiveAnswers(contracts, answers)
-  // Equity and debt count the same loans, as in request-loan.
-  const debtMetrics = withoutNegativeLoans(metrics)
-  // Perps neither receive loans nor collateralize them — exclude from equity.
-  const { value: portfolioValueNet } = getUnresolvedStatsForToken(
-    'MANA',
-    filterLoanEquityMetrics(debtMetrics, contractsById),
-    contractsById
-  )
+  const {
+    metrics,
+    contractsById,
+    freeLoan: currentFreeLoan,
+    marginLoan: currentMarginLoan,
+    loanTotal: currentLoan,
+    portfolioValue,
+    equity,
+  } = await getLoanPortfolio(pg, userId)
   // Reported so the UI can explain the gap vs. the sitewide portfolio value.
   const perpValueExcluded = sumExcludedPerpEquity(metrics, contractsById)
-
-  // Total loan includes both free loans and margin loans
-  const currentFreeLoan = sumBy(debtMetrics, (m) => m.loan ?? 0)
-  const currentMarginLoan = sumBy(debtMetrics, (m) => m.marginLoan ?? 0)
-  const currentLoan = currentFreeLoan + currentMarginLoan
-  // getUnresolvedStatsForToken returns value net of loans; add them back for gross display.
-  const portfolioValue = portfolioValueNet + currentLoan
-
-  // Calculate equity from net portfolio value (already excludes loans).
-  // Using equity prevents the compounding loop where borrowing increases borrowing capacity.
-  // Note: Balance is not included since loans are taken against positions.
-  const equity = Math.max(0, portfolioValueNet)
 
   // Daily limit resets at midnight PT
   const midnightPT = getMidnightPacific()

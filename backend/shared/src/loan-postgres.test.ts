@@ -7,11 +7,17 @@ jest.mock('shared/supabase/init', () => {
 })
 
 import { PGlite } from '@electric-sql/pglite'
+import { sortBy } from 'lodash'
 import { claimFreeLoan } from 'api/claim-free-loan'
 import { getNextLoanAmount } from 'api/get-next-loan-amount'
 import { requestLoan } from 'api/request-loan'
 import { getDefaultMetric } from 'common/calculate-metrics'
-import { createSupabaseDirectClient, pgp } from 'shared/supabase/init'
+import {
+  createSupabaseDirectClient,
+  pgp,
+  SupabaseDirectClient,
+} from 'shared/supabase/init'
+import { getUnresolvedContractMetricsContractsAnswers } from 'shared/update-user-portfolio-histories-core'
 
 // The loan endpoints against Postgres (PGlite): the real handlers, limits and
 // writes. What a loan pays out has to be owed, on markets that are still open
@@ -35,6 +41,7 @@ let db: PGlite
 // Something else happens just before a loan's statement: the nth one that
 // matches waits for the nth step.
 const USER_LOCK = /for update/
+const ANSWERS_READ = /distinct on \(a\.id\)/
 const LOAN_WRITES = /update users as u/
 let interruption: { at: RegExp; steps: (() => Promise<unknown>)[] } | undefined
 
@@ -69,9 +76,18 @@ const client = {
     const row = (await rows(sql, values))[0] ?? null
     return map && row ? map(row) : row
   },
-  multi: async (sql: string, values?: unknown) =>
-    (await exec(sql, values)).map((result) => result.rows),
+  // One statement after the other: another session can commit in between.
+  multi: async (sql: string, values?: unknown) => {
+    const all = values === undefined ? sql : pgp.as.format(sql, values)
+    const results: Row[][] = []
+    for (const statement of all.split(/;\s*\n/))
+      if (statement.trim()) results.push(await rows(statement))
+    return results
+  },
   tx: async (...args: unknown[]) => {
+    // A loan's statements see what was committed before each of them, as these
+    // tests have it, at the default isolation level only.
+    expect(args[0]).not.toHaveProperty('mode')
     await db.exec('begin')
     try {
       const work = args[args.length - 1] as (tx: unknown) => Promise<unknown>
@@ -246,6 +262,17 @@ const seedPosition = async (
   )
 }
 
+const setProb = (contractId: string, prob: number) =>
+  commitElsewhere(
+    `update contracts set data = data || '{"prob": ${prob}}'
+     where id = '${contractId}'`
+  )
+const setAnswerProb = (id: string, prob: number) =>
+  commitElsewhere(`update answers set prob = ${prob} where id = '${id}'`)
+const switchLoansOff = () =>
+  commitElsewhere(
+    `update system_trading_status set status = false where token = 'LOAN'`
+  )
 const resolveMarket = (id: string) =>
   commitElsewhere(
     `update contracts set resolution_time = now(),
@@ -266,6 +293,18 @@ const borrow = (amount: number) =>
     distributed: { contractId: string; loanAmount: number }[]
   }>
 const claim = () => claimFreeLoan({}, auth, req)
+const getLimits = () => getNextLoanAmount({ userId: USER }, undefined, req)
+
+// A position that takes no loan itself (its market is unlisted) but raises the
+// total and daily limits, so that the others' room is the tightest limit.
+const seedEquity = async (value: number) => {
+  await seedMarket('unlisted')
+  await rows(
+    `update contracts set data = data || '{"visibility": "unlisted"}'
+     where id = 'unlisted'`
+  )
+  await seedPosition('unlisted', value)
+}
 
 // What was paid, and what is owed for it by position (contract or answer).
 const getBooks = async () => {
@@ -399,6 +438,21 @@ describe('request-loan', () => {
     })
   })
 
+  it('lends whole millionths, and says how much', async () => {
+    await seedMarket('m')
+    await seedPosition('m', 1000)
+
+    const loan = await borrow(1.2345678)
+
+    expect(loan.amount).toBe(1.234567)
+    expect(await getBooks()).toEqual({
+      balance: 1.234567,
+      claimed: false,
+      txns: [{ category: 'MARGIN_LOAN', amount: 1.234567 }],
+      owed: [{ key: 'm', free: 0, margin: 1.234567 }],
+    })
+  })
+
   it('refuses an amount too small to split', async () => {
     await seedMarket('m')
     await seedPosition('m', 1000)
@@ -410,21 +464,81 @@ describe('request-loan', () => {
     expect(await getBooks()).toEqual(NOTHING_PAID)
   })
 
-  it('stops when loans are switched off while it waits its turn', async () => {
-    await seedMarket('m')
-    await seedPosition('m', 1000)
+  it('values every position at the same moment', async () => {
+    await seedEquity(10_000)
+    await seedMarket('binary')
+    await seedMarket('set', ['answer'])
+    await seedPosition('binary', 500)
+    await seedPosition('set', 500, { answerId: 'answer' })
+    // 1000 shares of each, worth 1000 together both before and after these
+    // trades. Reading one before and one after made them worth 1600.
+    await setProb('binary', 0.8)
+    await setAnswerProb('answer', 0.2)
     interruption = {
-      at: USER_LOCK,
+      at: ANSWERS_READ,
       steps: [
-        () =>
-          commitElsewhere(
-            `update system_trading_status set status = false where token = 'LOAN'`
-          ),
+        async () => {
+          await setProb('binary', 0.2)
+          await setAnswerProb('answer', 0.8)
+        },
       ],
     }
 
-    await expect(borrow(100)).rejects.toMatchObject({ code: 503 })
+    await expect(borrow(800)).rejects.toMatchObject({
+      code: 400,
+      message: expect.stringContaining('50% of its current value'),
+    })
     expect(await getBooks()).toEqual(NOTHING_PAID)
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 500 })
+  })
+
+  it('lends all the room it shows, and none past it', async () => {
+    await seedEquity(1000)
+    await seedMarket('m')
+    // Worth 4.02, so it can owe 2.01.
+    await seedPosition('m', 4.02, { loan: 1.01 })
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 1 })
+
+    await expect(borrow(1.01)).rejects.toMatchObject({
+      message: expect.stringContaining('Available: 1.00'),
+    })
+    await borrow(1)
+
+    expect((await getBooks()).owed).toEqual([
+      { key: 'm', free: 1.01, margin: 1 },
+    ])
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 0 })
+  })
+
+  it('rounds the amount it says is available down', async () => {
+    await seedEquity(1000)
+    await seedMarket('m')
+    // It can owe 33.338.
+    await seedPosition('m', 66.676)
+
+    await expect(borrow(50)).rejects.toMatchObject({
+      message: expect.stringContaining('Available: 33.33'),
+    })
+    expect((await borrow(33.33)).amount).toBe(33.33)
+  })
+
+  it('counts what is owed on a position it cannot value', async () => {
+    await seedMarket('m')
+    await seedMarket('set', ['answer'])
+    await seedPosition('m', 1000)
+    await seedPosition('set', 500, { answerId: 'missing', loan: 200 })
+
+    expect(await getLimits()).toMatchObject({
+      portfolioValue: 1000,
+      currentLoan: 200,
+      equity: 800,
+      available: 600,
+      availableToday: 80,
+    })
+    await expect(borrow(81)).rejects.toMatchObject({
+      message: expect.stringContaining('Available today: 80.00'),
+    })
+    expect((await borrow(80)).amount).toBe(80)
   })
 
   it('does not lend against a negative loan', async () => {
@@ -435,8 +549,7 @@ describe('request-loan', () => {
 
     // A tenth of the 1100 the positions are worth. Netted in, the negative
     // loan made that 115 and showed the user 50 in credit.
-    const limits = await getNextLoanAmount({ userId: USER }, undefined, req)
-    expect(limits).toMatchObject({
+    expect(await getLimits()).toMatchObject({
       equity: 1100,
       portfolioValue: 1100,
       currentLoan: 0,
@@ -457,5 +570,89 @@ describe('request-loan', () => {
       { key: 'bad', free: -50, margin: 0 },
       { key: 'good', free: 0, margin: 110 },
     ])
+  })
+})
+
+describe('switching loans off', () => {
+  const loans: [string, () => Promise<unknown>][] = [
+    ['a margin loan', () => borrow(100)],
+    ['a daily free loan', claim],
+  ]
+
+  it.each(loans)('stops %s that is waiting its turn', async (_, take) => {
+    await seedMarket('m')
+    await seedPosition('m', 1000)
+    interruption = { at: USER_LOCK, steps: [switchLoansOff] }
+
+    await expect(take()).rejects.toMatchObject({ code: 503 })
+    expect(await getBooks()).toEqual(NOTHING_PAID)
+  })
+
+  it.each(loans)('stops %s that has to be planned again', async (_, take) => {
+    await seedMarket('stays')
+    await seedMarket('resolves')
+    await seedPosition('stays', 1000)
+    await seedPosition('resolves', 1000)
+    interruption = {
+      at: LOAN_WRITES,
+      steps: [
+        async () => {
+          await resolveMarket('resolves')
+          await switchLoansOff()
+        },
+      ],
+    }
+
+    await expect(take()).rejects.toMatchObject({ code: 503 })
+    expect(await getBooks()).toEqual(NOTHING_PAID)
+  })
+})
+
+describe('getUnresolvedContractMetricsContractsAnswers', () => {
+  it('reads the same in one statement as in three', async () => {
+    await seedMarket('binary')
+    await seedMarket('set', ['a', 'b', 'resolved'])
+    await seedMarket('gone')
+    await seedPosition('binary', 1000 / 3, { loan: 0.1 })
+    await seedPosition('set', 20, { answerId: 'a', loan: 1.01 })
+    await seedPosition('set', 30, { answerId: 'b' })
+    await seedPosition('set', 40, { answerId: 'resolved', loan: 5 })
+    await seedPosition('gone', 50, { loan: 5 })
+    await resolveMarket('gone')
+    await resolveAnswer('resolved')
+    // Everything a value could lose on its way through JSON.
+    await db.exec(`
+      update contracts set
+        data = data || '{"question": "Will \\"it\\" — é 🎄\\n?", "prob": 0.12345678901234568}',
+        importance_score = 0.1234567890123456789, view_count = 9007199254740991,
+        home_page_score_adjustment = -1e-7, boosted = null,
+        home_page_score_adjustment_expires_at = '2027-01-02 03:04:05.678901+10:30';
+      update answers set
+        text = 'Yes, "really" \\ 🎄', prob = 0.98765432109876543,
+        pool_yes = 123456.789012345678, created_time = '2026-12-22 01:02:03.999999+00',
+        midpoint = null;
+      update user_contract_metrics set margin_loan = 0.30000000000000004;
+    `)
+
+    const pg = client as unknown as SupabaseDirectClient
+    const byId = async (options?: { oneSnapshot: boolean }) => {
+      const loaded = await getUnresolvedContractMetricsContractsAnswers(
+        pg,
+        [USER],
+        options
+      )
+      return {
+        ...loaded,
+        metrics: sortBy(loaded.metrics, ['contractId', 'answerId']),
+        contracts: sortBy(loaded.contracts, 'id'),
+        answers: sortBy(loaded.answers, 'id'),
+      }
+    }
+    const one = await byId({ oneSnapshot: true })
+
+    expect(one).toEqual(await byId())
+    expect(one.contracts.map((c) => c.id)).toEqual(['binary', 'set'])
+    expect(one.answers.map((a) => a.id)).toEqual(['a', 'b'])
+    expect(one.metrics.map((m) => m.answerId)).toEqual([null, 'a', 'b'])
   })
 })

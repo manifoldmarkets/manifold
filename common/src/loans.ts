@@ -4,7 +4,7 @@ import { ContractMetric } from './contract-metric'
 import { Answer } from './answer'
 import { Contract, ContractToken, isMultiCpmm } from './contract'
 import { filterDefined } from './util/array'
-import { EPSILON, floatingLesserEqual } from './util/math'
+import { EPSILON, exactDecimalSum, floatingLesserEqual } from './util/math'
 import { pacificStartOfDayMs } from './streak-snapshot'
 
 export type LoanTrackingRow = {
@@ -271,11 +271,12 @@ export const getGeneralLoanHeadroom = (
 /**
  * Sizes a general loan request against the live headroom.
  *
- * Without clampToLimit the loan is exactly `amount`, or fails. With it, the
- * loan is cut to the headroom instead of failing, as long as that leaves at
- * least M$1 (or `amount`, if less). The loan modal's max is a snapshot:
- * equity moves with every price change, so by the time a max request lands
- * the live limit is often a fraction lower.
+ * Without clampToLimit the loan is `amount`, or fails. With it, the loan is
+ * cut to the headroom instead of failing, as long as that leaves at least M$1
+ * (or `amount`, if less). The loan modal's max is a snapshot: equity moves
+ * with every price change, so by the time a max request lands the live limit
+ * is often a fraction lower. Either way distributeMarginLoan then drops
+ * anything finer than a millionth of a mana.
  *
  * availableRoom, when given, is the room under each eligible position's
  * loan-to-value cap (getMarginLoanCapacity) and bounds the loan like the
@@ -482,8 +483,9 @@ export type MarginLoanPosition = {
   answerId: string | null
   // What the position is worth as collateral (getCollateralValue).
   value: number
-  // Free + margin loan already on the position.
-  loan: number
+  // What the position already owes.
+  freeLoan: number
+  marginLoan: number
 }
 
 /**
@@ -568,47 +570,60 @@ export const getMarginLoanPositions = (
         contractId: m.contractId,
         answerId: m.answerId,
         value: getCollateralValue(m.totalShares ?? {}, prob),
-        loan: freeLoan + marginLoan,
+        freeLoan,
+        marginLoan,
       }
     })
   )
 
+// Margin loans are made in whole millionths of a mana. The database adds loans
+// up as decimals, so parts in whole units add up to exactly what is paid out.
+// Parts with a double's full precision can miss it by a rounding.
+const LOAN_UNITS_PER_MANA = 1_000_000
+
+// The most one loan can be: a billion mana. Doubles get too coarse to hold
+// every millionth not far above that.
+const MAX_LOAN_UNITS = 1_000_000_000 * LOAN_UNITS_PER_MANA
+
+// The whole units that fit in an amount after taking off what is owed: rounded,
+// then one less if that went over. Compared as decimals, like the database
+// does: in doubles 2.01 - 1.01 is a bit less than 1, and would lose a unit.
+const toLoanUnits = (amount: number, ...owed: number[]) => {
+  const left = (units: number) =>
+    exactDecimalSum([
+      amount,
+      ...owed.map((x) => -x),
+      -units / LOAN_UNITS_PER_MANA,
+    ])
+  const units = Math.round(left(0) * LOAN_UNITS_PER_MANA)
+  return left(units) < 0 ? units - 1 : units
+}
+
 /**
- * How much more loan a position can take before it owes maxLoanToValue of its
- * value. Zero for anything that isn't a finite, positive value with a finite,
- * non-negative loan, so bad data never makes room.
+ * How many more loan units a position can take before it owes maxLoanToValue
+ * of its value. Zero for anything that isn't a finite, positive value with
+ * finite, non-negative loans, so bad data never makes room.
  */
-export const getPositionLoanRoom = (
-  position: Pick<MarginLoanPosition, 'value' | 'loan'>,
+const getPositionRoomUnits = (
+  position: Pick<MarginLoanPosition, 'value' | 'freeLoan' | 'marginLoan'>,
   maxLoanToValue: number
 ): number => {
-  const { value, loan } = position
+  const { value, freeLoan, marginLoan } = position
   if (
     !Number.isFinite(value) ||
-    !Number.isFinite(loan) ||
+    !Number.isFinite(freeLoan) ||
+    !Number.isFinite(marginLoan) ||
     !Number.isFinite(maxLoanToValue) ||
     value <= 0 ||
-    loan < 0 ||
+    freeLoan < 0 ||
+    marginLoan < 0 ||
     maxLoanToValue <= 0
   ) {
     return 0
   }
   // Never let a position owe more than it's worth, whatever ratio is passed.
   const cap = value * Math.min(1, maxLoanToValue)
-  return Math.max(0, cap - loan)
-}
-
-// Margin loans are split in whole millionths of a mana. The database adds loans
-// up as decimals, so parts in whole units add up to exactly what is paid out.
-// Parts with a double's full precision can miss it by a rounding.
-const LOAN_UNITS_PER_MANA = 1_000_000
-
-// The whole units that fit in an amount: rounded, then one less if that went
-// over it. Flooring would lose a unit of 2.01, which times a million is
-// 2009999.9999999998.
-const toLoanUnits = (amount: number) => {
-  const units = Math.round(amount * LOAN_UNITS_PER_MANA)
-  return units / LOAN_UNITS_PER_MANA > amount ? units - 1 : units
+  return Math.max(0, toLoanUnits(cap, freeLoan, marginLoan))
 }
 
 // Each position's room, in loan units. A position listed more than once gets
@@ -625,7 +640,7 @@ const getRoomUnits = (
     units:
       counts[key(position)] > 1
         ? 0
-        : toLoanUnits(getPositionLoanRoom(position, maxLoanToValue)),
+        : getPositionRoomUnits(position, maxLoanToValue),
   }))
 }
 
@@ -634,8 +649,10 @@ export const getMarginLoanCapacity = (
   positions: MarginLoanPosition[],
   maxLoanToValue: number
 ): number =>
-  sumBy(getRoomUnits(positions, maxLoanToValue), (p) => p.units) /
-  LOAN_UNITS_PER_MANA
+  Math.min(
+    MAX_LOAN_UNITS,
+    sumBy(getRoomUnits(positions, maxLoanToValue), (p) => p.units)
+  ) / LOAN_UNITS_PER_MANA
 
 /**
  * Spreads a margin loan over the positions in proportion to their room, so
@@ -657,7 +674,7 @@ export const distributeMarginLoan = (
     (p) => p.units > 0
   )
   const capacity = sumBy(withRoom, (p) => p.units)
-  const total = Math.min(toLoanUnits(loanAmount), capacity)
+  const total = Math.min(toLoanUnits(loanAmount), capacity, MAX_LOAN_UNITS)
   if (!(total > 0)) return []
 
   // Rounding each share down leaves less than a unit per position over, which

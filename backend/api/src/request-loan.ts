@@ -3,24 +3,16 @@ import { SupabaseTransaction } from 'shared/supabase/init'
 import { getUser, log } from 'shared/utils'
 import {
   distributeMarginLoan,
-  filterLoanEquityMetrics,
   getGeneralLoanHeadroom,
   getMarginLoanCapacity,
   getMarginLoanPositions,
   getMaxPositionLoanToValue,
   getMidnightPacific,
-  keyContractsWithLiveAnswers,
   sizeGeneralLoan,
-  withoutNegativeLoans,
 } from 'common/loans'
 import { MarginLoanTxn } from 'common/txn'
 import { exactDecimalSum } from 'common/util/math'
 import { txnToRow } from 'shared/txn/run-txn'
-import { sumBy } from 'lodash'
-import {
-  getUnresolvedContractMetricsContractsAnswers,
-  getUnresolvedStatsForToken,
-} from 'shared/update-user-portfolio-histories-core'
 import { convertPortfolioHistory } from 'common/supabase/portfolio-metrics'
 import { getInsertQuery } from 'shared/supabase/utils'
 import {
@@ -43,6 +35,7 @@ import {
 } from 'common/supporter-config'
 import { type Row } from 'common/supabase/utils'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
+import { getLoanPortfolio } from './helpers/loan-portfolio'
 
 export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
   const { amount, clampToLimit, contractId, answerId: _answerId } = props
@@ -191,29 +184,10 @@ const planGeneralLoan = async (
   midnightPT: Date
 ) => {
   // General loan - distribute proportionally across all markets
-  const { contracts, metrics, answers } =
-    await getUnresolvedContractMetricsContractsAnswers(tx, [userId])
-  // Value answers at their live probability, not the copy on the contract.
-  const contractsById = keyContractsWithLiveAnswers(contracts, answers)
-  // Equity and debt count the same loans.
-  const debtMetrics = withoutNegativeLoans(metrics)
-  // Perps neither receive loans nor collateralize them — exclude from equity.
-  const { value: portfolioValueNet } = getUnresolvedStatsForToken(
-    'MANA',
-    filterLoanEquityMetrics(debtMetrics, contractsById),
-    contractsById
+  const { metrics, contractsById, loanTotal, equity } = await getLoanPortfolio(
+    tx,
+    userId
   )
-
-  // Calculate current loan from live contract metrics (not cached portfolio history)
-  // to stay consistent with get-next-loan-amount which also sums from metrics.
-  const currentFreeLoan = sumBy(debtMetrics, (m) => m.loan ?? 0)
-  const currentMarginLoan = sumBy(debtMetrics, (m) => m.marginLoan ?? 0)
-  const loanTotal = currentFreeLoan + currentMarginLoan
-
-  // Calculate equity from net portfolio value (already excludes loans).
-  // Using equity prevents the compounding loop where borrowing increases borrowing capacity.
-  // Note: Balance is not included since loans are taken against positions.
-  const equity = Math.max(0, portfolioValueNet)
 
   // Daily limit is 10% of equity per day, resetting at midnight PT.
   const todayLoansResult = await tx.oneOrNone<{ total: number }>(
@@ -261,16 +235,16 @@ const planGeneralLoan = async (
             2
           )}, current loan: ${loanTotal.toFixed(
             2
-          )}, available: ${availableTotal.toFixed(2)}`
+          )}, available: ${formatAvailable(availableTotal)}`
         : sized.exceeded === 'daily'
         ? `Daily loan limit exceeded. You can borrow up to ${dailyLimit.toFixed(
             2
           )} per day (resets at midnight PT). You've already borrowed ${todayLoans.toFixed(
             2
-          )} today. Available today: ${availableToday.toFixed(2)}`
+          )} today. Available today: ${formatAvailable(availableToday)}`
         : `Loan amount exceeds what your eligible positions can carry. Each position can owe up to ${Math.round(
             maxLoanToValue * 100
-          )}% of its current value. Available: ${capacity.toFixed(2)}`
+          )}% of its current value. Available: ${formatAvailable(capacity)}`
     )
   }
 
@@ -288,6 +262,11 @@ const planGeneralLoan = async (
   const loanAmount = exactDecimalSum(distributions.map((d) => d.loanAmount))
   return { loanAmount, distributions }
 }
+
+// Rounded down, so that asking for the amount shown isn't refused as well. The
+// tiny extra keeps 1.15, which times 100 is 114.99999999999999, at 1.15.
+const formatAvailable = (amount: number) =>
+  (Math.floor(amount * 100 + 1e-6) / 100).toFixed(2)
 
 const payUserLoan = (userId: string, payout: number) => {
   const loanTxn: Omit<MarginLoanTxn, 'id' | 'createdTime'> = {

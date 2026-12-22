@@ -90,14 +90,6 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
     )
   }
 
-  // Check if loans are globally disabled
-  const loanStatus = await pg.oneOrNone<{ status: boolean }>(
-    `SELECT status FROM system_trading_status WHERE token = 'LOAN'`
-  )
-  if (loanStatus?.status === false) {
-    throw new APIError(503, 'Free loans are temporarily disabled')
-  }
-
   // Get last claim time
   const lastClaimResult = await pg.oneOrNone<{ last_free_loan_claim: Date }>(
     `SELECT last_free_loan_claim FROM users WHERE id = $1`,
@@ -124,6 +116,15 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
           await tx.oneOrNone('select 1 from users where id = $1 for update', [
             userId,
           ])
+
+          // Check if loans are globally disabled. Read here, not before the
+          // queue, so that switching loans off also stops the ones waiting.
+          const loanStatus = await tx.oneOrNone<{ status: boolean }>(
+            `SELECT status FROM system_trading_status WHERE token = 'LOAN'`
+          )
+          if (loanStatus?.status === false) {
+            throw new APIError(503, 'Free loans are temporarily disabled')
+          }
 
           // Re-check claim availability under the lock, against the day the
           // claim will be stamped with (NOW() below), not the app clock.
