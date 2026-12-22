@@ -202,12 +202,11 @@ const planGeneralLoan = async (
     )
   }
 
-  // Each position can owe at most maxLoanToValue of its current value, so
-  // selling one doesn't cost more in loan repayment than it brings in. The
-  // total and daily limits count every position, but only these take the
-  // loan, so their room can run out first.
-  const maxLoanToValue = getMaxPositionLoanToValue(maxLoanPercent)
-  const capacity = getMarginLoanCapacity(positions, maxLoanToValue)
+  // Each position can owe at most getMaxPositionLoanToValue of its current
+  // value, so selling one doesn't cost more in loan repayment than it brings
+  // in. The total and daily limits count every position, but only these take
+  // the loan, so their room can run out first.
+  const capacity = getMarginLoanCapacity(positions, maxLoanPercent)
 
   // Total limit is tier-specific. Use the live loanTotal so validation
   // matches the UI display.
@@ -234,7 +233,7 @@ const planGeneralLoan = async (
             2
           )} today. Available today: ${formatAvailable(availableToday)}`
         : `Loan amount exceeds what your eligible positions can carry. Each position can owe up to ${Math.round(
-            maxLoanToValue * 100
+            getMaxPositionLoanToValue(maxLoanPercent) * 100
           )}% of its current value. Available: ${formatAvailable(capacity)}`
     )
   }
@@ -242,7 +241,7 @@ const planGeneralLoan = async (
   const distributions = distributeMarginLoan(
     sized.loanAmount,
     positions,
-    maxLoanToValue
+    maxLoanPercent
   )
   // There is room, so only an amount too small to split gives nothing.
   if (distributions.length === 0) {

@@ -629,6 +629,38 @@ describe('request-loan', () => {
     ])
   })
 
+  // Their fractions of a millionth come to almost six. Leaving out what might
+  // be a rounding, of positions this big, made that five and hid the M$1.
+  it('lends the last M$1 that six positions of M$100M share', async () => {
+    await seedEquity(1000)
+    for (const [i, room] of [0.16, 0.16, 0.16, 0.16, 0.18, 0.18].entries()) {
+      await seedMarket(`m${i}`)
+      await seedPosition(`m${i}`, 100_000_000, {
+        marginLoan: 50_000_000 - room,
+      })
+    }
+
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 1 })
+    expect((await borrow(1)).amount).toBe(1)
+    const { owed } = await getBooks()
+    expect(owed.map((o) => o.margin)).toEqual(Array(6).fill(50_000_000))
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 0 })
+  })
+
+  it('counts every digit the database has of a loan', async () => {
+    await seedEquity(1000)
+    await seedMarket('m')
+    await seedPosition('m', 100_000_000)
+    // As a number this reads back as 49999998.9999995, which leaves room for
+    // another millionth.
+    await rows(
+      `update user_contract_metrics set margin_loan = 49999998.9999995000000001
+       where contract_id = 'm'`
+    )
+
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 1 })
+  })
+
   it('stays within a millionth of the cap, one loan after another', async () => {
     await seedEquity(1000)
     await seedMarket('m')
@@ -826,7 +858,7 @@ describe('getUnresolvedContractMetricsContractsAnswers', () => {
       const loaded = await getUnresolvedContractMetricsContractsAnswers(
         pg,
         [USER],
-        { oneSnapshot, noProb: true }
+        { oneSnapshot, exact: true }
       )
       return {
         ...loaded,
@@ -840,7 +872,13 @@ describe('getUnresolvedContractMetricsContractsAnswers', () => {
     expect(one).toEqual(await byId(false))
     expect(one.contracts.map((c) => c.id)).toEqual(['binary', 'set'])
     expect(one.answers.map((a) => a.id)).toEqual(['a', 'b'])
-    expect(one.answers[0].noProb).toBe(0.01234567890123457)
+    // Every digit, also of what a number can't keep.
+    expect(one.answers[0].exactProb).toBe('0.98765432109876543')
+    expect(one.metrics.map((m) => m.exactDebt)).toEqual([
+      '0.40000000000000004',
+      '1.31000000000000004',
+      '0.30000000000000004',
+    ])
     expect(one.metrics.map((m) => m.answerId)).toEqual([null, 'a', 'b'])
   })
 })

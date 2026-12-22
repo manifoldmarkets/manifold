@@ -6,6 +6,7 @@ import {
   canClaimDailyFreeLoan,
   canTakeLoans,
   distributeMarginLoan,
+  ExactDebt,
   filterLoanEquityMetrics,
   getGeneralLoanHeadroom,
   getMarginLoanCapacity,
@@ -19,6 +20,7 @@ import {
   sumExcludedPerpEquity,
   withoutNegativeLoans,
 } from './loans'
+import { addDecimals, Decimal, toDecimal } from './util/decimal'
 import { exactDecimalSum } from './util/math'
 
 // Build minimal shapes — the helper only reads contractId and mechanism.
@@ -202,21 +204,21 @@ const position = (
 ): MarginLoanPosition => ({
   contractId,
   answerId,
-  value,
-  freeLoan,
-  marginLoan,
+  value: toDecimal(value),
+  owed: addDecimals(toDecimal(freeLoan), toDecimal(marginLoan)),
 })
+const toNumber = ({ digits, places }: Decimal) => Number(`${digits}e-${places}`)
 
 describe('getMarginLoanCapacity', () => {
   const getRoom = (
     value: number,
     freeLoan: number,
     marginLoan: number,
-    maxLoanToValue = 0.5
+    maxLoanPercent = 1
   ) =>
     getMarginLoanCapacity(
       [position('x', value, marginLoan, null, freeLoan)],
-      maxLoanToValue
+      maxLoanPercent
     )
 
   it('is the cap minus both loans already owed', () => {
@@ -227,23 +229,17 @@ describe('getMarginLoanCapacity', () => {
   it('is zero once the position owes its cap or more', () => {
     expect(getRoom(200, 60, 40)).toBe(0)
     // The reporter's Super Bowl answers: worth ~M$195, owing ~M$575.
-    expect(getRoom(195, 0, 575, 0.75)).toBe(0)
+    expect(getRoom(195, 0, 575, 3)).toBe(0)
   })
 
-  it('makes no room from bad data', () => {
-    for (const value of [NaN, Infinity, 0, -50]) {
-      expect(getRoom(value, 0, 0)).toBe(0)
-    }
-    for (const loan of [NaN, Infinity, -500]) {
-      expect(getRoom(100, loan, 0)).toBe(0)
-      expect(getRoom(100, 0, loan)).toBe(0)
-    }
-    expect(getRoom(100, 0, 0, NaN)).toBe(0)
-    expect(getRoom(100, 0, 0, 0)).toBe(0)
+  it('makes no room from no value or no limit', () => {
+    for (const value of [0, -50]) expect(getRoom(value, 0, 0)).toBe(0)
+    for (const maxLoanPercent of [0, -1, NaN, Infinity])
+      expect(getRoom(100, 0, 0, maxLoanPercent)).toBe(0)
   })
 
   it('never lets a position owe more than it is worth', () => {
-    expect(getRoom(100, 0, 0, 3)).toBe(100)
+    expect(getRoom(100, 0, 0, 1e12)).toBe(100)
   })
 
   it('counts whole millionths, to the nearest', () => {
@@ -259,21 +255,52 @@ describe('getMarginLoanCapacity', () => {
     // 0.1 + 0.2 is 0.30000000000000004.
     expect(getRoom(2.6, 0.1, 0.2)).toBe(1)
     // 1.4 × 0.75 is 1.0499999999999998.
-    expect(getRoom(1.4, 0.05, 0, 0.75)).toBe(1)
+    expect(getRoom(1.4, 0.05, 0, 3)).toBe(1)
   })
 
   it('does not lose the last M$1 when positions share it', () => {
     // Three rooms of a third of a mana came to 0.999999.
     const lost = [...range(2, 200), 999, 1001].filter((n) => {
       const positions = range(n).map((i) => position(`p${i}`, 100, 50 - 1 / n))
-      const parts = distributeMarginLoan(1, positions, 0.5)
+      const parts = distributeMarginLoan(1, positions, 1)
       return (
-        getMarginLoanCapacity(positions, 0.5) !== 1 ||
+        getMarginLoanCapacity(positions, 1) !== 1 ||
         exactDecimalSum(parts.map((d) => d.loanAmount)) !== 1 ||
         parts.some((d) => d.loanAmount - 1 / n > 0.999999e-6)
       )
     })
     expect(lost).toEqual([])
+  })
+
+  it('does not lose the last M$1 however big the positions are', () => {
+    // Room for 0.16 on four, 0.18 on two.
+    const positions = [0.84, 0.84, 0.84, 0.84, 0.82, 0.82].map((part, i) =>
+      position(`p${i}`, 100_000_000, 49_999_999 + part)
+    )
+    expect(getMarginLoanCapacity(positions, 1)).toBe(1)
+    const parts = distributeMarginLoan(1, positions, 1)
+    expect(parts.map((d) => d.loanAmount)).toEqual([
+      0.16, 0.16, 0.16, 0.16, 0.18, 0.18,
+    ])
+  })
+
+  it('gives the same room in any order', () => {
+    // Their fractions of a millionth come to a half. In doubles that was a
+    // half or just under it, by the order they were added in.
+    const a = position('a', 0.9000003, 0.15)
+    const b = position('b', 0.9000003, 0.15)
+    const c = position('c', 0.8214394, 0.01072049999999774)
+    const orders = [
+      [a, b, c],
+      [a, c, b],
+      [b, a, c],
+      [b, c, a],
+      [c, a, b],
+      [c, b, a],
+    ]
+    expect(orders.map((ps) => getMarginLoanCapacity(ps, 1))).toEqual(
+      orders.map(() => 1)
+    )
   })
 
   it('does not take the rounding of a double for room', () => {
@@ -283,19 +310,19 @@ describe('getMarginLoanCapacity', () => {
     const tiny = range(30).map((i) => position(`tiny${i}`, 2.4e-8, 0))
     const positions = [huge, ...tiny]
 
-    const capacity = getMarginLoanCapacity(positions, 0.75)
+    const capacity = getMarginLoanCapacity(positions, 3)
     expect(capacity).toBe(0.794751)
-    expect(distributeMarginLoan(capacity, positions, 0.75)).toEqual([
+    expect(distributeMarginLoan(capacity, positions, 3)).toEqual([
       { contractId: 'huge', answerId: null, loanAmount: 0.79475 },
       { contractId: 'tiny0', answerId: null, loanAmount: 0.000001 },
     ])
   })
 
-  it('counts a position for at most M$100M, and lends at most that', () => {
-    expect(getRoom(4e8, 0, 0)).toBe(5e7)
+  it('lends at most M$100M at a time', () => {
+    expect(getRoom(4e8, 0, 0)).toBe(1e8)
     const positions = ['x', 'y', 'z'].map((id) => position(id, 4e8, 0))
-    expect(getMarginLoanCapacity(positions, 0.5)).toBe(1e8)
-    const parts = distributeMarginLoan(3e8, positions, 0.5).map(
+    expect(getMarginLoanCapacity(positions, 1)).toBe(1e8)
+    const parts = distributeMarginLoan(3e8, positions, 1).map(
       (d) => d.loanAmount
     )
     expect(exactDecimalSum(parts)).toBe(1e8)
@@ -324,9 +351,8 @@ describe('distributeMarginLoan', () => {
   it('never pushes a position a millionth past its cap (randomized)', () => {
     const random = seededRandom(4231)
     for (let trial = 0; trial < 500; trial++) {
-      const maxLoanToValue = getMaxPositionLoanToValue(
-        1 + Math.floor(random() * 3)
-      )
+      const maxLoanPercent = 1 + Math.floor(random() * 3)
+      const maxLoanToValue = getMaxPositionLoanToValue(maxLoanPercent)
       const positions = Array.from(
         { length: 1 + Math.floor(random() * 12) },
         (_, i) => {
@@ -337,7 +363,7 @@ describe('distributeMarginLoan', () => {
           return position(`c${i}`, value, loan - freeLoan, null, freeLoan)
         }
       )
-      const capacity = getMarginLoanCapacity(positions, maxLoanToValue)
+      const capacity = getMarginLoanCapacity(positions, maxLoanPercent)
       const amounts = [
         // Includes requests past capacity: those must not overflow either.
         random() * capacity * 1.5,
@@ -350,7 +376,7 @@ describe('distributeMarginLoan', () => {
         const distributions = distributeMarginLoan(
           amount,
           positions,
-          maxLoanToValue
+          maxLoanPercent
         )
         const byKey = loanByKey(distributions)
 
@@ -358,8 +384,8 @@ describe('distributeMarginLoan', () => {
           const added = byKey[`${p.contractId}-`] ?? 0
           expect(added).toBeGreaterThanOrEqual(0)
           if (added === 0) continue
-          const cap = p.value * maxLoanToValue
-          const left = cap - p.freeLoan - p.marginLoan - added
+          const cap = toNumber(p.value) * maxLoanToValue
+          const left = cap - toNumber(p.owed) - added
           expect(left).toBeGreaterThan(-1e-6)
           // A full loan leaves less than a millionth.
           if (amount === capacity) expect(left).toBeLessThan(1e-6)
@@ -382,7 +408,7 @@ describe('distributeMarginLoan', () => {
   it('splits a loan into parts that add up to exactly it', () => {
     // Three doubles of 50 / 3 came to 49.999999999999992 as decimals.
     const positions = ['x', 'y', 'z'].map((id) => position(id, 100, 0))
-    const parts = distributeMarginLoan(50, positions, 0.5).map(
+    const parts = distributeMarginLoan(50, positions, 1).map(
       (d) => d.loanAmount
     )
     expect(parts).toEqual([16.666667, 16.666667, 16.666666])
@@ -393,30 +419,32 @@ describe('distributeMarginLoan', () => {
     const lend = (
       amount: number,
       positions: MarginLoanPosition[],
-      cap: number
+      maxLoanPercent: number
     ) =>
       exactDecimalSum(
-        distributeMarginLoan(amount, positions, cap).map((d) => d.loanAmount)
+        distributeMarginLoan(amount, positions, maxLoanPercent).map(
+          (d) => d.loanAmount
+        )
       )
     // Together these have more room than a double can count in millionths.
     const many = Array.from({ length: 200 }, (_, i) =>
       position(`p${i}`, 1e8, 0)
     )
-    expect(lend(99_999_999.999999, many, 2 / 3)).toBe(99_999_999.999999)
+    expect(lend(99_999_999.999999, many, 2)).toBe(99_999_999.999999)
 
     const whale = [
-      position('whale', 173_900_000_000, 0),
+      position('whale', 99_999_999, 0),
       ...Array.from({ length: 11 }, (_, i) =>
         position(`small${i}`, 0.000174, 0)
       ),
     ]
-    expect(getMarginLoanCapacity(whale, 0.5)).toBe(50_000_000.000957)
-    expect(lend(1e8, whale, 0.5)).toBe(50_000_000.000957)
+    expect(getMarginLoanCapacity(whale, 1)).toBe(49_999_999.500957)
+    expect(lend(1e8, whale, 1)).toBe(49_999_999.500957)
   })
 
   it('drops anything finer than a millionth', () => {
     const lend = (amount: number) =>
-      distributeMarginLoan(amount, [position('x', 100, 0)], 0.5).map(
+      distributeMarginLoan(amount, [position('x', 100, 0)], 1).map(
         (d) => d.loanAmount
       )
     expect(lend(1.2345678)).toEqual([1.234567])
@@ -430,7 +458,7 @@ describe('distributeMarginLoan', () => {
       position('superbowl', 195, 575, id)
     )
     const clean = position('binary', 1000, 0)
-    expect(distributeMarginLoan(300, [...answers, clean], 0.5)).toEqual([
+    expect(distributeMarginLoan(300, [...answers, clean], 1)).toEqual([
       { contractId: 'binary', answerId: null, loanAmount: 300 },
     ])
   })
@@ -441,7 +469,7 @@ describe('distributeMarginLoan', () => {
       position('y', 400, 100), // room 100
       position('z', 100, 50), // room 0
     ]
-    const byKey = loanByKey(distributeMarginLoan(300, positions, 0.5))
+    const byKey = loanByKey(distributeMarginLoan(300, positions, 1))
     expect(byKey['x-']).toBeCloseTo(250)
     expect(byKey['y-']).toBeCloseTo(50)
     expect(byKey['z-']).toBeUndefined()
@@ -449,40 +477,40 @@ describe('distributeMarginLoan', () => {
 
   it('weights by value, not cost basis, when nothing is borrowed yet', () => {
     const positions = [position('small', 100, 0), position('large', 300, 0)]
-    const byKey = loanByKey(distributeMarginLoan(100, positions, 0.5))
+    const byKey = loanByKey(distributeMarginLoan(100, positions, 1))
     expect(byKey['small-']).toBeCloseTo(25)
     expect(byKey['large-']).toBeCloseTo(75)
   })
 
   it('fills every position exactly to its cap at full capacity', () => {
     const positions = [position('x', 1000, 100), position('y', 300, 0)]
-    const maxLoanToValue = 0.75
-    const capacity = getMarginLoanCapacity(positions, maxLoanToValue)
+    const maxLoanPercent = 3
+    const capacity = getMarginLoanCapacity(positions, maxLoanPercent)
     expect(capacity).toBeCloseTo(650 + 225)
     const byKey = loanByKey(
-      distributeMarginLoan(capacity, positions, maxLoanToValue)
+      distributeMarginLoan(capacity, positions, maxLoanPercent)
     )
     expect(100 + byKey['x-']).toBeCloseTo(750)
     expect(byKey['y-']).toBeCloseTo(225)
   })
 
   it('distributes only the capacity when asked for more', () => {
-    expect(distributeMarginLoan(1000, [position('x', 100, 0)], 0.5)).toEqual([
+    expect(distributeMarginLoan(1000, [position('x', 100, 0)], 1)).toEqual([
       { contractId: 'x', answerId: null, loanAmount: 50 },
     ])
   })
 
   it('returns nothing when no position has room', () => {
     const positions = [position('x', 100, 60), position('y', 0, 0)]
-    expect(getMarginLoanCapacity(positions, 0.5)).toBe(0)
-    expect(distributeMarginLoan(10, positions, 0.5)).toEqual([])
-    expect(distributeMarginLoan(10, [], 0.5)).toEqual([])
+    expect(getMarginLoanCapacity(positions, 1)).toBe(0)
+    expect(distributeMarginLoan(10, positions, 1)).toEqual([])
+    expect(distributeMarginLoan(10, [], 1)).toEqual([])
   })
 
   it('returns nothing for a non-positive or non-finite amount', () => {
     const positions = [position('x', 100, 0)]
     for (const amount of [0, -5, NaN, Infinity]) {
-      expect(distributeMarginLoan(amount, positions, 0.5)).toEqual([])
+      expect(distributeMarginLoan(amount, positions, 1)).toEqual([])
     }
   })
 
@@ -493,27 +521,15 @@ describe('distributeMarginLoan', () => {
       position('dup', 100, 0),
       position('ok', 100, 0),
     ]
-    expect(getMarginLoanCapacity(positions, 0.5)).toBe(50)
-    const byKey = loanByKey(distributeMarginLoan(50, positions, 0.5))
+    expect(getMarginLoanCapacity(positions, 1)).toBe(50)
+    const byKey = loanByKey(distributeMarginLoan(50, positions, 1))
     expect(byKey['dup-']).toBeUndefined()
     expect(byKey['ok-']).toBeCloseTo(50)
   })
 
   it('tells answers of one market apart', () => {
     const positions = [position('m', 100, 0, 'a'), position('m', 100, 0, 'b')]
-    expect(getMarginLoanCapacity(positions, 0.5)).toBe(100)
-  })
-
-  it('skips positions with NaN value or loan', () => {
-    const positions = [
-      position('nanValue', NaN, 0),
-      position('nanLoan', 100, NaN),
-      position('ok', 100, 0),
-    ]
-    expect(getMarginLoanCapacity(positions, 0.5)).toBe(50)
-    expect(distributeMarginLoan(20, positions, 0.5)).toEqual([
-      { contractId: 'ok', answerId: null, loanAmount: 20 },
-    ])
+    expect(getMarginLoanCapacity(positions, 1)).toBe(100)
   })
 })
 
@@ -609,15 +625,17 @@ describe('getMarginLoanPositions', () => {
       contracts
     )
     expect(
-      positions.map((p) => [p.contractId, p.answerId, p.freeLoan, p.marginLoan])
+      positions.map((p) => [
+        p.contractId,
+        p.answerId,
+        toNumber(p.value),
+        toNumber(p.owed),
+      ])
     ).toEqual([
-      ['binary', null, 3, 7],
-      ['set', 'open', 0, 0],
-      ['multi2', 'v2', 0, 0],
+      ['binary', null, 25, 10],
+      ['set', 'open', 180, 0],
+      ['multi2', 'v2', 6, 0],
     ])
-    expect(positions[0].value).toBeCloseTo(100 * 0.25)
-    expect(positions[1].value).toBeCloseTo(200 * 0.9)
-    expect(positions[2].value).toBeCloseTo(10 * 0.6)
   })
 
   // Selling all of one side repays the whole loan, so the cap must hold
@@ -627,13 +645,13 @@ describe('getMarginLoanPositions', () => {
       [metricOn('binary', null, { YES: 100, NO: 20 })],
       contracts
     )
-    expect(mixed.value).toBeCloseTo(20 * 0.75)
+    expect(toNumber(mixed.value)).toBe(15)
     // A side too small to sell doesn't drag the value down.
     const [dust] = getMarginLoanPositions(
       [metricOn('binary', null, { YES: 100, NO: 1e-12 })],
       contracts
     )
-    expect(dust.value).toBeCloseTo(25)
+    expect(toNumber(dust.value)).toBe(25)
   })
 
   // The room of one position, and what it is in whole numbers, which have no
@@ -654,7 +672,7 @@ describe('getMarginLoanPositions', () => {
         [metricOn('m', null, { [side]: shares }, { loan: owed / 1e6 })],
         byId
       ),
-      getMaxPositionLoanToValue(maxLoanPercent)
+      maxLoanPercent
     )
     const cap = (shares * price * 100 * maxLoanPercent) / (1 + maxLoanPercent)
     return { room, exact: Math.max(0, Math.round(cap - owed)) / 1e6 }
@@ -700,16 +718,33 @@ describe('getMarginLoanPositions', () => {
       [metricOn('m', null, { NO: 10 })],
       byId
     )
-    expect(getMarginLoanCapacity(positions, 0.5)).toBe(1)
+    expect(getMarginLoanCapacity(positions, 1)).toBe(1)
   })
+
+  // Both have room for a whole number of millionths and a half. In doubles the
+  // value of the first, and two thirds of the second's, come out a bit lower.
+  it.each([
+    { shares: 1.01, prob: 0.1007, maxLoanPercent: 1, room: 0.050854 },
+    { shares: 2.000001, prob: 0.75, maxLoanPercent: 2, room: 1.000001 },
+  ])(
+    'rounds half a millionth up, on $shares shares at $prob',
+    ({ shares, prob, maxLoanPercent, room }) => {
+      const byId = { m: binaryAt(prob) } as unknown as Record<string, Contract>
+      const positions = getMarginLoanPositions(
+        [metricOn('m', null, { YES: shares })],
+        byId
+      )
+      expect(getMarginLoanCapacity(positions, maxLoanPercent)).toBe(room)
+    }
+  )
 
   // unresolve works prices out in SQL, to twenty digits. Taking what a double
   // keeps of these from 1 left a millionth too much room, and one too little.
   it.each([
-    ['0.98955613577023498695', '0.01044386422976501305', 9_192_000_000],
-    ['0.98911564625850340136', '0.01088435374149659864', 8_820_000_000],
-  ])('goes by the database for NO shares at %s', (prob, noProb, shares) => {
-    const answer = { id: 'v2', prob: Number(prob), noProb: Number(noProb) }
+    ['0.98955613577023498695', 9_192_000_000],
+    ['0.98911564625850340136', 8_820_000_000],
+  ])('counts every digit of a price of %s', (exactProb, shares) => {
+    const answer = { id: 'v2', prob: Number(exactProb), exactProb }
     const positions = getMarginLoanPositions(
       [metricOn('multi2', 'v2', { NO: shares }, { marginLoan: 71_999_999 })],
       {
@@ -719,7 +754,24 @@ describe('getMarginLoanPositions', () => {
         } as unknown as Contract,
       }
     )
-    expect(getMarginLoanCapacity(positions, 0.75)).toBe(1)
+    expect(getMarginLoanCapacity(positions, 3)).toBe(1)
+  })
+
+  it('counts every digit of what is owed', () => {
+    const exactDebt = '49999998.9999995000000001'
+    const metric = metricOn(
+      'binary',
+      null,
+      { YES: 400_000_000 },
+      { marginLoan: Number(exactDebt) }
+    )
+    const getRoom = (m: ContractMetric & ExactDebt) =>
+      getMarginLoanCapacity(getMarginLoanPositions([m], contracts), 1)
+
+    // It can owe 50 million. The digits a double drops are what keeps the
+    // fraction under half a millionth.
+    expect(getRoom({ ...metric, exactDebt })).toBe(1)
+    expect(getRoom(metric)).toBe(1.000001)
   })
 
   it('leaves out positions with a negative or non-finite loan', () => {
@@ -733,6 +785,22 @@ describe('getMarginLoanPositions', () => {
       contracts
     )
     expect(positions).toEqual([])
+  })
+
+  it('makes no room from a price or shares that are not numbers', () => {
+    const byId = { ...contracts, noPrice: binaryAt(NaN) } as unknown as Record<
+      string,
+      Contract
+    >
+    const positions = getMarginLoanPositions(
+      [
+        metricOn('noPrice', null, { YES: 100 }),
+        metricOn('binary', null, { YES: NaN }),
+        metricOn('multi2', 'v2', { NO: Infinity }),
+      ],
+      byId
+    )
+    expect(getMarginLoanCapacity(positions, 1)).toBe(0)
   })
 
   it('keeps positions with no cost basis left', () => {
@@ -812,7 +880,7 @@ describe('keyContractsWithLiveAnswers', () => {
     } as unknown as ContractMetric
     const stale = getMarginLoanCapacity(
       getMarginLoanPositions([metric], { multi: eligibleMulti }),
-      0.5
+      1
     )
     const live = getMarginLoanCapacity(
       getMarginLoanPositions(
@@ -822,7 +890,7 @@ describe('keyContractsWithLiveAnswers', () => {
           [answer('a', 'multi', 0.1)]
         )
       ),
-      0.5
+      1
     )
     expect(stale).toBeCloseTo(450)
     expect(live).toBeCloseTo(50)
@@ -834,7 +902,7 @@ describe('keyContractsWithLiveAnswers', () => {
       keyContractsWithLiveAnswers([eligibleMulti], [])
     )
     expect(resolvedBetweenReads).toEqual([])
-    expect(distributeMarginLoan(50, resolvedBetweenReads, 0.5)).toEqual([])
+    expect(distributeMarginLoan(50, resolvedBetweenReads, 1)).toEqual([])
   })
 })
 
@@ -1055,7 +1123,7 @@ describe('sizeGeneralLoan', () => {
 
     it('pays out exactly what the positions record at a stale max', () => {
       const positions = [position('a', 300, 100), position('b', 90, 0)]
-      const room = getMarginLoanCapacity(positions, 0.5)
+      const room = getMarginLoanCapacity(positions, 1)
       // The modal showed a max from before a price move; the room is now less.
       const sized = sizeGeneralLoan(room + 3.7, true, {
         availableTotal: 700,
@@ -1065,7 +1133,7 @@ describe('sizeGeneralLoan', () => {
       if (!('loanAmount' in sized)) throw new Error('expected a loan')
       expect(sized.loanAmount).toBe(room)
       const recorded = sumBy(
-        distributeMarginLoan(sized.loanAmount, positions, 0.5),
+        distributeMarginLoan(sized.loanAmount, positions, 1),
         'loanAmount'
       )
       expect(recorded).toBe(sized.loanAmount)

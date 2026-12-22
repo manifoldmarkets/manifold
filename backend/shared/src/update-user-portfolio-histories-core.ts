@@ -30,8 +30,8 @@ import { Row } from 'common/supabase/utils'
 import { bulkInsert } from 'shared/supabase/utils'
 import { type User } from 'common/user'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
-import { PricedAnswer } from 'common/loans'
-import { removeNullOrUndefinedProps } from 'common/util/object'
+import { Answer } from 'common/answer'
+import { ExactDebt, ExactProb } from 'common/loans'
 import {
   renderSql,
   select,
@@ -248,13 +248,14 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     // queries: the prices of a market and of an answer may never have held
     // together.
     oneSnapshot?: boolean
-    // Gives each answer the price of a NO share in it.
-    noProb?: boolean
+    // Gives what is owed on each position and each answer's probability as
+    // the decimals the database holds, too.
+    exact?: boolean
   } = {}
 ): Promise<{
-  metrics: RankedContractMetric[]
+  metrics: (RankedContractMetric & ExactDebt)[]
   contracts: MarketContract[]
-  answers: PricedAnswer[]
+  answers: (Answer & ExactProb)[]
   updatedMetricsByContract: Dictionary<Omit<ContractMetric, 'id'>[]>
 }> => {
   const sharedClauses = [
@@ -269,6 +270,7 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     select(
       `ucm.data, ucm.loan, ucm.margin_loan, coalesce((c.data->'isRanked')::boolean, true) as is_ranked`
     ),
+    options.exact && select('(ucm.loan + ucm.margin_loan)::text as exact_debt'),
     from('user_contract_metrics ucm'),
     join('contracts as c on ucm.contract_id = c.id'),
     leftJoin('answers as a on ucm.answer_id = a.id'),
@@ -283,7 +285,7 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
   )
   const answersSql = renderSql(
     select('distinct on (a.id) a.*'),
-    options.noProb && select('1 - a.prob as no_prob'),
+    options.exact && select('a.prob::text as exact_prob'),
     from('answers as a'),
     join('user_contract_metrics ucm on ucm.answer_id = a.id'),
     join('contracts as c on ucm.contract_id = c.id'),
@@ -311,7 +313,8 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
         loan: r.loan ?? r.data.loan ?? 0,
         marginLoan: r.margin_loan ?? r.data.marginLoan ?? 0,
         isRanked: r.is_ranked,
-      } as RankedContractMetric)
+        ...(options.exact && { exactDebt: r.exact_debt ?? undefined }),
+      } as RankedContractMetric & ExactDebt)
   )
   const contracts = results[1].map<MarketContract>(convertContract)
   const loadedContractIds = new Set(contracts.map((c) => c.id))
@@ -323,10 +326,10 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
   const orphanMetrics = allMetrics.filter(
     (m) => !loadedContractIds.has(m.contractId)
   )
-  const allAnswers = results[2].map(
-    (r): PricedAnswer =>
-      removeNullOrUndefinedProps({ ...convertAnswer(r), noProb: r.no_prob })
-  )
+  const allAnswers = results[2].map((r): Answer & ExactProb => ({
+    ...convertAnswer(r),
+    ...(options.exact && { exactProb: r.exact_prob ?? undefined }),
+  }))
   const orphanAnswers = allAnswers.filter(
     (a) => !loadedContractIds.has(a.contractId)
   )

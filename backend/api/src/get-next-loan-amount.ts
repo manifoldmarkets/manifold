@@ -127,10 +127,9 @@ export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
   // Margin loans also stop at each eligible position's loan-to-value cap
   // (request-loan sizes against it too), which can bind before the limits
   // above.
-  const maxPositionLoanToValue = getMaxPositionLoanToValue(maxLoanPercent)
   const marginLoanCapacity = getMarginLoanCapacity(
     getMarginLoanPositions(metrics, contractsById),
-    maxPositionLoanToValue
+    maxLoanPercent
   )
 
   const freeLoanAvailable = canClaimFreeLoan
@@ -161,7 +160,7 @@ export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
     canClaimFreeLoan: canClaimFreeLoan && freeLoanAvailable >= 1,
     hasMarginLoanAccess,
     marginLoanCapacity,
-    maxPositionLoanToValue,
+    maxPositionLoanToValue: getMaxPositionLoanToValue(maxLoanPercent),
     // Equity-based calculation fields (equity = portfolioValue - loans)
     equity,
     portfolioValue,
