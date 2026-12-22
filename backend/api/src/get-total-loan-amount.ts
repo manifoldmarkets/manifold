@@ -1,16 +1,10 @@
 import { APIError, type APIHandler } from './helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getUser } from 'shared/utils'
-import {
-  calculateLoanWithInterest,
-} from 'common/loans'
-import {
-  getUnresolvedContractMetricsContractsAnswers,
-} from 'shared/update-user-portfolio-histories-core'
+import { calculateLoanWithInterest } from 'common/loans'
+import { getUnresolvedContractMetricsContractsAnswers } from 'shared/update-user-portfolio-histories-core'
 import { keyBy } from 'lodash'
-import {
-  getLoanTrackingRows,
-} from 'shared/helpers/user-contract-loans'
+import { getLoanTrackingRows } from 'shared/helpers/user-contract-loans'
 
 export const getTotalLoanAmount: APIHandler<'get-total-loan-amount'> = async (
   _,
@@ -25,14 +19,19 @@ export const getTotalLoanAmount: APIHandler<'get-total-loan-amount'> = async (
   const now = Date.now()
 
   // Get all user's contract metrics with loans
-  const { metrics } =
-    await getUnresolvedContractMetricsContractsAnswers(pg, [user.id])
-  
+  const { metrics } = await getUnresolvedContractMetricsContractsAnswers(
+    pg,
+    [user.id],
+    {
+      skipUpdatedMetrics: true,
+    }
+  )
+
   // Include both free loans and margin loans
   const metricsWithLoans = metrics.filter(
     (m) => (m.loan ?? 0) > 0 || (m.marginLoan ?? 0) > 0
   )
-  
+
   if (metricsWithLoans.length === 0) {
     return { totalOwed: 0 }
   }

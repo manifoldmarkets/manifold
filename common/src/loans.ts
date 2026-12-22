@@ -475,7 +475,9 @@ export const getMaxPositionLoanToValue = (maxLoanPercent: number): number =>
 /**
  * What is owed on a position (free and margin loans together) and an answer's
  * probability, as the decimals the database holds. Those can have more digits
- * than a number keeps, and billions of shares multiply what is lost.
+ * than a number keeps, and billions of shares multiply what is lost. Shares and
+ * a binary market's probability are JSON that only our code writes, from
+ * numbers, so reading them as numbers loses nothing.
  */
 export type ExactDebt = { exactDebt?: string }
 export type ExactProb = { exactProb?: string }
@@ -483,10 +485,17 @@ export type ExactProb = { exactProb?: string }
 /**
  * Whether a new loan on a position would be collected when its market
  * resolves: once, and from the borrower. Broken rows in the database could
- * lose it or charge it twice, and a bounty never collects any, so no loan goes
- * on those.
+ * lose it, charge it twice or keep the market from resolving, and a bounty
+ * never collects any, so no loan goes on those.
  */
 export type Collectable = { collectable?: boolean }
+
+/** Whether a position's shares are numbers. A side it doesn't hold is none. */
+export const hasValidShares = ({
+  totalShares,
+}: Pick<ContractMetric, 'totalShares'>): boolean =>
+  !!totalShares &&
+  [totalShares.YES ?? 0, totalShares.NO ?? 0].every(Number.isFinite)
 
 /**
  * Contracts keyed by id, with each multiple choice contract's answers
@@ -524,25 +533,21 @@ export const getPositionProb = (
   metric: Pick<ContractMetric, 'answerId' | 'totalShares'>,
   contract: Contract | undefined
 ): ({ prob: number } & ExactProb) | undefined => {
-  const { answerId, totalShares } = metric
-  if (!contract || !totalShares) return undefined
+  if (!contract || !hasValidShares(metric)) return undefined
 
   const priced: ({ prob: number } & ExactProb) | undefined = isMultiCpmm(
     contract
   )
     ? contract.answers?.find(
-        (a) => a.id === answerId && !a.resolution && !a.resolutionTime
+        (a) => a.id === metric.answerId && !a.resolution && !a.resolutionTime
       )
     : contract.mechanism === 'cpmm-1'
-    ? contract
+    ? { prob: contract.prob }
     : undefined
   if (!priced) return undefined
 
   const { prob } = priced
-  const numbers = [prob, totalShares.YES ?? 0, totalShares.NO ?? 0]
-  return numbers.every(Number.isFinite) && prob >= 0 && prob <= 1
-    ? priced
-    : undefined
+  return Number.isFinite(prob) && prob >= 0 && prob <= 1 ? priced : undefined
 }
 
 export type MarginLoanPosition = {

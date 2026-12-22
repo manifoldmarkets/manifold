@@ -5,18 +5,15 @@ import {
   calculateMarketLoanMax,
   calculateMaxGeneralLoanAmount,
   calculateDailyLoanLimit,
-  filterLoanEquityMetrics,
   MAX_MARKET_LOAN_NET_WORTH_PERCENT,
   MS_PER_DAY,
   isMarketEligibleForLoan,
 } from 'common/loans'
 import { convertPortfolioHistory } from 'common/supabase/portfolio-metrics'
-import {
-  getUnresolvedContractMetricsContractsAnswers,
-  getUnresolvedStatsForToken,
-} from 'shared/update-user-portfolio-histories-core'
+import { getUnresolvedContractMetricsContractsAnswers } from 'shared/update-user-portfolio-histories-core'
 import { keyBy, sumBy } from 'lodash'
 import { APIError } from './helpers/endpoint'
+import { getLoanEquity } from './helpers/loan-portfolio'
 import { getMaxLoanNetWorthPercent } from 'common/supporter-config'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
 import { type Row } from 'common/supabase/utils'
@@ -59,7 +56,9 @@ export const getMarketLoanMax: APIHandler<'get-market-loan-max'> = async (
   })
 
   // Get user's portfolio for total loan across all markets
-  const portfolioMetricRow = await pg.oneOrNone<Row<'user_portfolio_history_latest'>>(
+  const portfolioMetricRow = await pg.oneOrNone<
+    Row<'user_portfolio_history_latest'>
+  >(
     `select *
      from user_portfolio_history_latest
      where user_id = $1`,
@@ -72,19 +71,10 @@ export const getMarketLoanMax: APIHandler<'get-market-loan-max'> = async (
 
   // Get user's metrics for this contract and calculate portfolio value
   const { metrics, contracts } =
-    await getUnresolvedContractMetricsContractsAnswers(pg, [user.id])
-  const contractsById = keyBy(contracts, 'id')
-  // Perps neither receive loans nor collateralize them — exclude from equity.
-  const { value: portfolioValueNet } = getUnresolvedStatsForToken(
-    'MANA',
-    filterLoanEquityMetrics(metrics, contractsById),
-    contractsById
-  )
-
-  // Calculate equity from net portfolio value (already excludes loans).
-  // Using equity prevents the compounding loop where borrowing increases borrowing capacity.
-  // Note: Balance is not included since loans are taken against positions.
-  const equity = Math.max(0, portfolioValueNet)
+    await getUnresolvedContractMetricsContractsAnswers(pg, [user.id], {
+      skipUpdatedMetrics: true,
+    })
+  const { equity } = getLoanEquity(metrics, keyBy(contracts, 'id'))
 
   // Get metrics for this contract
   const contractMetrics = metrics.filter((m) => m.contractId === contractId)

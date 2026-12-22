@@ -66,6 +66,7 @@ export const getLoanPortfolio = async (
       oneSnapshot: true,
       exact: true,
       checkCollectable: true,
+      skipUpdatedMetrics: true,
     })
   // Value answers at their live probability, not the copy on the contract.
   const contractsById = keyContractsWithLiveAnswers(contracts, answers)

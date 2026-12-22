@@ -877,14 +877,15 @@ describe('getPositionProb', () => {
     prob: 0.5,
     answers: [open, { id: 'done', prob: 0.2, resolutionTime: 1 }],
   }
-  const probOf = (
+  const priceOf = (
     contract: unknown,
     metric: { answerId?: string | null; totalShares?: unknown } = {}
   ) =>
     getPositionProb(
       { answerId: null, totalShares: { YES: 5 }, ...metric } as ContractMetric,
       contract as Contract | undefined
-    )?.prob
+    )
+  const probOf = (...args: Parameters<typeof priceOf>) => priceOf(...args)?.prob
 
   it("is the market's, or the answer's", () => {
     expect(probOf(binary)).toBe(0.3)
@@ -892,6 +893,13 @@ describe('getPositionProb', () => {
     for (const prob of [0, 1]) expect(probOf({ ...binary, prob })).toBe(prob)
     for (const totalShares of [{}, { YES: null, NO: 5 }, { YES: 5, NO: -2 }])
       expect(probOf(binary, { totalShares })).toBe(0.3)
+  })
+
+  it("has every digit of an answer's, and nothing else of a market's", () => {
+    const exact = { exactProb: '0.123' }
+    const answered = { ...set, answers: [{ ...open, ...exact }] }
+    expect(priceOf(answered, { answerId: 'open' })).toMatchObject(exact)
+    expect(priceOf({ ...binary, ...exact })).toEqual({ prob: 0.3 })
   })
 
   const missing: [string, unknown, Parameters<typeof probOf>[1]][] = [

@@ -237,6 +237,7 @@ const planFreeLoan = async (
   const { metrics, contracts } =
     await getUnresolvedContractMetricsContractsAnswers(tx, [userId], {
       checkCollectable: true,
+      skipUpdatedMetrics: true,
     })
   const contractsById = keyBy(contracts, 'id')
 

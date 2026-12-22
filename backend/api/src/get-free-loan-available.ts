@@ -64,6 +64,7 @@ export const getFreeLoanAvailable: APIHandler<
   const { metrics, contracts } =
     await getUnresolvedContractMetricsContractsAnswers(pg, [userId], {
       checkCollectable: true,
+      skipUpdatedMetrics: true,
     })
   const contractsById = keyBy(contracts, 'id')
 
