@@ -28,9 +28,9 @@ export const getTransactionStartTime = async (tx: SupabaseTransaction) => {
  * switch, so switching loans off waits for the loan to commit, and once they
  * are off no loan does.
  *
- * Only the last check holds it. The switch can't change while any loan holds
- * it, so if they did from start to finish, a steady stream of overlapping
- * loans would keep it on.
+ * One loan holds it at a time, for as long as it takes to commit, and the rest
+ * queue. If they could share it, a steady stream of overlapping loans could
+ * keep it on.
  */
 export const assertLoansSwitchedOn = async (
   tx: SupabaseTransaction,
@@ -44,7 +44,7 @@ export const assertLoansSwitchedOn = async (
     )
   const loans = await tx.oneOrNone<{ status: boolean }>(
     `select status from system_trading_status where token = 'LOAN'
-     ${untilCommit ? 'for share' : ''}`
+     ${untilCommit ? 'for no key update' : ''}`
   )
   if (loans && !loans.status)
     throw new APIError(

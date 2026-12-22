@@ -44,9 +44,11 @@ const USER_LOCK = /for update/
 const ANSWERS_READ = /distinct on \(a\.id\)/
 const LOAN_WRITES = /update users as u/
 let interruption: { at: RegExp; steps: (() => Promise<unknown>)[] } | undefined
+let lastStatement = ''
 
 const exec = async (sql: string, values?: unknown) => {
   if (interruption?.at.test(sql)) await interruption.steps.shift()?.()
+  lastStatement = sql
   return db.exec(values === undefined ? sql : pgp.as.format(sql, values))
 }
 const rows = async <T = Row>(sql: string, values?: unknown) => {
@@ -525,8 +527,8 @@ describe('request-loan', () => {
     expect(await getLimits()).toMatchObject({ marginLoanCapacity: 0 })
   })
 
-  // In doubles both come to 0.9999999999999998: 1 - 0.8 is a bit less than
-  // 0.2, and 1.4 × 0.75 a bit less than 1.05.
+  // Worked out in doubles, both come to 0.9999999999999998: 1 - 0.8 is a bit
+  // less than 0.2, and 1.4 × 0.75 a bit less than 1.05.
   it.each([
     ['10 NO shares at 80%', 'supporter-basic', 0.8, { NO: 10 }, 0],
     ['M$1.40 at 75%, M$0.05 owed', 'supporter-premium', 0.7, { YES: 2 }, 0.05],
@@ -540,6 +542,36 @@ describe('request-loan', () => {
     expect(await getLimits()).toMatchObject({ marginLoanCapacity: 1 })
     expect((await borrow(1)).amount).toBe(1)
     expect(await getLimits()).toMatchObject({ marginLoanCapacity: 0 })
+  })
+
+  // In doubles 1 - 0.9955 is 5e-17 too low, and 1 - 0.9964 as much too high.
+  // Times this many shares, the room was a millionth short and a millionth over.
+  it.each([
+    ['20 billion NO shares at 99.55%', 20_000_000_000, 0.9955],
+    ['25 billion NO shares at 99.64%', 25_000_000_000, 0.9964],
+  ])('lends exactly the room on %s', async (_, shares, prob) => {
+    await seedEquity(1000)
+    await seedMarket('m')
+    await setProb('m', prob)
+    await seedPosition('m', 90_000_000, {
+      totalShares: { NO: shares },
+      marginLoan: 44_999_999,
+    })
+    // From the shares, the probability and the debt that Postgres has.
+    const getExactRoom = async () => {
+      const [{ room }] = await rows<{ room: number }>(
+        `select (m.data->'totalShares'->>'NO')::numeric
+           * (1 - (c.data->>'prob')::numeric) * 0.5 - m.margin_loan as room
+         from user_contract_metrics m join contracts c on c.id = m.contract_id
+         where c.id = 'm'`
+      )
+      return room
+    }
+
+    expect(await getExactRoom()).toBe(1)
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 1 })
+    expect((await borrow(1)).amount).toBe(1)
+    expect(await getExactRoom()).toBe(0)
   })
 
   it('stays within a millionth of the cap, one loan after another', async () => {
@@ -658,13 +690,15 @@ describe('switching loans off', () => {
   )
 
   // PGlite can't have another session wait for this one, so this checks that
-  // the switch was locked by the transaction that paid the loan.
+  // the transaction that paid the loan locked the switch, as its last step and
+  // with a lock that another loan can't share.
   it.each(loans)('has to wait for %s to commit', async (_, take) => {
     await seedMarket('m')
     await seedPosition('m', 1000)
 
     await take()
 
+    expect(lastStatement).toMatch(/'LOAN'\s+for no key update$/)
     expect(
       await rows(
         'select s.xmax = t.xmin as held from system_trading_status s, txns t'

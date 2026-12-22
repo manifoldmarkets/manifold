@@ -406,8 +406,7 @@ export function LoansModal(props: {
                 <p className="text-ink-900 mb-1 font-medium">Loan limits</p>
                 <p>
                   Daily limit is {formatPercent(DAILY_LOAN_NET_WORTH_PERCENT)}{' '}
-                  of equity. Loans are distributed proportionally across your
-                  unresolved positions.
+                  of equity. Loans are spread across your eligible positions.
                 </p>
                 <p className="mt-2">
                   Your current max total loan is{' '}
@@ -537,8 +536,8 @@ export function LoansModal(props: {
                   Request loan
                 </h3>
                 <p className="text-ink-600 text-xs">
-                  Enter the amount you want to borrow. It will be distributed
-                  proportionally across your positions.
+                  Enter the amount you want to borrow. It will be spread across
+                  your eligible positions, by how much more each can owe.
                 </p>
               </div>
               <Col className="gap-3">

@@ -262,14 +262,14 @@ describe('getMarginLoanCapacity', () => {
     expect(getRoom(1.4, 0.05, 0, 0.75)).toBe(1)
   })
 
-  it('counts a position for at most a billion, and lends at most that', () => {
-    expect(getRoom(4e9, 0, 0)).toBe(5e8)
-    const positions = ['x', 'y', 'z'].map((id) => position(id, 4e9, 0))
-    expect(getMarginLoanCapacity(positions, 0.5)).toBe(1e9)
-    const parts = distributeMarginLoan(3e9, positions, 0.5).map(
+  it('counts a position for at most M$100M, and lends at most that', () => {
+    expect(getRoom(4e8, 0, 0)).toBe(5e7)
+    const positions = ['x', 'y', 'z'].map((id) => position(id, 4e8, 0))
+    expect(getMarginLoanCapacity(positions, 0.5)).toBe(1e8)
+    const parts = distributeMarginLoan(3e8, positions, 0.5).map(
       (d) => d.loanAmount
     )
-    expect(exactDecimalSum(parts)).toBe(1e9)
+    expect(exactDecimalSum(parts)).toBe(1e8)
   })
 })
 
@@ -361,8 +361,6 @@ describe('distributeMarginLoan', () => {
   })
 
   it('adds up to the loan however big the positions are', () => {
-    // More room than a double can count in millionths. Split in doubles, both
-    // loans came to a millionth more than they should.
     const lend = (
       amount: number,
       positions: MarginLoanPosition[],
@@ -371,10 +369,11 @@ describe('distributeMarginLoan', () => {
       exactDecimalSum(
         distributeMarginLoan(amount, positions, cap).map((d) => d.loanAmount)
       )
-    const hundred = Array.from({ length: 100 }, (_, i) =>
-      position(`p${i}`, 1e9, 0)
+    // Together these have more room than a double can count in millionths.
+    const many = Array.from({ length: 200 }, (_, i) =>
+      position(`p${i}`, 1e8, 0)
     )
-    expect(lend(999_999_999.999999, hundred, 2 / 3)).toBe(999_999_999.999999)
+    expect(lend(99_999_999.999999, many, 2 / 3)).toBe(99_999_999.999999)
 
     const whale = [
       position('whale', 173_900_000_000, 0),
@@ -382,7 +381,8 @@ describe('distributeMarginLoan', () => {
         position(`small${i}`, 0.000174, 0)
       ),
     ]
-    expect(lend(1e9, whale, 0.5)).toBe(getMarginLoanCapacity(whale, 0.5))
+    expect(getMarginLoanCapacity(whale, 0.5)).toBe(50_000_000.000957)
+    expect(lend(1e8, whale, 0.5)).toBe(50_000_000.000957)
   })
 
   it('drops anything finer than a millionth', () => {
@@ -607,53 +607,58 @@ describe('getMarginLoanPositions', () => {
     expect(dust.value).toBeCloseTo(25)
   })
 
-  // The same sum in whole numbers, which have no roundings: shares × percent ×
-  // 10,000 is what a position is worth in millionths of a mana.
+  // The room of one position, and what it is in whole numbers, which have no
+  // roundings: at a price in hundredths of a percent, a share is worth price ×
+  // 100 millionths of a mana. The debt is in millionths too.
+  const getRoomBothWays = (p: {
+    side: 'YES' | 'NO'
+    price: number
+    shares: number
+    owed: number
+    maxLoanPercent: number
+  }) => {
+    const { side, price, shares, owed, maxLoanPercent } = p
+    const prob = (side === 'YES' ? price : 10_000 - price) / 10_000
+    const byId = { m: binaryAt(prob) } as unknown as Record<string, Contract>
+    const room = getMarginLoanCapacity(
+      getMarginLoanPositions(
+        [metricOn('m', null, { [side]: shares }, { loan: owed / 1e6 })],
+        byId
+      ),
+      getMaxPositionLoanToValue(maxLoanPercent)
+    )
+    const cap = (shares * price * 100 * maxLoanPercent) / (1 + maxLoanPercent)
+    return { room, exact: Math.max(0, Math.round(cap - owed)) / 1e6 }
+  }
+
   it('gives the exact room at every whole percent', () => {
     const wrong: unknown[] = []
-    for (const maxLoanPercent of [1, 2, 3]) {
-      const maxLoanToValue = getMaxPositionLoanToValue(maxLoanPercent)
-      for (let percent = 1; percent < 100; percent++) {
-        const byId = { m: binaryAt(percent / 100) } as unknown as Record<
-          string,
-          Contract
-        >
-        for (let shares = 1; shares <= 40; shares++) {
-          for (const side of ['YES', 'NO']) {
+    for (const maxLoanPercent of [1, 2, 3])
+      for (let price = 100; price < 10_000; price += 100)
+        for (let shares = 1; shares <= 40; shares++)
+          for (const side of ['YES', 'NO'] as const)
             for (const owed of [0, 50_000, 1_010_000]) {
-              const price = side === 'YES' ? percent : 100 - percent
-              const cap =
-                (shares * price * 10_000 * maxLoanPercent) /
-                (1 + maxLoanPercent)
-              const expected = Math.max(0, Math.round(cap - owed)) / 1_000_000
-              const room = getMarginLoanCapacity(
-                getMarginLoanPositions(
-                  [
-                    metricOn(
-                      'm',
-                      null,
-                      { [side]: shares },
-                      { loan: owed / 1e6 }
-                    ),
-                  ],
-                  byId
-                ),
-                maxLoanToValue
-              )
-              if (room !== expected)
-                wrong.push({
-                  maxLoanPercent,
-                  percent,
-                  shares,
-                  side,
-                  owed,
-                  room,
-                })
+              const p = { side, price, shares, owed, maxLoanPercent }
+              const { room, exact } = getRoomBothWays(p)
+              if (room !== exact) wrong.push({ ...p, room, exact })
             }
-          }
-        }
-      }
-    }
+    expect(wrong).toEqual([])
+  })
+
+  // 1 - 0.9884 is off by 6e-17 in doubles. That times billions of shares was a
+  // millionth of a mana.
+  it('gives the exact room on billions of shares', () => {
+    const wrong: unknown[] = []
+    for (const maxLoanPercent of [1, 2, 3])
+      for (let price = 1; price < 10_000; price += 7)
+        for (const value of [100_000_000, 70_000_000, 3_000_000])
+          for (const side of ['YES', 'NO'] as const)
+            for (const owed of [0, 1_010_000]) {
+              const shares = Math.floor((value * 10_000) / price)
+              const p = { side, price, shares, owed, maxLoanPercent }
+              const { room, exact } = getRoomBothWays(p)
+              if (room !== exact) wrong.push({ ...p, room, exact })
+            }
     expect(wrong).toEqual([])
   })
 

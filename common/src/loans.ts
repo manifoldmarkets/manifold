@@ -4,7 +4,7 @@ import { ContractMetric } from './contract-metric'
 import { Answer } from './answer'
 import { Contract, ContractToken, isMultiCpmm } from './contract'
 import { filterDefined } from './util/array'
-import { EPSILON, floatingLesserEqual } from './util/math'
+import { EPSILON, exactDecimalSum, floatingLesserEqual } from './util/math'
 import { pacificStartOfDayMs } from './streak-snapshot'
 
 export type LoanTrackingRow = {
@@ -501,7 +501,9 @@ const getCollateralValue = (
 ): number => {
   const sides = [
     { shares: totalShares.YES ?? 0, price: prob },
-    { shares: totalShares.NO ?? 0, price: 1 - prob },
+    // As decimals: 1 - 0.8 is a bit less than 0.2 in doubles, and a position
+    // of billions of shares multiplies that.
+    { shares: totalShares.NO ?? 0, price: exactDecimalSum([1, -prob]) },
   ].filter((s) => s.shares > EPSILON)
   if (sides.length === 0) return 0
   return Math.min(...sides.map((s) => s.shares * s.price))
@@ -581,9 +583,10 @@ export const getMarginLoanPositions = (
 // Parts with a double's full precision can miss it by a rounding.
 const LOAN_UNITS_PER_MANA = 1_000_000
 
-// Doubles hold every millionth up to a few billion mana. One loan is at most a
-// billion, and no position counts for more than that.
-const MAX_LOAN = 1_000_000_000
+// One loan is at most a hundred million, and no position counts for more than
+// that. Up to there, the roundings of doubles come to less than a tenth of a
+// millionth.
+const MAX_LOAN = 100_000_000
 
 // The whole units in a requested amount, rounded down: rounded, then one less
 // if that went over. (1.005 × 1,000,000 is a bit less than 1,005,000.)
@@ -597,10 +600,11 @@ const toLoanUnits = (amount: number) => {
  * of its value, to the nearest unit. Zero for anything that isn't a finite,
  * positive value with finite, non-negative loans, so bad data never makes room.
  *
- * Not rounded down, because prices are doubles: 10 NO shares at 80% come to
- * 1.9999999999999996, and rounding down would leave them a unit short of the
- * M$1 they can owe, which a whole-mana slider shows as nothing. So a position
- * can end up over its cap, by less than a unit, and then it has no room left.
+ * Not rounded down, because this is worked out in doubles: 75% of M$1.40 comes
+ * to 1.0499999999999998. If M$0.05 of that is owed, rounding down would leave
+ * it a unit short of the M$1 it can take, which a whole-mana slider shows as
+ * nothing. So a position can end up over its cap, by less than a unit, and
+ * then it has no room left.
  */
 const getPositionRoomUnits = (
   position: Pick<MarginLoanPosition, 'value' | 'freeLoan' | 'marginLoan'>,
