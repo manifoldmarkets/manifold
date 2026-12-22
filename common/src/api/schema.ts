@@ -24,6 +24,7 @@ import { PerpSuggestion } from '../perps/suggestion'
 import { MNX_LINK_LOCATIONS } from 'common/perps/mnx-cta'
 import { MnxDashboard, perpConfigFields } from 'common/perps/management'
 import { randomStringRegex } from 'common/util/random'
+import type { AdminTodo } from 'common/admin-todo'
 import type { BrowsePersonalization } from 'common/browse-personalization'
 import { MAX_ANSWER_LENGTH, type Answer } from 'common/answer'
 import { coerceBoolean, contentSchema } from 'common/api/zod-types'
@@ -4798,6 +4799,15 @@ export const API = (_apiTypeCheck = {
         prizeAmountUsdc: number
       } | null
     },
+  },
+  // Work across merch, prizes and perps that needs a person.
+  // Read-only; moderation has its own queues.
+  'admin-get-todo': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.object({}).strict(),
+    returns: {} as AdminTodo,
   },
   'admin-get-prize-claims': {
     method: 'GET',

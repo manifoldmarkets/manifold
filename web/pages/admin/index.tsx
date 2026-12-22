@@ -8,6 +8,7 @@ import ShortToggle from 'web/components/widgets/short-toggle'
 import { Title } from 'web/components/widgets/title'
 import { ModActionTag } from 'web/components/moderation/mod-action'
 import { useAdmin } from 'web/hooks/use-admin'
+import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
 import { handleCreateSportsMarkets } from 'web/lib/admin/create-sports-markets'
 import { api } from 'web/lib/api/api'
@@ -23,6 +24,13 @@ export default function AdminPage() {
 
   const [isLoading, setIsLoading] = useState(false)
   const [isFinished, setIsFinished] = useState(false)
+  const { data: todo } = useAPIGetter(
+    'admin-get-todo',
+    {},
+    undefined,
+    undefined,
+    isAdmin
+  )
 
   useEffect(() => {
     db.from('system_trading_status')
@@ -75,6 +83,15 @@ export default function AdminPage() {
           />
         </Row>
 
+        <LabCard
+          title={todo?.openCount ? `📋 to do (${todo.openCount})` : '📋 to do'}
+          description={
+            todo?.failedSources.length
+              ? `Couldn't check: ${todo.failedSources.join(', ')}`
+              : 'Merch, prizes and perps that need a person'
+          }
+          href="/admin/todo"
+        />
         <LabCard title="🧾 sales" href="/admin/sales" />
         <LabCard title="🎟️ manifest tickets" href="/admin/tickets" />
         <LabCard title="🆕 new users" href="/admin/new-users" />
