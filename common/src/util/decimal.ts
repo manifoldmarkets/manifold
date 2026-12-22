@@ -1,4 +1,4 @@
-import { max } from 'lodash'
+import { max, memoize } from 'lodash'
 
 // Decimals without roundings, for amounts that have to come out exact. In
 // numbers, 1.4 × 0.75 is 1.0499999999999998.
@@ -27,7 +27,9 @@ export const toDecimal = (value: number | string): Decimal => {
 /** The digits of each one when they all have as many places as the longest. */
 export const alignDecimals = (decimals: Decimal[]) => {
   const places = max(decimals.map((d) => d.places)) ?? 0
-  return decimals.map((d) => d.digits * tenTo(places - d.places))
+  // Most need the same few powers, and a long one is slow to work out.
+  const scale = memoize(tenTo)
+  return decimals.map((d) => d.digits * scale(places - d.places))
 }
 
 export const addDecimals = (a: Decimal, b: Decimal): Decimal => {

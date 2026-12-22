@@ -711,6 +711,28 @@ describe('request-loan', () => {
     expect((await borrow(80)).amount).toBe(80)
   })
 
+  it.each(['null', "'NaN'"])(
+    'lends on the other positions when an answer has %s for a price',
+    async (prob) => {
+      await seedMarket('m')
+      await seedMarket('set', ['unpriced'])
+      await seedPosition('m', 100)
+      await seedPosition('set', 100, { answerId: 'unpriced', marginLoan: 2 })
+      await rows(`update answers set prob = ${prob}`)
+
+      expect(await getLimits()).toMatchObject({
+        equity: 98,
+        availableToday: 9.8,
+        marginLoanCapacity: 50,
+      })
+      expect((await borrow(1)).amount).toBe(1)
+      expect((await getBooks()).owed).toEqual([
+        { key: 'm', free: 0, margin: 1 },
+        { key: 'unpriced', free: 0, margin: 2 },
+      ])
+    }
+  )
+
   it('does not lend against a negative loan', async () => {
     await seedMarket('good')
     await seedMarket('bad')
