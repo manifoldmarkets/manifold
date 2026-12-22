@@ -1,8 +1,5 @@
 import { APIError, type APIHandler } from './helpers/endpoint'
-import {
-  createSupabaseDirectClient,
-  SupabaseTransaction,
-} from 'shared/supabase/init'
+import { SupabaseTransaction } from 'shared/supabase/init'
 import { getUser, log } from 'shared/utils'
 import {
   distributeMarginLoan,
@@ -14,8 +11,10 @@ import {
   getMidnightPacific,
   keyContractsWithLiveAnswers,
   sizeGeneralLoan,
+  withoutNegativeLoans,
 } from 'common/loans'
 import { MarginLoanTxn } from 'common/txn'
+import { exactDecimalSum } from 'common/util/math'
 import { txnToRow } from 'shared/txn/run-txn'
 import { sumBy } from 'lodash'
 import {
@@ -33,8 +32,10 @@ import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import {
   accrueLoanTrackingQuery,
+  assertLoanMarketsUnresolved,
   getTransactionStartTime,
   incrementLoanFieldsQuery,
+  LoanMarketResolvedError,
 } from 'shared/helpers/user-contract-loans'
 import {
   canAccessMarginLoans,
@@ -45,18 +46,6 @@ import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
 
 export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
   const { amount, clampToLimit, contractId, answerId: _answerId } = props
-  const pg = createSupabaseDirectClient()
-
-  // Check if loans are globally enabled
-  const loanStatus = await pg.oneOrNone<{ status: boolean }>(
-    `SELECT status FROM system_trading_status WHERE token = 'LOAN'`
-  )
-  if (loanStatus && !loanStatus.status) {
-    throw new APIError(
-      503,
-      'Loans are currently disabled. Please try again later.'
-    )
-  }
 
   if (amount <= 0) {
     throw new APIError(400, 'Loan amount must be positive')
@@ -87,6 +76,18 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
           user.id,
         ])
         const now = Date.now()
+
+        // Check if loans are globally enabled. Read here, not before the
+        // queue, so that switching loans off also stops the ones waiting.
+        const loanStatus = await tx.oneOrNone<{ status: boolean }>(
+          `SELECT status FROM system_trading_status WHERE token = 'LOAN'`
+        )
+        if (loanStatus && !loanStatus.status) {
+          throw new APIError(
+            503,
+            'Loans are currently disabled. Please try again later.'
+          )
+        }
 
         // Check if user has margin loan access (Pro or Premium tier required)
         const entitlements = await getActiveSupporterEntitlements(tx, auth.uid)
@@ -154,11 +155,17 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
            ${loanTrackingQ};
            ${incrementLoansQ}`
         )
+        await assertLoanMarketsUnresolved(tx, distributions)
         const userUpdates = res[0] as UserUpdate[]
         return { userUpdates, loanAmount, distributions }
       },
       3,
-      { mode: 'default', isExpectedError: (error) => error instanceof APIError }
+      {
+        mode: 'default',
+        isExpectedError: (error) => error instanceof APIError,
+        // Plan the loan again without the market that resolved.
+        isRetryableError: (error) => error instanceof LoanMarketResolvedError,
+      }
     )
   }, [auth.uid])
   const { userUpdates, loanAmount, distributions } = loan
@@ -188,17 +195,19 @@ const planGeneralLoan = async (
     await getUnresolvedContractMetricsContractsAnswers(tx, [userId])
   // Value answers at their live probability, not the copy on the contract.
   const contractsById = keyContractsWithLiveAnswers(contracts, answers)
+  // Equity and debt count the same loans.
+  const debtMetrics = withoutNegativeLoans(metrics)
   // Perps neither receive loans nor collateralize them — exclude from equity.
   const { value: portfolioValueNet } = getUnresolvedStatsForToken(
     'MANA',
-    filterLoanEquityMetrics(metrics, contractsById),
+    filterLoanEquityMetrics(debtMetrics, contractsById),
     contractsById
   )
 
   // Calculate current loan from live contract metrics (not cached portfolio history)
   // to stay consistent with get-next-loan-amount which also sums from metrics.
-  const currentFreeLoan = sumBy(metrics, (m) => m.loan ?? 0)
-  const currentMarginLoan = sumBy(metrics, (m) => m.marginLoan ?? 0)
+  const currentFreeLoan = sumBy(debtMetrics, (m) => m.loan ?? 0)
+  const currentMarginLoan = sumBy(debtMetrics, (m) => m.marginLoan ?? 0)
   const loanTotal = currentFreeLoan + currentMarginLoan
 
   // Calculate equity from net portfolio value (already excludes loans).
@@ -264,22 +273,19 @@ const planGeneralLoan = async (
           )}% of its current value. Available: ${capacity.toFixed(2)}`
     )
   }
-  // Never above capacity, so the amount paid out is the amount distributed.
-  const { loanAmount } = sized
 
   const distributions = distributeMarginLoan(
-    loanAmount,
+    sized.loanAmount,
     positions,
     maxLoanToValue
   )
-
+  // There is room, so only an amount too small to split gives nothing.
   if (distributions.length === 0) {
-    throw new APIError(
-      400,
-      'None of your eligible positions has room for more loan'
-    )
+    throw new APIError(400, 'Loan amount is too small')
   }
 
+  // Pay out exactly what the positions will owe.
+  const loanAmount = exactDecimalSum(distributions.map((d) => d.loanAmount))
   return { loanAmount, distributions }
 }
 

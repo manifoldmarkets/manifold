@@ -13,6 +13,7 @@ import {
   getMidnightPacific,
   keyContractsWithLiveAnswers,
   sumExcludedPerpEquity,
+  withoutNegativeLoans,
 } from 'common/loans'
 import {
   canAccessMarginLoans,
@@ -78,18 +79,20 @@ export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
     await getUnresolvedContractMetricsContractsAnswers(pg, [userId])
   // Value answers at their live probability, as request-loan does.
   const contractsById = keyContractsWithLiveAnswers(contracts, answers)
+  // Equity and debt count the same loans, as in request-loan.
+  const debtMetrics = withoutNegativeLoans(metrics)
   // Perps neither receive loans nor collateralize them — exclude from equity.
   const { value: portfolioValueNet } = getUnresolvedStatsForToken(
     'MANA',
-    filterLoanEquityMetrics(metrics, contractsById),
+    filterLoanEquityMetrics(debtMetrics, contractsById),
     contractsById
   )
   // Reported so the UI can explain the gap vs. the sitewide portfolio value.
   const perpValueExcluded = sumExcludedPerpEquity(metrics, contractsById)
 
   // Total loan includes both free loans and margin loans
-  const currentFreeLoan = sumBy(metrics, (m) => m.loan ?? 0)
-  const currentMarginLoan = sumBy(metrics, (m) => m.marginLoan ?? 0)
+  const currentFreeLoan = sumBy(debtMetrics, (m) => m.loan ?? 0)
+  const currentMarginLoan = sumBy(debtMetrics, (m) => m.marginLoan ?? 0)
   const currentLoan = currentFreeLoan + currentMarginLoan
   // getUnresolvedStatsForToken returns value net of loans; add them back for gross display.
   const portfolioValue = portfolioValueNet + currentLoan

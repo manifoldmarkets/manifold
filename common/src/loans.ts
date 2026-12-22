@@ -1,4 +1,4 @@
-import { countBy, groupBy, keyBy, sumBy } from 'lodash'
+import { countBy, groupBy, keyBy, sum, sumBy } from 'lodash'
 import { PortfolioMetrics } from './portfolio-metrics'
 import { ContractMetric } from './contract-metric'
 import { Answer } from './answer'
@@ -156,6 +156,27 @@ export const filterLoanEquityMetrics = <M extends { contractId: string }>(
     (m) => contractsById[m.contractId]?.mechanism !== 'perp'
   )
 }
+
+/**
+ * The metrics with every negative free or margin loan counted as zero, for
+ * adding up equity and debt against the loan limits. Some rows hold a negative
+ * loan by mistake. Netted in, it raises equity and hides as much of the debt
+ * on other positions, so the user could borrow past their limits. NaN stays
+ * NaN, which refuses the loan.
+ *
+ * getMarginLoanPositions takes the metrics as they are: it leaves such a
+ * position out.
+ */
+export const withoutNegativeLoans = <
+  M extends Pick<ContractMetric, 'loan' | 'marginLoan'>
+>(
+  metrics: M[]
+): M[] =>
+  metrics.map((m) => ({
+    ...m,
+    loan: Math.max(0, m.loan ?? 0),
+    marginLoan: Math.max(0, m.marginLoan ?? 0),
+  }))
 
 /**
  * The position value that `filterLoanEquityMetrics` removes from the equity
@@ -577,18 +598,34 @@ export const getPositionLoanRoom = (
   return Math.max(0, cap - loan)
 }
 
-// Each position's room. A position listed more than once gets none: the loan
-// increments for one key are merged into one row, so counting its room twice
-// could push that row past its cap.
-const getRooms = (positions: MarginLoanPosition[], maxLoanToValue: number) => {
+// Margin loans are split in whole millionths of a mana. The database adds loans
+// up as decimals, so parts in whole units add up to exactly what is paid out.
+// Parts with a double's full precision can miss it by a rounding.
+const LOAN_UNITS_PER_MANA = 1_000_000
+
+// The whole units that fit in an amount: rounded, then one less if that went
+// over it. Flooring would lose a unit of 2.01, which times a million is
+// 2009999.9999999998.
+const toLoanUnits = (amount: number) => {
+  const units = Math.round(amount * LOAN_UNITS_PER_MANA)
+  return units / LOAN_UNITS_PER_MANA > amount ? units - 1 : units
+}
+
+// Each position's room, in loan units. A position listed more than once gets
+// none: the loan increments for one key are merged into one row, so counting
+// its room twice could push that row past its cap.
+const getRoomUnits = (
+  positions: MarginLoanPosition[],
+  maxLoanToValue: number
+) => {
   const key = (p: MarginLoanPosition) => `${p.contractId}-${p.answerId ?? ''}`
   const counts = countBy(positions, key)
   return positions.map((position) => ({
     position,
-    room:
+    units:
       counts[key(position)] > 1
         ? 0
-        : getPositionLoanRoom(position, maxLoanToValue),
+        : toLoanUnits(getPositionLoanRoom(position, maxLoanToValue)),
   }))
 }
 
@@ -596,16 +633,18 @@ const getRooms = (positions: MarginLoanPosition[], maxLoanToValue: number) => {
 export const getMarginLoanCapacity = (
   positions: MarginLoanPosition[],
   maxLoanToValue: number
-): number => sumBy(getRooms(positions, maxLoanToValue), (p) => p.room)
+): number =>
+  sumBy(getRoomUnits(positions, maxLoanToValue), (p) => p.units) /
+  LOAN_UNITS_PER_MANA
 
 /**
  * Spreads a margin loan over the positions in proportion to their room, so
  * every position uses up the same share of its room and none passes its cap.
  * Positions already at their cap take nothing.
  *
- * Distributes at most the positions' capacity: callers must reject (or cut)
- * a request larger than getMarginLoanCapacity, since the shortfall goes
- * nowhere.
+ * The parts add up to the loan amount, cut to a whole millionth of a mana and
+ * to the positions' capacity. Pay out what they add up to (exactDecimalSum),
+ * so that all of it is owed.
  */
 export const distributeMarginLoan = (
   loanAmount: number,
@@ -614,17 +653,24 @@ export const distributeMarginLoan = (
 ): LoanDistribution[] => {
   if (!Number.isFinite(loanAmount) || loanAmount <= 0) return []
 
-  const withRoom = getRooms(positions, maxLoanToValue).filter((p) => p.room > 0)
-  const capacity = sumBy(withRoom, (p) => p.room)
-  if (!(capacity > 0)) return []
+  const withRoom = getRoomUnits(positions, maxLoanToValue).filter(
+    (p) => p.units > 0
+  )
+  const capacity = sumBy(withRoom, (p) => p.units)
+  const total = Math.min(toLoanUnits(loanAmount), capacity)
+  if (!(total > 0)) return []
 
-  // fill <= 1, so room * fill <= room even after rounding.
-  const fill = Math.min(1, loanAmount / capacity)
+  // Rounding each share down leaves less than a unit per position over, which
+  // the first ones take, one each. They have the room: unless the loan fills
+  // every position (and nothing is left over), each share is at least a unit
+  // under its position's room.
+  const shares = withRoom.map((p) => Math.floor(p.units * (total / capacity)))
+  const leftOver = total - sum(shares)
   return withRoom
-    .map(({ position, room }) => ({
+    .map(({ position }, i) => ({
       contractId: position.contractId,
       answerId: position.answerId,
-      loanAmount: room * fill,
+      loanAmount: (shares[i] + (i < leftOver ? 1 : 0)) / LOAN_UNITS_PER_MANA,
     }))
     .filter((d) => d.loanAmount > 0)
 }

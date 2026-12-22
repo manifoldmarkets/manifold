@@ -37,8 +37,10 @@ import {
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import {
+  assertLoanMarketsUnresolved,
   getTransactionStartTime,
   incrementLoanFieldsQuery,
+  LoanMarketResolvedError,
 } from 'shared/helpers/user-contract-loans'
 import {
   getFreeLoanRate,
@@ -199,6 +201,7 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
            ${incrementLoansQ};
            ${updateLastClaimQuery}`
           )
+          await assertLoanMarketsUnresolved(tx, distributions)
           const userUpdates = res[0] as UserUpdate[]
           return { userUpdates, amount, distributions }
         },
@@ -206,6 +209,8 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
         {
           mode: 'default',
           isExpectedError: (error) => error instanceof APIError,
+          // Plan the loan again without the market that resolved.
+          isRetryableError: (error) => error instanceof LoanMarketResolvedError,
         }
       )
     }, [userId])

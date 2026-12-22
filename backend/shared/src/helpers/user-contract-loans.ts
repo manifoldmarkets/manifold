@@ -3,6 +3,7 @@ import {
   SupabaseDirectClient,
   SupabaseTransaction,
 } from 'shared/supabase/init'
+import { APIError } from 'common/api/utils'
 import { MS_PER_DAY } from 'common/loans'
 import { uniqBy } from 'lodash'
 
@@ -151,6 +152,52 @@ export const incrementLoanFieldsQuery = (
       [userId]
     )
   )
+}
+
+/** A market a loan was planned on resolved before the loan was recorded. */
+export class LoanMarketResolvedError extends APIError {
+  constructor() {
+    super(
+      409,
+      'One of your markets resolved while your loan was being made. Please try again.'
+    )
+  }
+}
+
+/**
+ * Throws if any position that was just lent on is in a resolved market or
+ * answer, so the caller's transaction rolls back and the loan can be planned
+ * again without it. Run it right after incrementLoanFieldsQuery, in a READ
+ * COMMITTED transaction.
+ *
+ * A loan is planned from markets read before their positions are locked. One
+ * that resolved in between has paid out already, without taking the new loan
+ * back, so the loan would never be collected. Resolving a market writes the
+ * same position rows as the increment. Once the increment holds them, either
+ * the resolution has committed and this query sees it, or it can't commit
+ * until the loan has, and then it fails and has to start over with the loan
+ * counted.
+ */
+export const assertLoanMarketsUnresolved = async (
+  tx: SupabaseTransaction,
+  keys: { contractId: string; answerId?: string | null }[]
+) => {
+  if (keys.length === 0) return
+  const values = keys
+    .map((k) =>
+      pgp.as.format('($1::text, $2::text)', [k.contractId, k.answerId ?? null])
+    )
+    .join(', ')
+  const { resolved } = await tx.one<{ resolved: boolean }>(
+    `select exists (
+       select 1
+       from (values ${values}) as v(contract_id, answer_id)
+       join contracts c on c.id = v.contract_id
+       left join answers a on a.id = v.answer_id
+       where c.resolution_time is not null or a.resolution_time is not null
+     ) as resolved`
+  )
+  if (resolved) throw new LoanMarketResolvedError()
 }
 
 /**

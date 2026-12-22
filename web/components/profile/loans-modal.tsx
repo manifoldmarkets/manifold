@@ -554,7 +554,8 @@ export function LoansModal(props: {
                   token="M$"
                   disregardUserBalance
                 />
-                {requestLoanSliderValues.length > 0 && (
+                {/* With one amount to choose there is nothing to slide. */}
+                {requestLoanSliderValues.length > 1 && (
                   <Slider
                     className="mt-3"
                     min={0}
