@@ -25,6 +25,7 @@ import { betsQueue } from 'shared/helpers/fn-queue'
 import {
   accrueLoanTrackingQuery,
   assertLoanMarketsUnresolved,
+  assertLoansSwitchedOn,
   getTransactionStartTime,
   incrementLoanFieldsQuery,
   LoanMarketResolvedError,
@@ -70,17 +71,7 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
         ])
         const now = Date.now()
 
-        // Check if loans are globally enabled. Read here, not before the
-        // queue, so that switching loans off also stops the ones waiting.
-        const loanStatus = await tx.oneOrNone<{ status: boolean }>(
-          `SELECT status FROM system_trading_status WHERE token = 'LOAN'`
-        )
-        if (loanStatus && !loanStatus.status) {
-          throw new APIError(
-            503,
-            'Loans are currently disabled. Please try again later.'
-          )
-        }
+        await assertLoansSwitchedOn(tx)
 
         // Check if user has margin loan access (Pro or Premium tier required)
         const entitlements = await getActiveSupporterEntitlements(tx, auth.uid)
@@ -149,6 +140,7 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
            ${incrementLoansQ}`
         )
         await assertLoanMarketsUnresolved(tx, distributions)
+        await assertLoansSwitchedOn(tx, { untilCommit: true })
         const userUpdates = res[0] as UserUpdate[]
         return { userUpdates, loanAmount, distributions }
       },
@@ -183,7 +175,6 @@ const planGeneralLoan = async (
   maxLoanPercent: number,
   midnightPT: Date
 ) => {
-  // General loan - distribute proportionally across all markets
   const { metrics, contractsById, loanTotal, equity } = await getLoanPortfolio(
     tx,
     userId

@@ -38,6 +38,7 @@ import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import {
   assertLoanMarketsUnresolved,
+  assertLoansSwitchedOn,
   getTransactionStartTime,
   incrementLoanFieldsQuery,
   LoanMarketResolvedError,
@@ -117,14 +118,7 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
             userId,
           ])
 
-          // Check if loans are globally disabled. Read here, not before the
-          // queue, so that switching loans off also stops the ones waiting.
-          const loanStatus = await tx.oneOrNone<{ status: boolean }>(
-            `SELECT status FROM system_trading_status WHERE token = 'LOAN'`
-          )
-          if (loanStatus?.status === false) {
-            throw new APIError(503, 'Free loans are temporarily disabled')
-          }
+          await assertLoansSwitchedOn(tx)
 
           // Re-check claim availability under the lock, against the day the
           // claim will be stamped with (NOW() below), not the app clock.
@@ -203,6 +197,7 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
            ${updateLastClaimQuery}`
           )
           await assertLoanMarketsUnresolved(tx, distributions)
+          await assertLoansSwitchedOn(tx, { untilCommit: true })
           const userUpdates = res[0] as UserUpdate[]
           return { userUpdates, amount, distributions }
         },

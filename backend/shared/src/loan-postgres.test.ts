@@ -66,6 +66,7 @@ const commitElsewhere = async (sql: string) => {
 // The parts of pg-promise the loan endpoints use. pg-promise formats the
 // placeholders as it does in production; PGlite executes the result.
 const client = {
+  none: rows,
   manyOrNone: rows,
   one: async (sql: string, values?: unknown) => {
     const result = await rows(sql, values)
@@ -236,28 +237,42 @@ const seedMarket = async (id: string, answerIds?: string[]) => {
     )
 }
 
-// A position worth `value` at the market's 50%, bought for as much.
+// A position worth `value` at the market's 50%, bought for as much, unless
+// other shares are given.
 const seedPosition = async (
   contractId: string,
   value: number,
-  options: { answerId?: string; loan?: number } = {}
+  options: {
+    answerId?: string
+    loan?: number
+    marginLoan?: number
+    totalShares?: Record<string, number>
+  } = {}
 ) => {
-  const { answerId = null, loan = 0 } = options
+  const {
+    answerId = null,
+    loan = 0,
+    marginLoan = 0,
+    totalShares = { YES: value * 2 },
+  } = options
   await rows(
-    `insert into user_contract_metrics (user_id, contract_id, answer_id, data, loan)
-     values ($1, $2, $3, $4, $5)`,
+    `insert into user_contract_metrics
+       (user_id, contract_id, answer_id, data, loan, margin_loan)
+     values ($1, $2, $3, $4, $5, $6)`,
     [
       USER,
       contractId,
       answerId,
       {
         ...getDefaultMetric(USER, contractId, answerId),
-        totalShares: { YES: value * 2 },
+        totalShares,
         payout: value,
         invested: value,
         loan,
+        marginLoan,
       },
       loan,
+      marginLoan,
     ]
   )
 }
@@ -510,6 +525,42 @@ describe('request-loan', () => {
     expect(await getLimits()).toMatchObject({ marginLoanCapacity: 0 })
   })
 
+  // In doubles both come to 0.9999999999999998: 1 - 0.8 is a bit less than
+  // 0.2, and 1.4 × 0.75 a bit less than 1.05.
+  it.each([
+    ['10 NO shares at 80%', 'supporter-basic', 0.8, { NO: 10 }, 0],
+    ['M$1.40 at 75%, M$0.05 owed', 'supporter-premium', 0.7, { YES: 2 }, 0.05],
+  ])('lends the last M$1 on %s', async (_, tier, prob, totalShares, loan) => {
+    await seedEquity(1000)
+    await seedMarket('m')
+    await setProb('m', prob)
+    await seedPosition('m', 1, { totalShares, loan })
+    await rows('update user_entitlements set entitlement_id = $1', [tier])
+
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 1 })
+    expect((await borrow(1)).amount).toBe(1)
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 0 })
+  })
+
+  it('stays within a millionth of the cap, one loan after another', async () => {
+    await seedEquity(1000)
+    await seedMarket('m')
+    // Worth 4.60, so it can owe 2.30. After the first loan Postgres has
+    // 1.30000000000000004, which reads back as 1.3.
+    await seedPosition('m', 4.6, { marginLoan: 0.30000000000000004 })
+
+    await borrow(1)
+    await borrow(1)
+
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 0 })
+    await expect(borrow(0.000001)).rejects.toMatchObject({ code: 400 })
+    const [owed] = await rows(
+      `select margin_loan between 2.3 and 2.300001 as at_cap
+       from user_contract_metrics where contract_id = 'm'`
+    )
+    expect(owed).toEqual({ at_cap: true })
+  })
+
   it('rounds the amount it says is available down', async () => {
     await seedEquity(1000)
     await seedMarket('m')
@@ -586,6 +637,53 @@ describe('switching loans off', () => {
 
     await expect(take()).rejects.toMatchObject({ code: 503 })
     expect(await getBooks()).toEqual(NOTHING_PAID)
+  })
+
+  it.each(loans)('stops %s that is already being made', async (_, take) => {
+    await seedMarket('m')
+    await seedPosition('m', 1000)
+    interruption = { at: LOAN_WRITES, steps: [switchLoansOff] }
+
+    await expect(take()).rejects.toMatchObject({ code: 503 })
+    expect(await getBooks()).toEqual(NOTHING_PAID)
+  })
+
+  it.each(loans)(
+    'stops %s before looking at anything else',
+    async (_, take) => {
+      await switchLoansOff()
+      // No position to lend on, which would be a 400.
+      await expect(take()).rejects.toMatchObject({ code: 503 })
+    }
+  )
+
+  // PGlite can't have another session wait for this one, so this checks that
+  // the switch was locked by the transaction that paid the loan.
+  it.each(loans)('has to wait for %s to commit', async (_, take) => {
+    await seedMarket('m')
+    await seedPosition('m', 1000)
+
+    await take()
+
+    expect(
+      await rows(
+        'select s.xmax = t.xmin as held from system_trading_status s, txns t'
+      )
+    ).toEqual([{ held: true }])
+  })
+
+  it.each(loans)('allows %s when it was never done', async (_, take) => {
+    await db.exec('truncate system_trading_status')
+    await seedMarket('m')
+    await seedPosition('m', 1000)
+
+    await take()
+
+    expect((await getBooks()).txns).toHaveLength(1)
+    // There is a row now, which switching loans off has to wait for.
+    expect(await rows('select * from system_trading_status')).toEqual([
+      { token: 'LOAN', status: true },
+    ])
   })
 
   it.each(loans)('stops %s that has to be planned again', async (_, take) => {

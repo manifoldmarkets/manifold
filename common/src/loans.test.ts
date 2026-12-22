@@ -246,30 +246,25 @@ describe('getMarginLoanCapacity', () => {
     expect(getRoom(100, 0, 0, 3)).toBe(100)
   })
 
-  it('counts whole millionths, rounded down', () => {
+  it('counts whole millionths, to the nearest', () => {
     expect(getRoom(200 / 3, 0, 0)).toBe(33.333333)
-    // 2.01 * 1,000,000 is 2009999.9999999998 in doubles.
-    expect(getRoom(4.02, 0, 0)).toBe(2.01)
-    // Less than a millionth of room is none.
-    expect(getRoom(1e-6, 0, 0)).toBe(0)
+    expect(getRoom(4 / 3, 0, 0)).toBe(0.666667)
+    // Less than half a millionth of room is none.
+    expect(getRoom(9e-7, 0, 0)).toBe(0)
   })
 
-  it('takes loans off as the decimals they are', () => {
-    // 2.01 - 1.01 is 0.9999999999999998 in doubles, which hid the last M$1.
+  it('does not lose the last M$1 to a rounding', () => {
+    // 2.01 - 1.01 is 0.9999999999999998 in doubles.
     expect(getRoom(4.02, 0, 1.01)).toBe(1)
-    // 0.1 + 0.2 is 0.30000000000000004 in doubles.
+    // 0.1 + 0.2 is 0.30000000000000004.
     expect(getRoom(2.6, 0.1, 0.2)).toBe(1)
-    // Here doubles gave 999.9, which is over the cap by 0.00000000000001.
-    expect(getRoom(2000, 0, 0.10000000000001)).toBe(999.899999)
+    // 1.4 × 0.75 is 1.0499999999999998.
+    expect(getRoom(1.4, 0.05, 0, 0.75)).toBe(1)
   })
 
-  it('is at most a billion, which doubles can still split exactly', () => {
-    expect(getRoom(4e9, 0, 0)).toBe(1e9)
-    const positions = [
-      position('x', 7e9, 0),
-      position('y', 5e9 / 3, 0),
-      position('z', 1234.567891, 0),
-    ]
+  it('counts a position for at most a billion, and lends at most that', () => {
+    expect(getRoom(4e9, 0, 0)).toBe(5e8)
+    const positions = ['x', 'y', 'z'].map((id) => position(id, 4e9, 0))
     expect(getMarginLoanCapacity(positions, 0.5)).toBe(1e9)
     const parts = distributeMarginLoan(3e9, positions, 0.5).map(
       (d) => d.loanAmount
@@ -297,7 +292,7 @@ const loanByKey = (distributions: LoanDistribution[]) => {
 }
 
 describe('distributeMarginLoan', () => {
-  it('never pushes a position past its cap (randomized)', () => {
+  it('never pushes a position a millionth past its cap (randomized)', () => {
     const random = seededRandom(4231)
     for (let trial = 0; trial < 500; trial++) {
       const maxLoanToValue = getMaxPositionLoanToValue(
@@ -334,14 +329,9 @@ describe('distributeMarginLoan', () => {
           const added = byKey[`${p.contractId}-`] ?? 0
           expect(added).toBeGreaterThanOrEqual(0)
           if (added === 0) continue
-          // Added up as the database does, not even a rounding over the cap.
-          const left = exactDecimalSum([
-            p.value * maxLoanToValue,
-            -p.freeLoan,
-            -p.marginLoan,
-            -added,
-          ])
-          expect(left).toBeGreaterThanOrEqual(0)
+          const cap = p.value * maxLoanToValue
+          const left = cap - p.freeLoan - p.marginLoan - added
+          expect(left).toBeGreaterThan(-1e-6)
           // A full loan leaves less than a millionth.
           if (amount === capacity) expect(left).toBeLessThan(1e-6)
         }
@@ -368,6 +358,31 @@ describe('distributeMarginLoan', () => {
     )
     expect(parts).toEqual([16.666667, 16.666667, 16.666666])
     expect(exactDecimalSum(parts)).toBe(50)
+  })
+
+  it('adds up to the loan however big the positions are', () => {
+    // More room than a double can count in millionths. Split in doubles, both
+    // loans came to a millionth more than they should.
+    const lend = (
+      amount: number,
+      positions: MarginLoanPosition[],
+      cap: number
+    ) =>
+      exactDecimalSum(
+        distributeMarginLoan(amount, positions, cap).map((d) => d.loanAmount)
+      )
+    const hundred = Array.from({ length: 100 }, (_, i) =>
+      position(`p${i}`, 1e9, 0)
+    )
+    expect(lend(999_999_999.999999, hundred, 2 / 3)).toBe(999_999_999.999999)
+
+    const whale = [
+      position('whale', 173_900_000_000, 0),
+      ...Array.from({ length: 11 }, (_, i) =>
+        position(`small${i}`, 0.000174, 0)
+      ),
+    ]
+    expect(lend(1e9, whale, 0.5)).toBe(getMarginLoanCapacity(whale, 0.5))
   })
 
   it('drops anything finer than a millionth', () => {
@@ -590,6 +605,68 @@ describe('getMarginLoanPositions', () => {
       contracts
     )
     expect(dust.value).toBeCloseTo(25)
+  })
+
+  // The same sum in whole numbers, which have no roundings: shares × percent ×
+  // 10,000 is what a position is worth in millionths of a mana.
+  it('gives the exact room at every whole percent', () => {
+    const wrong: unknown[] = []
+    for (const maxLoanPercent of [1, 2, 3]) {
+      const maxLoanToValue = getMaxPositionLoanToValue(maxLoanPercent)
+      for (let percent = 1; percent < 100; percent++) {
+        const byId = { m: binaryAt(percent / 100) } as unknown as Record<
+          string,
+          Contract
+        >
+        for (let shares = 1; shares <= 40; shares++) {
+          for (const side of ['YES', 'NO']) {
+            for (const owed of [0, 50_000, 1_010_000]) {
+              const price = side === 'YES' ? percent : 100 - percent
+              const cap =
+                (shares * price * 10_000 * maxLoanPercent) /
+                (1 + maxLoanPercent)
+              const expected = Math.max(0, Math.round(cap - owed)) / 1_000_000
+              const room = getMarginLoanCapacity(
+                getMarginLoanPositions(
+                  [
+                    metricOn(
+                      'm',
+                      null,
+                      { [side]: shares },
+                      { loan: owed / 1e6 }
+                    ),
+                  ],
+                  byId
+                ),
+                maxLoanToValue
+              )
+              if (room !== expected)
+                wrong.push({
+                  maxLoanPercent,
+                  percent,
+                  shares,
+                  side,
+                  owed,
+                  room,
+                })
+            }
+          }
+        }
+      }
+    }
+    expect(wrong).toEqual([])
+  })
+
+  it('gives the last M$1 of room at a price that is itself a rounding off', () => {
+    const byId = { m: binaryAt(0.8000000000000002) } as unknown as Record<
+      string,
+      Contract
+    >
+    const positions = getMarginLoanPositions(
+      [metricOn('m', null, { NO: 10 })],
+      byId
+    )
+    expect(getMarginLoanCapacity(positions, 0.5)).toBe(1)
   })
 
   it('leaves out positions with a negative or non-finite loan', () => {

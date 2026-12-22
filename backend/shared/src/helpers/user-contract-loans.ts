@@ -22,6 +22,37 @@ export const getTransactionStartTime = async (tx: SupabaseTransaction) => {
   return new Date(ms)
 }
 
+/**
+ * Throws if loans are switched off. A loan checks this first, to stop early,
+ * and again with `untilCommit` as the last thing it does. That holds the
+ * switch, so switching loans off waits for the loan to commit, and once they
+ * are off no loan does.
+ *
+ * Only the last check holds it. The switch can't change while any loan holds
+ * it, so if they did from start to finish, a steady stream of overlapping
+ * loans would keep it on.
+ */
+export const assertLoansSwitchedOn = async (
+  tx: SupabaseTransaction,
+  { untilCommit = false } = {}
+) => {
+  // A switch that was never used has no row to hold.
+  if (untilCommit)
+    await tx.none(
+      `insert into system_trading_status (token, status) values ('LOAN', true)
+       on conflict (token) do nothing`
+    )
+  const loans = await tx.oneOrNone<{ status: boolean }>(
+    `select status from system_trading_status where token = 'LOAN'
+     ${untilCommit ? 'for share' : ''}`
+  )
+  if (loans && !loans.status)
+    throw new APIError(
+      503,
+      'Loans are currently disabled. Please try again later.'
+    )
+}
+
 export type LoanTrackingRow = {
   id?: number
   user_id: string
