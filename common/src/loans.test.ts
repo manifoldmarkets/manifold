@@ -1,4 +1,4 @@
-import { sumBy } from 'lodash'
+import { range, sumBy } from 'lodash'
 import { Answer } from './answer'
 import { Contract, CPMMMultiContract } from './contract'
 import { ContractMetric } from './contract-metric'
@@ -260,6 +260,35 @@ describe('getMarginLoanCapacity', () => {
     expect(getRoom(2.6, 0.1, 0.2)).toBe(1)
     // 1.4 × 0.75 is 1.0499999999999998.
     expect(getRoom(1.4, 0.05, 0, 0.75)).toBe(1)
+  })
+
+  it('does not lose the last M$1 when positions share it', () => {
+    // Three rooms of a third of a mana came to 0.999999.
+    const lost = [...range(2, 200), 999, 1001].filter((n) => {
+      const positions = range(n).map((i) => position(`p${i}`, 100, 50 - 1 / n))
+      const parts = distributeMarginLoan(1, positions, 0.5)
+      return (
+        getMarginLoanCapacity(positions, 0.5) !== 1 ||
+        exactDecimalSum(parts.map((d) => d.loanAmount)) !== 1 ||
+        parts.some((d) => d.loanAmount - 1 / n > 0.999999e-6)
+      )
+    })
+    expect(lost).toEqual([])
+  })
+
+  it('does not take the rounding of a double for room', () => {
+    // At 75% this one has exactly 0.79475 left. In doubles it is 2e-8 more,
+    // which is more than each of the others has.
+    const huge = position('huge', 90_792_458.849, 68_094_343.342)
+    const tiny = range(30).map((i) => position(`tiny${i}`, 2.4e-8, 0))
+    const positions = [huge, ...tiny]
+
+    const capacity = getMarginLoanCapacity(positions, 0.75)
+    expect(capacity).toBe(0.794751)
+    expect(distributeMarginLoan(capacity, positions, 0.75)).toEqual([
+      { contractId: 'huge', answerId: null, loanAmount: 0.79475 },
+      { contractId: 'tiny0', answerId: null, loanAmount: 0.000001 },
+    ])
   })
 
   it('counts a position for at most M$100M, and lends at most that', () => {
@@ -672,6 +701,25 @@ describe('getMarginLoanPositions', () => {
       byId
     )
     expect(getMarginLoanCapacity(positions, 0.5)).toBe(1)
+  })
+
+  // unresolve works prices out in SQL, to twenty digits. Taking what a double
+  // keeps of these from 1 left a millionth too much room, and one too little.
+  it.each([
+    ['0.98955613577023498695', '0.01044386422976501305', 9_192_000_000],
+    ['0.98911564625850340136', '0.01088435374149659864', 8_820_000_000],
+  ])('goes by the database for NO shares at %s', (prob, noProb, shares) => {
+    const answer = { id: 'v2', prob: Number(prob), noProb: Number(noProb) }
+    const positions = getMarginLoanPositions(
+      [metricOn('multi2', 'v2', { NO: shares }, { marginLoan: 71_999_999 })],
+      {
+        multi2: {
+          ...contracts.multi2,
+          answers: [answer],
+        } as unknown as Contract,
+      }
+    )
+    expect(getMarginLoanCapacity(positions, 0.75)).toBe(1)
   })
 
   it('leaves out positions with a negative or non-finite loan', () => {

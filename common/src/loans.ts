@@ -1,4 +1,4 @@
-import { countBy, groupBy, keyBy, sum, sumBy } from 'lodash'
+import { countBy, groupBy, keyBy, orderBy, sum, sumBy } from 'lodash'
 import { PortfolioMetrics } from './portfolio-metrics'
 import { ContractMetric } from './contract-metric'
 import { Answer } from './answer'
@@ -456,6 +456,13 @@ export const getMaxPositionLoanToValue = (maxLoanPercent: number): number =>
     : 0
 
 /**
+ * An answer with the price of a NO share in it: 1 - prob, worked out by the
+ * database. prob can have more digits there than a double keeps, and billions
+ * of NO shares multiply what is lost.
+ */
+export type PricedAnswer = Answer & { noProb?: number }
+
+/**
  * Contracts keyed by id, with each multiple choice contract's answers
  * replaced by `answers`: the unresolved answers read from the answers table
  * for the positions being valued. The copy denormalized onto the contract
@@ -465,7 +472,7 @@ export const getMaxPositionLoanToValue = (maxLoanPercent: number): number =>
  */
 export const keyContractsWithLiveAnswers = <C extends Contract>(
   contracts: C[],
-  answers: Answer[]
+  answers: PricedAnswer[]
 ): Record<string, C> => {
   const answersByContractId = groupBy(answers, (a) => a.contractId)
   return keyBy(
@@ -497,13 +504,14 @@ export type MarginLoanPosition = {
  */
 const getCollateralValue = (
   totalShares: { [outcome: string]: number },
-  prob: number
+  prob: number,
+  // As decimals: 1 - 0.8 is a bit less than 0.2 in doubles, and a position of
+  // billions of shares multiplies that.
+  noProb = exactDecimalSum([1, -prob])
 ): number => {
   const sides = [
     { shares: totalShares.YES ?? 0, price: prob },
-    // As decimals: 1 - 0.8 is a bit less than 0.2 in doubles, and a position
-    // of billions of shares multiplies that.
-    { shares: totalShares.NO ?? 0, price: exactDecimalSum([1, -prob]) },
+    { shares: totalShares.NO ?? 0, price: noProb },
   ].filter((s) => s.shares > EPSILON)
   if (sides.length === 0) return 0
   return Math.min(...sides.map((s) => s.shares * s.price))
@@ -554,15 +562,17 @@ export const getMarginLoanPositions = (
       }
 
       let prob: number | undefined
+      let noProb: number | undefined
       if (isMultiCpmm(contract)) {
         // Summary rows (no answerId) duplicate the answer rows.
-        const answer = m.answerId
+        const answer: PricedAnswer | undefined = m.answerId
           ? contract.answers?.find((a) => a.id === m.answerId)
           : undefined
         if (!answer || answer.resolution || answer.resolutionTime) {
           return undefined
         }
         prob = answer.prob
+        noProb = answer.noProb
       } else if (contract.mechanism === 'cpmm-1') {
         prob = contract.prob
       }
@@ -571,7 +581,7 @@ export const getMarginLoanPositions = (
       return {
         contractId: m.contractId,
         answerId: m.answerId,
-        value: getCollateralValue(m.totalShares ?? {}, prob),
+        value: getCollateralValue(m.totalShares ?? {}, prob, noProb),
         freeLoan,
         marginLoan,
       }
@@ -588,6 +598,10 @@ const LOAN_UNITS_PER_MANA = 1_000_000
 // millionth.
 const MAX_LOAN = 100_000_000
 
+// How far off a position's room can be, as a share of the position's value: it
+// takes eight roundings of doubles, of at most 2^-53 each.
+const ROOM_ERROR = 2 ** -50
+
 // The whole units in a requested amount, rounded down: rounded, then one less
 // if that went over. (1.005 × 1,000,000 is a bit less than 1,005,000.)
 const toLoanUnits = (amount: number) => {
@@ -597,19 +611,14 @@ const toLoanUnits = (amount: number) => {
 
 /**
  * How many more loan units a position can take before it owes maxLoanToValue
- * of its value, to the nearest unit. Zero for anything that isn't a finite,
- * positive value with finite, non-negative loans, so bad data never makes room.
- *
- * Not rounded down, because this is worked out in doubles: 75% of M$1.40 comes
- * to 1.0499999999999998. If M$0.05 of that is owed, rounding down would leave
- * it a unit short of the M$1 it can take, which a whole-mana slider shows as
- * nothing. So a position can end up over its cap, by less than a unit, and
- * then it has no room left.
+ * of its value: the whole ones, and the fraction of a unit left after them.
+ * None for anything that isn't a finite, positive value with finite,
+ * non-negative loans, so bad data never makes room.
  */
-const getPositionRoomUnits = (
+const getPositionRoom = (
   position: Pick<MarginLoanPosition, 'value' | 'freeLoan' | 'marginLoan'>,
   maxLoanToValue: number
-): number => {
+): { units: number; fraction: number } => {
   const { value, freeLoan, marginLoan } = position
   if (
     !Number.isFinite(value) ||
@@ -621,29 +630,52 @@ const getPositionRoomUnits = (
     marginLoan < 0 ||
     maxLoanToValue <= 0
   ) {
-    return 0
+    return { units: 0, fraction: 0 }
   }
+  const worth = Math.min(value, MAX_LOAN)
   // Never let a position owe more than it's worth, whatever ratio is passed.
-  const cap = Math.min(value, MAX_LOAN) * Math.min(1, maxLoanToValue)
-  const room = cap - freeLoan - marginLoan
-  return Math.max(0, Math.round(room * LOAN_UNITS_PER_MANA))
+  const cap = worth * Math.min(1, maxLoanToValue)
+  const room = Math.max(0, cap - freeLoan - marginLoan) * LOAN_UNITS_PER_MANA
+  const units = Math.floor(room)
+  // A fraction that could be nothing but roundings doesn't count.
+  const error = worth * LOAN_UNITS_PER_MANA * ROOM_ERROR
+  return { units, fraction: Math.max(0, room - units - error) }
 }
 
-// Each position's room, in loan units. A position listed more than once gets
-// none: the loan increments for one key are merged into one row, so counting
-// its room twice could push that row past its cap.
+/**
+ * Each position's room in whole loan units, which add up to the room they have
+ * together, to the nearest unit.
+ *
+ * Rounding each one down by itself could hide the last M$1 from a whole-mana
+ * slider. Three positions with room for a third of a mana each would add up to
+ * 0.999999, and 75% of M$1.40 is 1.0499999999999998 in doubles. So the units
+ * lost that way go back to the positions with the largest fractions, one each.
+ * That can take a position over its cap, by less than a unit, and then it has
+ * no room left.
+ *
+ * A position listed more than once gets none: the loan increments for one key
+ * are merged into one row, so counting its room twice could push that row past
+ * its cap.
+ */
 const getRoomUnits = (
   positions: MarginLoanPosition[],
   maxLoanToValue: number
 ) => {
   const key = (p: MarginLoanPosition) => `${p.contractId}-${p.answerId ?? ''}`
   const counts = countBy(positions, key)
-  return positions.map((position) => ({
+  const rooms = positions.map((position) => ({
     position,
-    units:
-      counts[key(position)] > 1
-        ? 0
-        : getPositionRoomUnits(position, maxLoanToValue),
+    ...(counts[key(position)] > 1
+      ? { units: 0, fraction: 0 }
+      : getPositionRoom(position, maxLoanToValue)),
+  }))
+  const lost = Math.round(sumBy(rooms, (r) => r.fraction))
+  const roundedUp = new Set(
+    orderBy(rooms, (r) => r.fraction, 'desc').slice(0, lost)
+  )
+  return rooms.map((room) => ({
+    position: room.position,
+    units: room.units + (roundedUp.has(room) ? 1 : 0),
   }))
 }
 

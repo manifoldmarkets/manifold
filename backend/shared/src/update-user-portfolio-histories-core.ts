@@ -30,7 +30,8 @@ import { Row } from 'common/supabase/utils'
 import { bulkInsert } from 'shared/supabase/utils'
 import { type User } from 'common/user'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
-import { Answer } from 'common/answer'
+import { PricedAnswer } from 'common/loans'
+import { removeNullOrUndefinedProps } from 'common/util/object'
 import {
   renderSql,
   select,
@@ -241,15 +242,19 @@ export async function updateUserPortfolioHistoriesCore(userIds?: string[]) {
 export const getUnresolvedContractMetricsContractsAnswers = async (
   pg: SupabaseDirectClient,
   userIds: string[],
-  // Reads everything as of one moment, in any transaction. Without it, and
-  // outside a repeatable-read transaction, trades can land between the three
-  // queries: the prices of a market and of an answer may never have held
-  // together.
-  options: { oneSnapshot?: boolean } = {}
+  options: {
+    // Reads everything as of one moment, in any transaction. Without it, and
+    // outside a repeatable-read transaction, trades can land between the three
+    // queries: the prices of a market and of an answer may never have held
+    // together.
+    oneSnapshot?: boolean
+    // Gives each answer the price of a NO share in it.
+    noProb?: boolean
+  } = {}
 ): Promise<{
   metrics: RankedContractMetric[]
   contracts: MarketContract[]
-  answers: Answer[]
+  answers: PricedAnswer[]
   updatedMetricsByContract: Dictionary<Omit<ContractMetric, 'id'>[]>
 }> => {
   const sharedClauses = [
@@ -278,6 +283,7 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
   )
   const answersSql = renderSql(
     select('distinct on (a.id) a.*'),
+    options.noProb && select('1 - a.prob as no_prob'),
     from('answers as a'),
     join('user_contract_metrics ucm on ucm.answer_id = a.id'),
     join('contracts as c on ucm.contract_id = c.id'),
@@ -317,7 +323,10 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
   const orphanMetrics = allMetrics.filter(
     (m) => !loadedContractIds.has(m.contractId)
   )
-  const allAnswers = results[2].map(convertAnswer)
+  const allAnswers = results[2].map(
+    (r): PricedAnswer =>
+      removeNullOrUndefinedProps({ ...convertAnswer(r), noProb: r.no_prob })
+  )
   const orphanAnswers = allAnswers.filter(
     (a) => !loadedContractIds.has(a.contractId)
   )

@@ -574,6 +574,61 @@ describe('request-loan', () => {
     expect(await getExactRoom()).toBe(0)
   })
 
+  // unresolve restores an answer's price from its pools in SQL, to twenty
+  // digits. Taking what a double keeps of these from 1 left a millionth too
+  // much room, and one too little.
+  it.each([
+    [4, 379, 9_192_000_000],
+    [8, 727, 8_820_000_000],
+  ])(
+    'lends the room at a price of pools %d and %d',
+    async (yes, no, shares) => {
+      await seedEquity(1000)
+      await rows(
+        `update user_entitlements set entitlement_id = 'supporter-premium'`
+      )
+      await seedMarket('set', ['answer'])
+      await rows(
+        `update answers set pool_yes = $1, pool_no = $2,
+         prob = (p * $2) / ((1 - p) * $1 + p * $2)`,
+        [yes, no]
+      )
+      await seedPosition('set', 96_000_000, {
+        answerId: 'answer',
+        totalShares: { NO: shares },
+        marginLoan: 71_999_999,
+      })
+
+      expect(await getLimits()).toMatchObject({ marginLoanCapacity: 1 })
+      expect((await borrow(1)).amount).toBe(1)
+      const [owed] = await rows(
+        `select abs(margin_loan - $1 * (1 - prob) * 0.75) < 1e-9 as at_cap
+       from user_contract_metrics m join answers a on a.id = m.answer_id`,
+        [shares]
+      )
+      expect(owed).toEqual({ at_cap: true })
+    }
+  )
+
+  it('lends the last M$1 that several positions share', async () => {
+    await seedEquity(1000)
+    await rows(`update user_entitlements set entitlement_id = 'supporter-plus'`)
+    for (const id of ['x', 'y', 'z']) {
+      await seedMarket(id)
+      // It can owe two thirds of this, 33.333333 and a bit.
+      await seedPosition(id, 50)
+    }
+    await borrow(99)
+
+    expect(await getLimits()).toMatchObject({ marginLoanCapacity: 1 })
+    expect((await borrow(1)).amount).toBe(1)
+    const { balance, owed } = await getBooks()
+    expect(balance).toBe(100)
+    expect(owed.map((o) => o.margin).sort()).toEqual([
+      33.333333, 33.333333, 33.333334,
+    ])
+  })
+
   it('stays within a millionth of the cap, one loan after another', async () => {
     await seedEquity(1000)
     await seedMarket('m')
@@ -767,11 +822,11 @@ describe('getUnresolvedContractMetricsContractsAnswers', () => {
     `)
 
     const pg = client as unknown as SupabaseDirectClient
-    const byId = async (options?: { oneSnapshot: boolean }) => {
+    const byId = async (oneSnapshot: boolean) => {
       const loaded = await getUnresolvedContractMetricsContractsAnswers(
         pg,
         [USER],
-        options
+        { oneSnapshot, noProb: true }
       )
       return {
         ...loaded,
@@ -780,11 +835,12 @@ describe('getUnresolvedContractMetricsContractsAnswers', () => {
         answers: sortBy(loaded.answers, 'id'),
       }
     }
-    const one = await byId({ oneSnapshot: true })
+    const one = await byId(true)
 
-    expect(one).toEqual(await byId())
+    expect(one).toEqual(await byId(false))
     expect(one.contracts.map((c) => c.id)).toEqual(['binary', 'set'])
     expect(one.answers.map((a) => a.id)).toEqual(['a', 'b'])
+    expect(one.answers[0].noProb).toBe(0.01234567890123457)
     expect(one.metrics.map((m) => m.answerId)).toEqual([null, 'a', 'b'])
   })
 })
