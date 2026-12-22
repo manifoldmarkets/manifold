@@ -483,7 +483,8 @@ export type ExactProb = { exactProb?: string }
 /**
  * Whether a new loan on a position would be collected when its market
  * resolves: once, and from the borrower. Broken rows in the database could
- * lose it or charge it twice, so no loan goes on those.
+ * lose it or charge it twice, and a bounty never collects any, so no loan goes
+ * on those.
  */
 export type Collectable = { collectable?: boolean }
 
@@ -510,6 +511,40 @@ export const keyContractsWithLiveAnswers = <C extends Contract>(
   )
 }
 
+/**
+ * The probability to value a position at: its answer's, or its market's.
+ * Undefined if it can't be valued, which makes it worth nothing. What is owed
+ * on it still counts.
+ *
+ * Its answer may be gone or resolved, or its market may not have a probability
+ * (a bounty). A broken row may have one that isn't from 0 to 1, or shares that
+ * aren't numbers. Any of those could make the whole portfolio's value wrong.
+ */
+export const getPositionProb = (
+  metric: Pick<ContractMetric, 'answerId' | 'totalShares'>,
+  contract: Contract | undefined
+): ({ prob: number } & ExactProb) | undefined => {
+  const { answerId, totalShares } = metric
+  if (!contract || !totalShares) return undefined
+
+  const priced: ({ prob: number } & ExactProb) | undefined = isMultiCpmm(
+    contract
+  )
+    ? contract.answers?.find(
+        (a) => a.id === answerId && !a.resolution && !a.resolutionTime
+      )
+    : contract.mechanism === 'cpmm-1'
+    ? contract
+    : undefined
+  if (!priced) return undefined
+
+  const { prob } = priced
+  const numbers = [prob, totalShares.YES ?? 0, totalShares.NO ?? 0]
+  return numbers.every(Number.isFinite) && prob >= 0 && prob <= 1
+    ? priced
+    : undefined
+}
+
 export type MarginLoanPosition = {
   contractId: string
   answerId: string | null
@@ -527,7 +562,7 @@ export type MarginLoanPosition = {
  * almost always just the payout. Holdings too small to sell don't count.
  *
  * Some old positions hold one side and owe shares of the other. Those count
- * against what they hold, as they do in the payout.
+ * against what they hold, as they do in the payout, however few they are.
  */
 const getCollateralValue = (
   totalShares: { [outcome: string]: number },
@@ -539,7 +574,7 @@ const getCollateralValue = (
       shares: totalShares.NO ?? 0,
       price: subtractDecimals(toDecimal(1), prob),
     },
-  ].filter((s) => Number.isFinite(s.shares) && Math.abs(s.shares) > EPSILON)
+  ].filter(({ shares }) => shares < 0 || shares > EPSILON)
   const [held, owed] = partition(sides, (s) => s.shares > 0).map((side) =>
     side.map((s) => multiplyDecimals(toDecimal(s.shares), s.price))
   )
@@ -595,29 +630,15 @@ export const getMarginLoanPositions = (
         return undefined
       }
 
-      let prob: number | undefined
-      let exactProb: string | undefined
-      if (isMultiCpmm(contract)) {
-        // Summary rows (no answerId) duplicate the answer rows.
-        const answer: (Answer & ExactProb) | undefined = m.answerId
-          ? contract.answers?.find((a) => a.id === m.answerId)
-          : undefined
-        if (!answer || answer.resolution || answer.resolutionTime) {
-          return undefined
-        }
-        prob = answer.prob
-        exactProb = answer.exactProb
-      } else if (contract.mechanism === 'cpmm-1') {
-        prob = contract.prob
-      }
-      if (prob === undefined || !Number.isFinite(prob)) return undefined
+      const priced = getPositionProb(m, contract)
+      if (!priced) return undefined
 
       return {
         contractId: m.contractId,
         answerId: m.answerId,
         value: getCollateralValue(
-          m.totalShares ?? {},
-          toDecimal(exactProb ?? prob)
+          m.totalShares,
+          toDecimal(priced.exactProb ?? priced.prob)
         ),
         owed: m.exactDebt
           ? toDecimal(m.exactDebt)

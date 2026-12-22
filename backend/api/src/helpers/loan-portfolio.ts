@@ -1,6 +1,9 @@
 import { sumBy } from 'lodash'
+import { Contract } from 'common/contract'
+import { ContractMetric } from 'common/contract-metric'
 import {
   filterLoanEquityMetrics,
+  getPositionProb,
   getTotalLoan,
   keyContractsWithLiveAnswers,
   withoutNegativeLoans,
@@ -10,6 +13,43 @@ import {
   getUnresolvedContractMetricsContractsAnswers,
   getUnresolvedStatsForToken,
 } from 'shared/update-user-portfolio-histories-core'
+
+/**
+ * What is owed on a user's positions, and the equity that leaves. The total and
+ * daily limits of every loan go by these, in the endpoint that lends it and in
+ * those that show what it would lend, so that they always agree.
+ */
+export const getLoanEquity = (
+  metrics: ContractMetric[],
+  contractsById: Record<string, Contract>
+) => {
+  const freeLoan = sumBy(metrics, (m) => m.loan ?? 0)
+  const marginLoan = sumBy(metrics, (m) => m.marginLoan ?? 0)
+
+  // Perps neither receive loans nor collateralize them, so they are left out.
+  // The value is net of `loan`, what is owed on the positions it counts.
+  const { value, loan } = getUnresolvedStatsForToken(
+    'MANA',
+    filterLoanEquityMetrics(metrics, contractsById).filter((m) =>
+      getPositionProb(m, contractsById[m.contractId])
+    ),
+    contractsById
+  )
+  // Debt on a position that can't be valued (its answer is gone) still counts.
+  // A negative loan on one, which is a mistake, must not add to the equity.
+  const otherDebt = Math.max(0, sumBy(metrics, getTotalLoan) - loan)
+
+  return {
+    freeLoan,
+    marginLoan,
+    loanTotal: freeLoan + marginLoan,
+    // Before loans.
+    portfolioValue: value + loan,
+    // After them. Limits based on this don't grow with what is borrowed. The
+    // balance is not in it, since loans are taken against positions.
+    equity: Math.max(0, value - otherDebt),
+  }
+}
 
 /**
  * What a user's general margin loan is sized from: the positions they hold,
@@ -30,33 +70,12 @@ export const getLoanPortfolio = async (
   // Value answers at their live probability, not the copy on the contract.
   const contractsById = keyContractsWithLiveAnswers(contracts, answers)
 
-  // Equity and debt count the same loans. They come from the live metrics, not
-  // the cached portfolio history.
-  const debtMetrics = withoutNegativeLoans(metrics)
-  const freeLoan = sumBy(debtMetrics, (m) => m.loan ?? 0)
-  const marginLoan = sumBy(debtMetrics, (m) => m.marginLoan ?? 0)
-
-  // Perps neither receive loans nor collateralize them, so they are left out.
-  // The value is net of `loan`, what is owed on the positions it could value.
-  const { value, loan } = getUnresolvedStatsForToken(
-    'MANA',
-    filterLoanEquityMetrics(debtMetrics, contractsById),
-    contractsById
-  )
-  // Debt on a position with no value (its answer is gone) still counts.
-  const otherDebt = sumBy(debtMetrics, getTotalLoan) - loan
-
   return {
     metrics,
     contracts,
     contractsById,
-    freeLoan,
-    marginLoan,
-    loanTotal: freeLoan + marginLoan,
-    // Before loans.
-    portfolioValue: value + loan,
-    // After them. Limits based on this don't grow with what is borrowed. The
-    // balance is not in it, since loans are taken against positions.
-    equity: Math.max(0, value - otherDebt),
+    // Equity and debt count the same loans. They come from the live metrics,
+    // not the cached portfolio history.
+    ...getLoanEquity(withoutNegativeLoans(metrics), contractsById),
   }
 }

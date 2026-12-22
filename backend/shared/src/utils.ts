@@ -254,8 +254,10 @@ export const getContractAndMetricsAndLiquidities = async (
         // they'd be collected from another position, or that one overwritten.
         userId: row.user_id,
         contractId: row.contract_id,
-        // Many rows without an answer have no such key in data. Leave it so.
-        ...(row.data.answerId != row.answer_id && { answerId: row.answer_id }),
+        // Many rows without an answer have no such key in data. Leave it so. And
+        // don't give a binary position an answer: it's looked up without one.
+        ...((row.data.answerId ?? null) !== row.answer_id &&
+          (isMulti || row.answer_id === null) && { answerId: row.answer_id }),
         loan: row.loan ?? row.data.loan ?? 0,
         marginLoan: row.margin_loan ?? row.data.marginLoan ?? 0,
       } as ContractMetric)

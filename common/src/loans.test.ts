@@ -13,6 +13,7 @@ import {
   getMarginLoanPositions,
   getMaxPositionLoanToValue,
   getMidnightPacific,
+  getPositionProb,
   keyContractsWithLiveAnswers,
   LoanDistribution,
   MarginLoanPosition,
@@ -660,8 +661,6 @@ describe('getMarginLoanPositions', () => {
     [{ YES: -20, NO: 100 }, 70],
     [{ YES: 100, NO: -40 }, 0],
     [{ YES: -100, NO: -20 }, 0],
-    // As much as a sale leaves behind. It isn't held or owed.
-    [{ YES: 100, NO: -1e-12 }, 25],
   ])('counts shares that are owed against the rest: %j', (shares, worth) => {
     const positions = getMarginLoanPositions(
       [metricOn('binary', null, shares)],
@@ -669,6 +668,18 @@ describe('getMarginLoanPositions', () => {
     )
     // At the lowest tier, half of what it is worth.
     expect(getMarginLoanCapacity(positions, 1)).toBe(worth / 2)
+  })
+
+  // The payout counts them, however few. Each of these positions pays 2.
+  it('counts the least that is owed', () => {
+    const ids = range(200).map(String)
+    const shares = { YES: 4.00000001, NO: -0.00000001 }
+    const byId = Object.fromEntries(ids.map((id) => [id, binaryAt(0.5)]))
+    const positions = getMarginLoanPositions(
+      ids.map((id) => metricOn(id, null, shares)),
+      byId as unknown as Record<string, Contract>
+    )
+    expect(getMarginLoanCapacity(positions, 1)).toBe(200)
   })
 
   // The room of one position, and what it is in whole numbers, which have no
@@ -854,6 +865,54 @@ describe('getMarginLoanPositions', () => {
       contracts
     )
     expect(positions).toEqual([])
+  })
+})
+
+describe('getPositionProb', () => {
+  const binary = { mechanism: 'cpmm-1', prob: 0.3 }
+  const open = { id: 'open', prob: 0.1 }
+  const set = {
+    mechanism: 'cpmm-multi-2',
+    // Some have one of their own. It isn't any answer's.
+    prob: 0.5,
+    answers: [open, { id: 'done', prob: 0.2, resolutionTime: 1 }],
+  }
+  const probOf = (
+    contract: unknown,
+    metric: { answerId?: string | null; totalShares?: unknown } = {}
+  ) =>
+    getPositionProb(
+      { answerId: null, totalShares: { YES: 5 }, ...metric } as ContractMetric,
+      contract as Contract | undefined
+    )?.prob
+
+  it("is the market's, or the answer's", () => {
+    expect(probOf(binary)).toBe(0.3)
+    expect(probOf(set, { answerId: 'open' })).toBe(0.1)
+    for (const prob of [0, 1]) expect(probOf({ ...binary, prob })).toBe(prob)
+    for (const totalShares of [{}, { YES: null, NO: 5 }, { YES: 5, NO: -2 }])
+      expect(probOf(binary, { totalShares })).toBe(0.3)
+  })
+
+  const missing: [string, unknown, Parameters<typeof probOf>[1]][] = [
+    ['there is no market', undefined, {}],
+    ['a bounty', { mechanism: 'none' }, {}],
+    ['a perp', { mechanism: 'perp', prob: 0.5 }, {}],
+    ['the summary of a market with answers', set, {}],
+    ['an answer that is gone', set, { answerId: 'gone' }],
+    ['an answer that has resolved', set, { answerId: 'done' }],
+    ['no answers', { ...set, answers: undefined }, { answerId: 'open' }],
+  ]
+  for (const prob of [undefined, null, NaN, Infinity, 1.01, 20, -0.01, '0.5'])
+    missing.push([`a probability of ${prob}`, { ...binary, prob }, {}])
+  for (const totalShares of [undefined, null, { YES: NaN }, { NO: '-180' }])
+    missing.push([
+      `shares of ${JSON.stringify(totalShares)}`,
+      binary,
+      { totalShares },
+    ])
+  it.each(missing)('is missing for %s', (_, contract, metric) => {
+    expect(probOf(contract, metric)).toBeUndefined()
   })
 })
 

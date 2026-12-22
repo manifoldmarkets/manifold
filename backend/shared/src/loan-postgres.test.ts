@@ -486,6 +486,14 @@ describe('recording a loan', () => {
       ['a1', 'a2', 'x'],
     ],
     ['data is empty', setData('y', `'{}'`), ['a1', 'a2', 'x']],
+    [
+      "copy of its answer's id is a number",
+      `update answers set id = '2' where id = 'a2';
+       update user_contract_metrics
+       set answer_id = '2', data = data || '{"answerId": 2}'
+       where answer_id = 'a2'`,
+      ['a1', 'x', 'y'],
+    ],
     // Production copies the second row's loans over the first's.
     [
       'market is binary, but that has a second row with an answer',
@@ -497,6 +505,20 @@ describe('recording a loan', () => {
     [
       'market has another as its id',
       `update contracts set data = data || '{"id": "x"}' where id = 'y'`,
+      ['a1', 'a2', 'x'],
+    ],
+    [
+      'market has the same wrong id as it does',
+      `update contracts set data = data || '{"id": "old"}' where id = 'y';
+       ${setData('y', `data || '{"contractId": "old"}'`)}`,
+      ['a1', 'a2', 'x'],
+    ],
+    // Closing one collects no loans.
+    [
+      'market is a bounty',
+      `update contracts
+       set data = data - 'prob' || '{"mechanism": "none", "outcomeType": "BOUNTY"}'
+       where id = 'y'`,
       ['a1', 'a2', 'x'],
     ],
     ['answer is gone', `delete from answers where id = 'a2'`, ['a1', 'x', 'y']],
@@ -559,21 +581,51 @@ describe('recording a loan', () => {
     ])
   })
 
-  it('counts what is owed on a market with the wrong id', async () => {
-    for (const id of ['x', 'y']) await seedMarket(id)
-    await seedPosition('x', 1000)
-    await seedPosition('y', 1000, { marginLoan: 300 })
-    await rows(
-      `update contracts set data = data || '{"id": "x"}' where id = 'y'`
-    )
+  // Going by the copies would leave the position out, and its debt with it.
+  it.each([
+    [
+      "copy of its market's id is wrong",
+      'data',
+      `data || '{"contractId": "old"}'`,
+    ],
+    ["market has another's id", `data || '{"id": "x"}'`, 'data'],
+    [
+      'market has the same wrong id as it does',
+      `data || '{"id": "old"}'`,
+      `data || '{"contractId": "old"}'`,
+    ],
+    [
+      'market has no id, and neither does it',
+      `data - 'id'`,
+      `data - 'contractId'`,
+    ],
+  ])(
+    'counts what is owed on a position whose %s',
+    async (_, market, position) => {
+      for (const id of ['x', 'y']) await seedMarket(id)
+      await seedPosition('x', 1000)
+      await seedPosition('y', 100, { marginLoan: 500 })
+      await rows(`
+      update contracts set data = ${market} where id = 'y';
+      update user_contract_metrics set data = ${position}
+      where contract_id = 'y'`)
 
-    expect(await getLimits()).toMatchObject({
-      equity: 1700,
-      currentLoan: 300,
-      available: 1400,
-      marginLoanCapacity: 500,
-    })
-  })
+      expect(await getLimits()).toMatchObject({
+        portfolioValue: 1100,
+        equity: 600,
+        currentLoan: 500,
+        available: 100,
+        availableToday: 60,
+        marginLoanCapacity: 500,
+      })
+      expect(
+        await getFreeLoanAvailable({ userId: USER }, undefined, req)
+      ).toMatchObject({ totalLoan: 500, maxLoan: 600, dailyLimit: 60 })
+      await expect(borrow(61)).rejects.toMatchObject({
+        message: expect.stringContaining('Daily loan limit exceeded'),
+      })
+    }
+  )
 
   it.each(loans)('does not pay %s it cannot record', async (_, take) => {
     for (const id of ['stays', 'goes']) {
@@ -908,19 +960,93 @@ describe('request-loan', () => {
   )
 
   it.each([
+    ['a price over 1', `data || '{"prob": 20}'`, 'data'],
+    ['a price under 0', `data || '{"prob": -0.5}'`, 'data'],
+    ['a price that is text', `data || '{"prob": "0.5"}'`, 'data'],
+    // A bounty has none. In a sum it makes the whole portfolio's value NaN.
+    ['no price', `data - 'prob'`, 'data'],
+    ['no price or id', `data - 'prob' - 'id'`, 'data'],
+    [
+      'shares that are text',
+      'data',
+      `data || '{"totalShares": {"YES": 200, "NO": "-180"}}'`,
+    ],
+    ['no shares', 'data', `data - 'totalShares'`],
+    ['no shares, nor an id', `data - 'id'`, `data - 'totalShares'`],
+  ])(
+    'counts what is owed on a position with %s, and lends on the others',
+    async (_, market, position) => {
+      await seedMarket('good')
+      await seedMarket('bad')
+      await seedPosition('good', 1000)
+      await seedPosition('bad', 100, { marginLoan: 20 })
+      await rows(`
+        update contracts set data = ${market} where id = 'bad';
+        update user_contract_metrics set data = ${position}
+        where contract_id = 'bad'`)
+
+      expect(await getLimits()).toMatchObject({
+        portfolioValue: 1000,
+        equity: 980,
+        currentLoan: 20,
+        available: 960,
+        availableToday: 98,
+        marginLoanCapacity: 500,
+      })
+      expect(
+        await getFreeLoanAvailable({ userId: USER }, undefined, req)
+      ).toMatchObject({ totalLoan: 20, maxLoan: 980, dailyLimit: 98 })
+      await claim()
+      await borrow(50)
+      expect((await getBooks()).owed).toMatchObject([
+        { key: 'bad', margin: 20 },
+        { key: 'good', margin: 50 },
+      ])
+    }
+  )
+
+  // Some rows have one by mistake.
+  it('adds no equity for a negative loan on a position without a value', async () => {
+    await seedMarket('good')
+    await seedMarket('bad')
+    await seedPosition('good', 1000)
+    await seedPosition('bad', 100, { loan: -50 })
+    await rows(`update contracts set data = data - 'prob' where id = 'bad'`)
+
+    expect(await getLimits()).toMatchObject({ equity: 1000, currentLoan: 0 })
+    expect(
+      await getFreeLoanAvailable({ userId: USER }, undefined, req)
+    ).toMatchObject({ maxLoan: 1000, dailyLimit: 100 })
+  })
+
+  it("does without the copies of a market's id and answers", async () => {
+    await seedMarket('set', ['answer'])
+    await seedPosition('set', 1000, { answerId: 'answer', marginLoan: 20 })
+    await rows(`update contracts set data = data - 'id' - 'answers'`)
+
+    expect(await getLimits()).toMatchObject({ equity: 980, currentLoan: 20 })
+    expect(
+      await getFreeLoanAvailable({ userId: USER }, undefined, req)
+    ).toMatchObject({ totalLoan: 20, available: 0 })
+  })
+
+  it.each([
     [0, 0],
     [1, 200],
   ])('takes a price of %d as it is', async (prob, value) => {
     await seedMarket('m')
+    await seedMarket('binary')
     await seedMarket('set', ['answer'])
     await seedPosition('m', 100)
+    await seedPosition('binary', 100, { marginLoan: 2 })
     await seedPosition('set', 100, { answerId: 'answer', marginLoan: 2 })
+    await setProb('binary', prob)
     await setAnswerProb('answer', prob)
 
     expect(await getLimits()).toMatchObject({
-      portfolioValue: 100 + value,
-      equity: 98 + value,
-      marginLoanCapacity: 50 + Math.max(0, value / 2 - 2),
+      portfolioValue: 100 + 2 * value,
+      equity: 96 + 2 * value,
+      marginLoanCapacity: 50 + 2 * Math.max(0, value / 2 - 2),
     })
   })
 
@@ -990,6 +1116,26 @@ describe('the daily free loan on offer', () => {
       })
     else await expect(claim()).rejects.toMatchObject({ code: 400 })
   })
+
+  // Added up by position, what is owed here comes to 199.5, which leaves M$1
+  // under the limit of 200.5. By kind of loan it's a rounding more.
+  it('agrees with a claim, to the last digit', async () => {
+    for (const id of ['x', 'y', 'z']) await seedMarket(id)
+    await seedPosition('x', 150, { loan: 11.4, marginLoan: 101.9 })
+    await seedPosition('y', 150, { loan: 5.5, marginLoan: 80.7 })
+    await seedPosition('z', 100)
+
+    const limits = await getLimits()
+    const offer = await getFreeLoanAvailable({ userId: USER }, undefined, req)
+
+    expect(offer).toMatchObject({ available: expect.closeTo(1, 9) })
+    expect(limits).toMatchObject({
+      freeLoanAvailable: (offer as { available: number }).available,
+      canClaimFreeLoan: false,
+    })
+    expect(offer).toMatchObject({ canClaim: false })
+    await expect(claim()).rejects.toMatchObject({ code: 400 })
+  })
 })
 
 describe('collecting a loan', () => {
@@ -1026,6 +1172,39 @@ describe('collecting a loan', () => {
     expect((await getBooks()).owed).toEqual([
       { key: 'a1', free: 0, margin: 50 },
       { key: 'a2', free: 5, margin: 0 },
+    ])
+  })
+
+  // The resolver looks a binary position up without an answer, and fails to
+  // settle a cash market when it finds none.
+  it.each([
+    ["the row's own", null, 'none'],
+    ['the copy', 'undefined', null],
+  ])(
+    'reads a binary position without an answer if %s has none',
+    async (_, own, copy) => {
+      await seedMarket('y')
+      await seedPosition('y', 1000, { loan: 5 })
+      await rows(
+        `update user_contract_metrics set answer_id = $1, data = data || $2`,
+        [own, { answerId: copy }]
+      )
+
+      expect(await readForResolving('y')).toMatchObject([
+        { contractId: 'y', answerId: null, loan: 5 },
+      ])
+    }
+  )
+
+  it("reads an answer's id as text", async () => {
+    await seedMarket('set', ['1'])
+    await seedPosition('set', 1000, { answerId: '1', loan: 5 })
+    await rows(
+      `update user_contract_metrics set data = data || '{"answerId": 1}'`
+    )
+
+    expect(await readForResolving('set', '1')).toMatchObject([
+      { answerId: '1', loan: 5 },
     ])
   })
 

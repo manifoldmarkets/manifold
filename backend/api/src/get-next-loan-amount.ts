@@ -1,16 +1,14 @@
-import { keyBy, sumBy } from 'lodash'
+import { keyBy } from 'lodash'
 import { type APIHandler } from './helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getUser } from 'shared/utils'
 import {
   canClaimDailyFreeLoan,
   calculateTotalFreeLoanAvailable,
-  filterLoanEquityMetrics,
   getGeneralLoanHeadroom,
   getMarginLoanCapacity,
   getMarginLoanPositions,
   getMaxPositionLoanToValue,
-  getTotalLoan,
   isMarketEligibleForLoan,
   getMidnightPacific,
   sumExcludedPerpEquity,
@@ -21,11 +19,10 @@ import {
   getMaxLoanNetWorthPercent,
 } from 'common/supporter-config'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
-import { getUnresolvedStatsForToken } from 'shared/update-user-portfolio-histories-core'
 import { Contract } from 'common/contract'
 import { convertPortfolioHistory } from 'common/supabase/portfolio-metrics'
 import { type Row } from 'common/supabase/utils'
-import { getLoanPortfolio } from './helpers/loan-portfolio'
+import { getLoanEquity, getLoanPortfolio } from './helpers/loan-portfolio'
 
 export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
   userId,
@@ -140,16 +137,11 @@ export const getNextLoanAmount: APIHandler<'get-next-loan-amount'> = async ({
 
   // claim-free-loan has these limits too, but values an answer by the copy on
   // its market, which can lag the live probability. So the offer does as well.
-  const contractsAsClaimed = keyBy(contracts, 'id')
-  const { value: valueAsClaimed } = getUnresolvedStatsForToken(
-    'MANA',
-    filterLoanEquityMetrics(metrics, contractsAsClaimed),
-    contractsAsClaimed
-  )
+  const asClaimed = getLoanEquity(metrics, keyBy(contracts, 'id'))
   const freeLoanHeadroom = getGeneralLoanHeadroom(
-    Math.max(0, valueAsClaimed),
+    asClaimed.equity,
     maxLoanPercent,
-    sumBy(metrics, getTotalLoan),
+    asClaimed.loanTotal,
     todayLoans
   )
 

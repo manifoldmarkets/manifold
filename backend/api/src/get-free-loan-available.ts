@@ -7,15 +7,11 @@ import {
   calculateMarketLoanMax,
   calculatePositionFreeLoan,
   canClaimDailyFreeLoan,
-  filterLoanEquityMetrics,
   isMarketEligibleForLoan,
   getMidnightPacific,
   sumExcludedPerpEquity,
 } from 'common/loans'
-import {
-  getUnresolvedContractMetricsContractsAnswers,
-  getUnresolvedStatsForToken,
-} from 'shared/update-user-portfolio-histories-core'
+import { getUnresolvedContractMetricsContractsAnswers } from 'shared/update-user-portfolio-histories-core'
 import { keyBy, sumBy } from 'lodash'
 import { isMultiCpmm } from 'common/contract'
 import {
@@ -24,6 +20,7 @@ import {
 } from 'common/supporter-config'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
 import { Contract } from 'common/contract'
+import { getLoanEquity } from './helpers/loan-portfolio'
 
 export const getFreeLoanAvailable: APIHandler<
   'get-free-loan-available'
@@ -70,20 +67,16 @@ export const getFreeLoanAvailable: APIHandler<
     })
   const contractsById = keyBy(contracts, 'id')
 
-  // Calculate portfolio value (net of loans).
-  // Perps neither receive loans nor collateralize them — exclude from equity.
-  const { value: portfolioValueNet } = getUnresolvedStatsForToken(
-    'MANA',
-    filterLoanEquityMetrics(metrics, contractsById),
-    contractsById
-  )
   // Reported so the UI can explain why perp-only portfolios earn no free loan.
   const perpValueExcluded = sumExcludedPerpEquity(metrics, contractsById)
 
-  // Calculate equity from net portfolio value (already excludes loans).
   // Using equity prevents the compounding loop where borrowing increases borrowing capacity.
-  // Note: Balance is not included since loans are taken against positions.
-  const equity = Math.max(0, portfolioValueNet)
+  const {
+    equity,
+    freeLoan: currentFreeLoan,
+    marginLoan: currentMarginLoan,
+    loanTotal: totalLoan,
+  } = getLoanEquity(metrics, contractsById)
 
   // Calculate limits based on equity (tier-specific max loan)
   const maxLoan = calculateMaxGeneralLoanAmount(equity, maxLoanPercent)
@@ -238,11 +231,6 @@ export const getFreeLoanAvailable: APIHandler<
       freeLoanContribution,
     }
   })
-
-  // Sum up current loans
-  const currentFreeLoan = sumBy(metrics, (m) => m.loan ?? 0)
-  const currentMarginLoan = sumBy(metrics, (m) => m.marginLoan ?? 0)
-  const totalLoan = currentFreeLoan + currentMarginLoan
 
   // Calculate total free loan available (with per-market limits already applied)
   const totalFreeLoanAvailable = sumBy(positions, (p) => p.freeLoanContribution)

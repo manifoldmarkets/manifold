@@ -13,7 +13,6 @@ import {
   calculatePositionFreeLoan,
   canClaimDailyFreeLoan,
   canTakeLoans,
-  filterLoanEquityMetrics,
   isMarketEligibleForLoan,
   getMidnightPacific,
 } from 'common/loans'
@@ -23,10 +22,7 @@ import { UserBan } from 'common/user'
 import { Txn } from 'common/txn'
 import { txnToRow } from 'shared/txn/run-txn'
 import { filterDefined } from 'common/util/array'
-import {
-  getUnresolvedContractMetricsContractsAnswers,
-  getUnresolvedStatsForToken,
-} from 'shared/update-user-portfolio-histories-core'
+import { getUnresolvedContractMetricsContractsAnswers } from 'shared/update-user-portfolio-histories-core'
 import { keyBy, sumBy } from 'lodash'
 import { getInsertQuery } from 'shared/supabase/utils'
 import {
@@ -49,6 +45,7 @@ import {
   getMaxLoanNetWorthPercent,
 } from 'common/supporter-config'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
+import { getLoanEquity } from './helpers/loan-portfolio'
 
 export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
   const pg = createSupabaseDirectClient()
@@ -243,18 +240,8 @@ const planFreeLoan = async (
     })
   const contractsById = keyBy(contracts, 'id')
 
-  // Calculate portfolio value (net of loans) and loan totals.
-  // Perps neither receive loans nor collateralize them — exclude from equity.
-  const { value: portfolioValueNet } = getUnresolvedStatsForToken(
-    'MANA',
-    filterLoanEquityMetrics(metrics, contractsById),
-    contractsById
-  )
-
-  // Calculate equity from net portfolio value (already excludes loans).
   // Using equity prevents the compounding loop where borrowing increases borrowing capacity.
-  // Note: Balance is not included since loans are taken against positions.
-  const equity = Math.max(0, portfolioValueNet)
+  const { equity, loanTotal } = getLoanEquity(metrics, contractsById)
 
   // Calculate limits based on equity (tier-specific max loan)
   const maxLoan = calculateMaxGeneralLoanAmount(equity, maxLoanPercent)
@@ -395,16 +382,11 @@ const planFreeLoan = async (
     }
   })
 
-  // Sum up current loans
-  const currentFreeLoan = sumBy(metrics, (m) => m.loan ?? 0)
-  const currentMarginLoan = sumBy(metrics, (m) => m.marginLoan ?? 0)
-  const totalLoan = currentFreeLoan + currentMarginLoan
-
   // Calculate total free loan available (before applying limits)
   const totalFreeLoanAvailable = sumBy(positionFreeLoan, (p) => p.freeLoan)
 
   // Apply limits
-  const availableUnderCap = Math.max(0, maxLoan - totalLoan)
+  const availableUnderCap = Math.max(0, maxLoan - loanTotal)
   const availableToday = Math.max(0, dailyLimit - todayLoans)
   const amount = Math.min(
     totalFreeLoanAvailable,
