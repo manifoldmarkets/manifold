@@ -1,55 +1,41 @@
 import clsx from 'clsx'
 import Link from 'next/link'
+
+import type { AdminTodoItem, AdminTodoSeverity } from 'common/admin-todo'
+import { Button, buttonClass } from 'web/components/buttons/button'
 import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
+import { ModActionTag } from 'web/components/moderation/mod-action'
 import { NoSEO } from 'web/components/NoSEO'
-import { Button } from 'web/components/buttons/button'
+import { AlertBox } from 'web/components/widgets/alert-box'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Title } from 'web/components/widgets/title'
 import { useAdmin } from 'web/hooks/use-admin'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
-import { APIResponse } from 'common/api/schema'
 
-// One page, one feed, once a day.
-//
-// The rest of /admin is a directory of tools — useful when you already know
-// what you are looking for, useless for finding out that something has been
-// sitting unattended for a week. This page only ever answers the second
-// question, so an empty page is a real answer and not a broken one.
-//
-// It stays read-only on purpose. Every row links to the tool that owns the
-// action, which keeps the dangerous operations behind the confirmations that
-// were written for them, and keeps this page cheap enough to change.
+// Outstanding work across the admin tools. Read-only on purpose: every item
+// links to the tool that owns the action, and the confirmations live there.
 
-type TodoItem = APIResponse<'get-admin-todo'>['items'][number]
-
-const CATEGORY_LABEL: Record<TodoItem['category'], string> = {
+const CATEGORY_LABEL: Record<AdminTodoItem['category'], string> = {
   merch: 'Merch',
-  prizes: 'Prize drawings',
+  prizes: 'Prizes',
   payments: 'Payments',
   perps: 'Perps',
 }
 
-// Overdue first, then ordinary work, then whatever is not today's problem.
-const SEVERITY_ORDER: Record<TodoItem['severity'], number> = {
-  overdue: 0,
-  todo: 1,
-  waiting: 2,
-}
-
 const SEVERITY_STYLE: Record<
-  TodoItem['severity'],
+  AdminTodoSeverity,
   { pill: string; card: string; label: string }
 > = {
   overdue: {
-    pill: 'bg-scarlet-100 text-scarlet-700 dark:bg-scarlet-900 dark:text-scarlet-200',
-    card: 'border-scarlet-300 dark:border-scarlet-800',
+    pill: 'bg-scarlet-100 text-scarlet-700',
+    card: 'border-scarlet-300',
     label: 'Overdue',
   },
   todo: {
-    pill: 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-100',
+    pill: 'bg-primary-100 text-primary-700',
     card: 'border-ink-300',
     label: 'To do',
   },
@@ -63,10 +49,8 @@ const SEVERITY_STYLE: Record<
 export default function AdminTodoPage() {
   useRedirectIfSignedOut()
   const isAdmin = useAdmin()
-  // Gated on isAdmin: the hook runs before the non-admin early return, and an
-  // ungated call would be a guaranteed 403 for everyone else who lands here.
-  const { data, refresh, loading } = useAPIGetter(
-    'get-admin-todo',
+  const { data, error, refresh, loading } = useAPIGetter(
+    'admin-get-todo',
     {},
     undefined,
     undefined,
@@ -75,36 +59,36 @@ export default function AdminTodoPage() {
 
   if (!isAdmin) return <></>
 
-  const items = data?.items
-    ? [...data.items].sort(
-        (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]
-      )
-    : undefined
-  const overdue = items?.filter((i) => i.severity === 'overdue').length ?? 0
-
   return (
     <Page trackPageView="admin todo page">
       <NoSEO />
       <Col className="mx-auto w-full max-w-3xl gap-4 p-4">
         <Row className="items-center justify-between gap-2">
-          <Title className="!mb-0">Today</Title>
+          <Title className="!mb-0">
+            To do
+            <ModActionTag admin className="ml-2 align-middle" />
+          </Title>
           <Row className="items-center gap-3">
             {data && (
               <span className="text-ink-500 text-sm">
                 as of {new Date(data.generatedAt).toLocaleTimeString()}
               </span>
             )}
-            <Button size="xs" color="gray-outline" onClick={refresh}>
+            <Button
+              size="xs"
+              color="gray-outline"
+              loading={loading}
+              onClick={refresh}
+            >
               Refresh
             </Button>
           </Row>
         </Row>
 
-        <p className="text-ink-500 -mt-2 text-sm">
-          Everything waiting on a human, across merch, prize drawings,
-          redemptions and perps. Moderation is not here —{' '}
+        <p className="text-ink-500 text-sm">
+          Work across merch, prizes, redemptions and perps that needs a person.{' '}
           <Link className="underline" href="/admin/reports">
-            reports
+            Reports
           </Link>{' '}
           and{' '}
           <Link className="underline" href="/admin/spam">
@@ -113,69 +97,67 @@ export default function AdminTodoPage() {
           have their own queues.
         </p>
 
-        {items === undefined ? (
-          <LoadingIndicator />
-        ) : items.length === 0 ? (
-          <Col className="border-ink-200 items-center gap-1 rounded-lg border border-dashed py-16">
-            <span className="text-2xl">✓</span>
-            <span className="text-ink-700 font-semibold">Nothing to do</span>
-            <span className="text-ink-500 text-sm">
-              No unshipped merch, no unpaid prizes, no perp tasks.
-            </span>
-          </Col>
-        ) : (
-          <>
-            <Row className="text-ink-600 gap-3 text-sm">
-              <span>
-                <b className="text-ink-900">{data?.openCount ?? 0}</b> open
-              </span>
-              {overdue > 0 && (
-                <span className="text-scarlet-600 dark:text-scarlet-400">
-                  <b>{overdue}</b> overdue
-                </span>
-              )}
-            </Row>
-            <Col className="gap-3">
-              {items.map((item) => (
-                <TodoCard key={item.id} item={item} />
-              ))}
-            </Col>
-          </>
+        {error && (
+          <AlertBox title="Couldn't load the list">
+            {error.message}
+            {data && ' Showing the last version that loaded.'}
+          </AlertBox>
+        )}
+        {!!data?.failedSources.length && (
+          <AlertBox title="This list is incomplete">
+            Couldn't check: {data.failedSources.join(', ')}. Refresh to try
+            again, or check those tools directly.
+          </AlertBox>
         )}
 
-        {loading && items !== undefined && (
-          <span className="text-ink-400 text-xs">refreshing…</span>
+        {data ? (
+          <TodoList
+            items={data.items}
+            complete={data.failedSources.length === 0}
+          />
+        ) : (
+          !error && <LoadingIndicator />
         )}
       </Col>
     </Page>
   )
 }
 
-function TodoCard(props: { item: TodoItem }) {
+function TodoList(props: { items: AdminTodoItem[]; complete: boolean }) {
+  const { items, complete } = props
+  if (items.length === 0)
+    // With a source missing, an empty list is not an all-clear.
+    return complete ? (
+      <Col className="border-ink-200 text-ink-700 items-center rounded-lg border border-dashed py-16 font-semibold">
+        Nothing to do
+      </Col>
+    ) : null
+
+  return (
+    <Col className="gap-3">
+      {items.map((item) => (
+        <TodoCard key={item.id} item={item} />
+      ))}
+    </Col>
+  )
+}
+
+function TodoCard(props: { item: AdminTodoItem }) {
   const { item } = props
   const style = SEVERITY_STYLE[item.severity]
   const hidden = item.count - item.entries.length
 
   return (
     <Col
-      className={clsx(
-        'bg-canvas-0 gap-3 rounded-lg border p-4',
-        style.card,
-        item.severity === 'waiting' && 'opacity-75'
-      )}
+      className={clsx('bg-canvas-0 gap-3 rounded-lg border p-4', style.card)}
     >
-      <Row className="flex-wrap items-center gap-2">
+      <Row className="items-center gap-2 text-xs">
         <span
-          className={clsx(
-            'rounded-full px-2 py-0.5 text-xs font-semibold',
-            style.pill
-          )}
+          className={clsx('rounded-full px-2 py-0.5 font-semibold', style.pill)}
         >
           {style.label}
         </span>
-        <span className="text-ink-500 text-xs uppercase tracking-wide">
-          {CATEGORY_LABEL[item.category]}
-        </span>
+        <span className="text-ink-500">{CATEGORY_LABEL[item.category]}</span>
       </Row>
 
       <Col className="gap-1">
@@ -184,18 +166,18 @@ function TodoCard(props: { item: TodoItem }) {
       </Col>
 
       {item.entries.length > 0 && (
-        <Col className="border-ink-200 gap-1.5 border-l-2 pl-3">
+        <Col className="gap-1.5 text-sm">
           {item.entries.map((entry, i) => (
-            <Col key={i} className="gap-0">
+            <Col key={i} className="break-words">
               {entry.href ? (
                 <Link
                   href={entry.href}
-                  className="text-primary-700 text-sm hover:underline"
+                  className="text-primary-700 hover:underline"
                 >
                   {entry.label}
                 </Link>
               ) : (
-                <span className="text-sm">{entry.label}</span>
+                <span>{entry.label}</span>
               )}
               {entry.sublabel && (
                 <span className="text-ink-500 text-xs">{entry.sublabel}</span>
@@ -203,21 +185,17 @@ function TodoCard(props: { item: TodoItem }) {
             </Col>
           ))}
           {hidden > 0 && (
-            <span className="text-ink-500 text-xs">…and {hidden} more</span>
+            <span className="text-ink-500 text-xs">and {hidden} more</span>
           )}
         </Col>
       )}
 
-      <Row>
-        <Link href={item.actionHref} target={linkTarget(item.actionHref)}>
-          <Button size="xs" color="indigo-outline">
-            {item.actionLabel}
-          </Button>
-        </Link>
-      </Row>
+      <Link
+        href={item.actionHref}
+        className={clsx(buttonClass('xs', 'indigo-outline'), 'self-start')}
+      >
+        {item.actionLabel}
+      </Link>
     </Col>
   )
 }
-
-const linkTarget = (href: string) =>
-  href.startsWith('http') ? '_blank' : undefined

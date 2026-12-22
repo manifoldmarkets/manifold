@@ -24,11 +24,8 @@ export default function AdminPage() {
 
   const [isLoading, setIsLoading] = useState(false)
   const [isFinished, setIsFinished] = useState(false)
-  // Fetched here purely so the count is visible before clicking through —
-  // the rest of this page is a directory and says nothing about what is
-  // actually waiting.
   const { data: todo } = useAPIGetter(
-    'get-admin-todo',
+    'admin-get-todo',
     {},
     undefined,
     undefined,
@@ -87,15 +84,14 @@ export default function AdminPage() {
         </Row>
 
         <LabCard
-          title={
-            todo && todo.openCount > 0
-              ? `📋 today — ${todo.openCount} waiting on you`
-              : '📋 today'
+          title={todo?.openCount ? `📋 to do (${todo.openCount})` : '📋 to do'}
+          description={
+            todo?.failedSources.length
+              ? `Couldn't check: ${todo.failedSources.join(', ')}`
+              : 'Merch, prizes, redemptions and perps that need a person'
           }
-          description="Unshipped merch, unpaid prizes, perp tasks — one feed"
           href="/admin/todo"
         />
-
         <LabCard title="🧾 sales" href="/admin/sales" />
         <LabCard title="🎟️ manifest tickets" href="/admin/tickets" />
         <LabCard title="🆕 new users" href="/admin/new-users" />

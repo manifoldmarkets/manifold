@@ -24,6 +24,7 @@ import { PerpSuggestion } from '../perps/suggestion'
 import { MNX_LINK_LOCATIONS } from 'common/perps/mnx-cta'
 import { MnxDashboard, perpConfigFields } from 'common/perps/management'
 import { randomStringRegex } from 'common/util/random'
+import type { AdminTodo } from 'common/admin-todo'
 import type { BrowsePersonalization } from 'common/browse-personalization'
 import { MAX_ANSWER_LENGTH, type Answer } from 'common/answer'
 import { coerceBoolean, contentSchema } from 'common/api/zod-types'
@@ -4799,41 +4800,14 @@ export const API = (_apiTypeCheck = {
       } | null
     },
   },
-  // The daily operator queue: everything across merch, prize drawings,
-  // redemptions and perps that is waiting on a human, in one call. Moderation
-  // is deliberately excluded — those queues have their own pages and rhythm.
-  'get-admin-todo': {
+  // Work across merch, prizes, redemptions and perps that needs a person.
+  // Read-only; moderation has its own queues.
+  'admin-get-todo': {
     method: 'GET',
     visibility: 'undocumented',
     authed: true,
     props: z.object({}).strict(),
-    returns: {} as {
-      items: Array<{
-        id: string
-        category: 'merch' | 'prizes' | 'perps' | 'payments'
-        /**
-         * `overdue` — already waited longer than it should have.
-         * `todo` — real work, not yet late.
-         * `waiting` — not today's work: blocked on someone outside the team,
-         * or a stale backlog to reconcile once. Never counted toward
-         * openCount, shown so it is not mistaken for something forgotten.
-         */
-        severity: 'overdue' | 'todo' | 'waiting'
-        title: string
-        detail: string
-        actionLabel: string
-        actionHref: string
-        count: number
-        entries: Array<{
-          label: string
-          sublabel?: string
-          href?: string
-        }>
-      }>
-      /** Items excluding `waiting` — what the badge should show. */
-      openCount: number
-      generatedAt: number
-    },
+    returns: {} as AdminTodo,
   },
   'admin-get-prize-claims': {
     method: 'GET',
