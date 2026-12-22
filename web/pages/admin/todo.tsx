@@ -38,6 +38,11 @@ const SEVERITY_STYLE: Record<
     card: 'border-ink-300',
     label: 'To do',
   },
+  check: {
+    pill: 'bg-ink-200 text-ink-700',
+    card: 'border-ink-300',
+    label: 'Check',
+  },
   waiting: {
     pill: 'bg-ink-200 text-ink-700',
     card: 'border-ink-200',

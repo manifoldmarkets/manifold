@@ -21,6 +21,7 @@ jest.mock('common/perps/lab-share', () => ({
 }))
 
 import { AdminTodo } from 'common/admin-todo'
+import { charities } from 'common/charity'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { DAY_MS, HOUR_MS, MINUTE_MS } from 'common/util/time'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -211,6 +212,32 @@ describe('prize drawings', () => {
       { severity: 'overdue', title: '$300 owed to 2 prize winners' },
     ])
   })
+})
+
+it('reminds about paying a drawn giveaway without counting it', async () => {
+  const giveaway = (winning_ticket_id: string | null, charity_id?: string) => ({
+    name: 'G1',
+    prize_amount_usd: '1000',
+    close_time: ago(DAY_MS),
+    winning_ticket_id,
+    charity_id,
+  })
+  const todo = await load({
+    charity_giveaways: [
+      giveaway(null),
+      giveaway('t1', charities[0].id),
+      giveaway('t2', 'delisted-charity'),
+    ],
+  })
+  expect(todo.items).toMatchObject([
+    { id: 'charity-giveaways-undrawn', severity: 'overdue', count: 1 },
+    { id: 'charity-giveaways-payment', severity: 'check', count: 2 },
+  ])
+  expect(todo.items[1].entries.map((e) => e.label)).toEqual([
+    `${charities[0].name}: $1,000`,
+    'delisted-charity: $1,000',
+  ])
+  expect(todo.openCount).toBe(1)
 })
 
 describe('perps', () => {

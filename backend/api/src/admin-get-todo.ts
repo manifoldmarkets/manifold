@@ -1,6 +1,7 @@
 import { orderBy, partition, sumBy } from 'lodash'
 
 import { AdminTodo, AdminTodoItem, AdminTodoSeverity } from 'common/admin-todo'
+import { charities } from 'common/charity'
 import { contractPath, PerpContract } from 'common/contract'
 import {
   basePermaslug,
@@ -51,7 +52,8 @@ const LAB_OVERDUE_MS = UNCLASSIFIED_GRACE_WINDOW_MS
 const SEVERITY_ORDER: Record<AdminTodoSeverity, number> = {
   overdue: 0,
   todo: 1,
-  waiting: 2,
+  check: 2,
+  waiting: 3,
 }
 
 export const adminGetTodo: APIHandler<'admin-get-todo'> = async (_, auth) => {
@@ -78,7 +80,9 @@ export const loadAdminTodo = async (
   const items = orderBy(loaded.flat(), (i) => SEVERITY_ORDER[i.severity])
   return {
     items,
-    openCount: items.filter((i) => i.severity !== 'waiting').length,
+    openCount: items.filter(
+      (i) => i.severity === 'overdue' || i.severity === 'todo'
+    ).length,
     failedSources: failedSources.sort(),
     generatedAt: now,
   }
@@ -289,37 +293,72 @@ const loadPrizeDrawings: TodoSource['load'] = async (pg, now) => {
 }
 
 const loadCharityGiveaways: TodoSource['load'] = async (pg, now) => {
+  // Neither the draw time nor the payment is recorded, so a drawn giveaway is
+  // a reminder that runs out 14 days after closing, whether or not it was paid.
   const giveaways = await pg.manyOrNone<{
     name: string
     prize_amount_usd: string
     close_time: string
+    winning_ticket_id: string | null
+    charity_id: string | null
   }>(
-    `select name, prize_amount_usd, close_time
-     from charity_giveaways
-     where winning_ticket_id is null and close_time < now()
-     order by close_time`
+    `select g.name, g.prize_amount_usd, g.close_time, g.winning_ticket_id,
+            t.charity_id
+     from charity_giveaways g
+     left join charity_giveaway_tickets t on t.id = g.winning_ticket_id
+     where g.close_time < now()
+       and (g.winning_ticket_id is null
+            or g.close_time > now() - interval '14 days')
+     order by g.close_time`
   )
-  if (!giveaways.length) return []
+  const [drawn, undrawn] = partition(giveaways, (g) => g.winning_ticket_id)
 
-  return [
-    {
+  const items: AdminTodoItem[] = []
+  if (undrawn.length)
+    items.push({
       id: 'charity-giveaways-undrawn',
       category: 'prizes',
       severity: 'overdue',
       title: `${plural(
-        giveaways.length,
+        undrawn.length,
         'charity giveaway'
       )} closed without a winner`,
       detail: 'No winning ticket has been drawn.',
       actionLabel: 'Open charity giveaways',
       actionHref: '/charity',
-      count: giveaways.length,
-      entries: giveaways.slice(0, MAX_ENTRIES).map((g) => ({
+      count: undrawn.length,
+      entries: undrawn.slice(0, MAX_ENTRIES).map((g) => ({
         label: `${g.name}: ${formatUsd(Number(g.prize_amount_usd))}`,
         sublabel: `Closed ${formatAge(msSince(g.close_time, now))} ago`,
       })),
-    },
-  ]
+    })
+  if (drawn.length)
+    items.push({
+      id: 'charity-giveaways-payment',
+      category: 'prizes',
+      severity: 'check',
+      title: `Check ${plural(drawn.length, 'charity giveaway')} ${
+        drawn.length === 1 ? 'was' : 'were'
+      } paid`,
+      detail:
+        "We don't record charity payments, so this shows for 14 days after a " +
+        'giveaway closes, even if it has been paid.',
+      actionLabel: 'Open charity giveaways',
+      actionHref: '/charity',
+      count: drawn.length,
+      entries: drawn.slice(0, MAX_ENTRIES).map((g) => {
+        const charity = charities.find((c) => c.id === g.charity_id)
+        return {
+          label: `${
+            charity?.name ?? g.charity_id ?? 'Unknown charity'
+          }: ${formatUsd(Number(g.prize_amount_usd))}`,
+          sublabel: `${g.name} · closed ${formatAge(
+            msSince(g.close_time, now)
+          )} ago`,
+        }
+      }),
+    })
+  return items
 }
 
 const loadPerps: TodoSource['load'] = async (pg, now) => {
