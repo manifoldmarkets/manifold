@@ -4800,7 +4800,7 @@ export const API = (_apiTypeCheck = {
       } | null
     },
   },
-  // Work across merch, prizes, redemptions and perps that needs a person.
+  // Work across merch, prizes and perps that needs a person.
   // Read-only; moderation has its own queues.
   'admin-get-todo': {
     method: 'GET',

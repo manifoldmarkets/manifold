@@ -2,12 +2,22 @@ jest.mock('shared/supabase/init', () => ({
   createSupabaseDirectClient: jest.fn(),
 }))
 jest.mock('shared/utils', () => ({ log: { error: jest.fn() } }))
-// The real module uses BigInt literals, which this Jest target can't compile.
+// These two modules use BigInt literals, which this Jest target can't compile.
 jest.mock('common/perps/open-weight-models', () => ({
   basePermaslug: (slug: string) => slug.split(':', 1)[0],
   isCompositeSlug: (slug: string) => slug.startsWith('openrouter/'),
+  isValidPermaslug: (slug: string) => /^[^/:\s]+\/[^/:\s]+$/.test(slug),
   OPEN_WEIGHT_MODELS: { 'known-lab/known-model': { open: true } },
   UNCLASSIFIED_GRACE_WINDOW_MS: 2 * 24 * 60 * 60 * 1000,
+}))
+jest.mock('common/perps/lab-share', () => ({
+  DEFAULT_LAB_SHARE_CLASSIFICATIONS: {
+    chinese: { deepseek: { evidence: 'seed' } },
+    nonChinese: {},
+    chineseModels: {},
+    nonChineseModels: {},
+  },
+  authorOfPermaslug: (slug: string) => slug.split('/', 1)[0],
 }))
 
 import { AdminTodo } from 'common/admin-todo'
@@ -29,9 +39,9 @@ type Tables = Partial<
     | 'sweepstakes s'
     | 'sweepstakes\n'
     | 'charity_giveaways'
-    | 'delete_after_reading'
     | 'contracts'
-    | 'model_classifications',
+    | 'model_classifications'
+    | 'openrouter_lab_classifications',
     Rows | Error
   >
 >
@@ -78,12 +88,6 @@ const perp = (extra = {}) => ({
     maxOraclePriceAgeMs: 5 * MINUTE_MS,
     ...extra,
   },
-})
-
-const cashout = (age: number) => ({
-  username: 'casher',
-  created_time: ago(age),
-  payout_in_dollars: '25',
 })
 
 const originalMode = process.env.PERP_TRADING_MODE
@@ -209,16 +213,6 @@ describe('prize drawings', () => {
   })
 })
 
-it('keeps a new redemption urgent beside an old backlog', async () => {
-  const todo = await load({
-    delete_after_reading: [cashout(500 * DAY_MS), cashout(2 * DAY_MS)],
-  })
-  expect(todo.items).toMatchObject([
-    { id: 'cashouts-to-review', severity: 'overdue', count: 1 },
-    { id: 'cashouts-backlog', severity: 'waiting', count: 1 },
-  ])
-})
-
 describe('perps', () => {
   it('lists solvency halts, stale prices and failed provider checks', async () => {
     const { items } = await load({
@@ -263,5 +257,29 @@ describe('perps', () => {
       ],
     })
     expect(items).toMatchObject([{ severity: 'todo', count: 1 }])
+  })
+
+  it('asks about ranked publishers the page can decide', async () => {
+    const lab = (subject_slug: string, rankedAgo: number | null) => ({
+      subject_type: 'author',
+      subject_slug,
+      first_ranked_at: rankedAgo == null ? null : ago(rankedAgo),
+    })
+    const { items } = await load({
+      openrouter_lab_classifications: [
+        lab('new-lab', 3 * DAY_MS),
+        lab('newer-lab', HOUR_MS),
+        lab('unranked-lab', null),
+        // Already settled by the audited seed list, so the page hides it.
+        lab('deepseek', 9 * DAY_MS),
+      ],
+    })
+    expect(items).toMatchObject([
+      { id: 'openrouter-chinese-labs', severity: 'overdue', count: 2 },
+    ])
+    expect(items[0].entries.map((e) => e.label)).toEqual([
+      'new-lab',
+      'newer-lab',
+    ])
   })
 })

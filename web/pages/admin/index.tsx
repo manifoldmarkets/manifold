@@ -88,7 +88,7 @@ export default function AdminPage() {
           description={
             todo?.failedSources.length
               ? `Couldn't check: ${todo.failedSources.join(', ')}`
-              : 'Merch, prizes, redemptions and perps that need a person'
+              : 'Merch, prizes and perps that need a person'
           }
           href="/admin/todo"
         />

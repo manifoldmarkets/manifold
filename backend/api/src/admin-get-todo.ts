@@ -12,6 +12,7 @@ import { getPerpOracleFreshness } from 'common/perps/oracle'
 import { getShopItemOrRetired } from 'common/shop/items'
 import { DAY_MS, HOUR_MS, MINUTE_MS } from 'common/util/time'
 import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
+import { getPendingLabClassifications } from 'shared/perps/lab-classifications'
 import {
   createSupabaseDirectClient,
   SupabaseDirectClient,
@@ -44,9 +45,8 @@ const MAX_ENTRIES = 6
 const MERCH_OVERDUE_MS = 2 * DAY_MS
 // Someone is owed money and has done everything asked of them.
 const PAYOUT_OVERDUE_MS = DAY_MS
-// Redemptions older than this are a leftover backlog to reconcile once.
-// Calling them overdue every morning would teach people to skip the page.
-const CASHOUT_BACKLOG_MS = 60 * DAY_MS
+// This index has no grace window of its own, so match the open-weight one.
+const LAB_OVERDUE_MS = UNCLASSIFIED_GRACE_WINDOW_MS
 
 const SEVERITY_ORDER: Record<AdminTodoSeverity, number> = {
   overdue: 0,
@@ -322,72 +322,6 @@ const loadCharityGiveaways: TodoSource['load'] = async (pg, now) => {
   ]
 }
 
-const loadCashouts: TodoSource['load'] = async (pg, now) => {
-  // The "Needs review" rows of get-cashouts: bank details still held.
-  const cashouts = await pg.manyOrNone<{
-    username: string
-    created_time: string
-    payout_in_dollars: string | null
-  }>(
-    `select u.username, t.created_time,
-            (t.data->'data'->>'payoutInDollars')::numeric as payout_in_dollars
-     from delete_after_reading d
-     join txns t on d.data->>'txnId' = t.id
-     join users u on u.id = d.user_id
-     where t.category = 'CASH_OUT'
-     order by t.created_time`
-  )
-  const [backlog, current] = partition(
-    cashouts,
-    (c) => msSince(c.created_time, now) > CASHOUT_BACKLOG_MS
-  )
-
-  const toItem = (
-    rows: typeof cashouts,
-    item: Pick<AdminTodoItem, 'id' | 'severity' | 'title' | 'detail'>
-  ): AdminTodoItem => ({
-    ...item,
-    category: 'payments',
-    actionLabel: 'Open redemptions',
-    actionHref: '/admin/redemptions',
-    count: rows.length,
-    entries: rows.slice(0, MAX_ENTRIES).map((c) => ({
-      label: `@${c.username}: ${formatUsd(Number(c.payout_in_dollars ?? 0))}`,
-      sublabel: `Requested ${formatAge(msSince(c.created_time, now))} ago`,
-      href: `/${c.username}`,
-    })),
-  })
-  const totalOf = (rows: typeof cashouts) =>
-    formatUsd(sumBy(rows, (c) => Number(c.payout_in_dollars ?? 0)))
-
-  const items: AdminTodoItem[] = []
-  if (current.length) {
-    const oldest = msSince(current[0].created_time, now)
-    items.push(
-      toItem(current, {
-        id: 'cashouts-to-review',
-        severity: oldest > PAYOUT_OVERDUE_MS ? 'overdue' : 'todo',
-        title: `${plural(current.length, 'cash redemption')} to review`,
-        detail: `${totalOf(
-          current
-        )} held for approval. The longest wait is ${formatAge(oldest)}.`,
-      })
-    )
-  }
-  if (backlog.length)
-    items.push(
-      toItem(backlog, {
-        id: 'cashouts-backlog',
-        severity: 'waiting',
-        title: `${plural(backlog.length, 'old cash redemption')} to reconcile`,
-        detail: `${totalOf(backlog)} held for more than ${formatAge(
-          CASHOUT_BACKLOG_MS
-        )}. A backlog to clear once, not daily work.`,
-      })
-    )
-  return items
-}
-
 const loadPerps: TodoSource['load'] = async (pg, now) => {
   const items: AdminTodoItem[] = []
 
@@ -461,7 +395,7 @@ const loadPerps: TodoSource['load'] = async (pg, now) => {
   return items
 }
 
-const loadModelClassifications: TodoSource['load'] = async (pg, now) => {
+const loadOpenWeightModels: TodoSource['load'] = async (pg, now) => {
   const rows = await pg.manyOrNone<{
     permaslug: string
     first_ranked_at: string
@@ -484,10 +418,10 @@ const loadModelClassifications: TodoSource['load'] = async (pg, now) => {
   const grace = formatAge(UNCLASSIFIED_GRACE_WINDOW_MS)
   return [
     {
-      id: 'perp-model-classifications',
+      id: 'openrouter-open-weight',
       category: 'perps',
       severity: expired ? 'overdue' : 'todo',
-      title: `${plural(models.length, 'ranked AI model')} to classify`,
+      title: `${plural(models.length, 'OpenRouter model')} to classify`,
       detail: expired
         ? `The open-weight index has stopped publishing: ${expired} ` +
           `unclassified for more than ${grace}.`
@@ -504,15 +438,44 @@ const loadModelClassifications: TodoSource['load'] = async (pg, now) => {
   ]
 }
 
+const loadChineseLabs: TodoSource['load'] = async (pg, now) => {
+  // The other queue on the same page. Unranked rows are backlog, not tasks.
+  const rows = await getPendingLabClassifications(pg)
+  const ranked = rows.flatMap((r) =>
+    r.first_ranked_at ? [{ ...r, first_ranked_at: r.first_ranked_at }] : []
+  )
+  if (!ranked.length) return []
+
+  const oldest = Math.max(...ranked.map((r) => msSince(r.first_ranked_at, now)))
+  return [
+    {
+      id: 'openrouter-chinese-labs',
+      category: 'perps',
+      severity: oldest > LAB_OVERDUE_MS ? 'overdue' : 'todo',
+      title: `${plural(ranked.length, 'OpenRouter publisher')} to classify`,
+      detail:
+        'Chinese lab or not? The Chinese-lab index leaves them out until ' +
+        'someone decides, and stops publishing if they carry too many tokens.',
+      actionLabel: 'Classify publishers',
+      actionHref: '/admin/model-classifications',
+      count: ranked.length,
+      entries: ranked.slice(0, MAX_ENTRIES).map((r) => ({
+        label: r.subject_slug,
+        sublabel: `Ranked ${formatAge(msSince(r.first_ranked_at, now))} ago`,
+      })),
+    },
+  ]
+}
+
 const SOURCES: TodoSource[] = [
   { label: 'merch orders', load: loadMerch },
   { label: 'prize payouts', load: loadPrizePayouts },
   { label: 'prize drawings', load: loadPrizeDrawings },
   { label: 'prize winners without a wallet', load: loadWinnersWithoutWallet },
   { label: 'charity giveaways', load: loadCharityGiveaways },
-  { label: 'cash redemptions', load: loadCashouts },
   { label: 'perp markets', load: loadPerps },
-  { label: 'AI model classifications', load: loadModelClassifications },
+  { label: 'open-weight model classifications', load: loadOpenWeightModels },
+  { label: 'Chinese-lab classifications', load: loadChineseLabs },
 ]
 
 const msSince = (time: string | number, now: number) =>

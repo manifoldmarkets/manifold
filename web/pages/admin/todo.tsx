@@ -21,7 +21,6 @@ import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
 const CATEGORY_LABEL: Record<AdminTodoItem['category'], string> = {
   merch: 'Merch',
   prizes: 'Prizes',
-  payments: 'Payments',
   perps: 'Perps',
 }
 
@@ -86,7 +85,7 @@ export default function AdminTodoPage() {
         </Row>
 
         <p className="text-ink-500 text-sm">
-          Work across merch, prizes, redemptions and perps that needs a person.{' '}
+          Work across merch, prizes and perps that needs a person.{' '}
           <Link className="underline" href="/admin/reports">
             Reports
           </Link>{' '}

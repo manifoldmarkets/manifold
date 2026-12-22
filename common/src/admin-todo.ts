@@ -4,9 +4,9 @@
 /**
  * - `overdue`: someone has already waited longer than they should.
  * - `todo`: real work, not yet late.
- * - `waiting`: not today's work. Blocked on someone outside the team, or a
- *   stale backlog to reconcile once. Shown so it isn't mistaken for something
- *   forgotten, and never counted as open.
+ * - `waiting`: not today's work, because it is blocked on someone outside the
+ *   team. Shown so it isn't mistaken for something forgotten, and never
+ *   counted as open.
  */
 export type AdminTodoSeverity = 'overdue' | 'todo' | 'waiting'
 
@@ -18,7 +18,7 @@ export type AdminTodoEntry = {
 
 export type AdminTodoItem = {
   id: string
-  category: 'merch' | 'prizes' | 'payments' | 'perps'
+  category: 'merch' | 'prizes' | 'perps'
   severity: AdminTodoSeverity
   title: string
   detail: string
