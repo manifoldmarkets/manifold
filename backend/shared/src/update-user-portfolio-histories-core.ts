@@ -249,7 +249,8 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     // together.
     oneSnapshot?: boolean
     // Gives what is owed on each position and each answer's probability as
-    // the decimals the database holds, too.
+    // the decimals the database holds, too. Leaves out answers whose
+    // probability is missing or isn't from 0 to 1.
     exact?: boolean
   } = {}
 ): Promise<{
@@ -268,7 +269,7 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
   ]
   const metricsSql = renderSql(
     select(
-      `ucm.data, ucm.loan, ucm.margin_loan, coalesce((c.data->'isRanked')::boolean, true) as is_ranked`
+      `ucm.data, ucm.contract_id, ucm.answer_id, ucm.loan, ucm.margin_loan, coalesce((c.data->'isRanked')::boolean, true) as is_ranked`
     ),
     options.exact && select('(ucm.loan + ucm.margin_loan)::text as exact_debt'),
     from('user_contract_metrics ucm'),
@@ -277,7 +278,7 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     ...sharedClauses
   )
   const contractsSql = renderSql(
-    select(`distinct on (c.id) ${prefixedContractColumnsToSelect}`),
+    select(`distinct on (c.id) c.id, ${prefixedContractColumnsToSelect}`),
     from('contracts as c'),
     join('user_contract_metrics ucm on ucm.contract_id = c.id'),
     leftJoin('answers as a on ucm.answer_id = a.id'),
@@ -289,7 +290,8 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     from('answers as a'),
     join('user_contract_metrics ucm on ucm.answer_id = a.id'),
     join('contracts as c on ucm.contract_id = c.id'),
-    ...sharedClauses
+    ...sharedClauses,
+    options.exact && where('a.prob between 0 and 1')
   )
 
   const results = options.oneSnapshot
@@ -310,13 +312,20 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     (r) =>
       ({
         ...r.data,
+        // Loans and repayments are written by these columns. A wrong copy in
+        // data would send them to another row, or to none.
+        contractId: r.contract_id,
+        answerId: r.answer_id,
         loan: r.loan ?? r.data.loan ?? 0,
         marginLoan: r.margin_loan ?? r.data.marginLoan ?? 0,
         isRanked: r.is_ranked,
         ...(options.exact && { exactDebt: r.exact_debt ?? undefined }),
       } as RankedContractMetric & ExactDebt)
   )
-  const contracts = results[1].map<MarketContract>(convertContract)
+  const contracts = results[1].map((r) => ({
+    ...convertContract<MarketContract>(r),
+    id: r.id as string,
+  }))
   const loadedContractIds = new Set(contracts.map((c) => c.id))
   // Callers that run this on their own connection without oneSnapshot get
   // no snapshot guarantee, so never hand back a metric or answer whose

@@ -179,10 +179,26 @@ export const incrementLoanFieldsQuery = (
       `
      WHERE ucm.user_id = $1
        AND ucm.contract_id = v.contract_id
-       AND coalesce(ucm.answer_id, '') = coalesce(v.answer_id, '')`,
+       AND coalesce(ucm.answer_id, '') = coalesce(v.answer_id, '')
+     RETURNING ucm.id`,
       [userId]
     )
   )
+}
+
+/**
+ * Throws unless incrementLoanFieldsQuery, which returned `recorded`, updated a
+ * row for every position lent on, so that the caller's transaction rolls back.
+ * The part it missed would be paid out and owed nowhere.
+ */
+export const assertLoansRecorded = (
+  recorded: unknown[],
+  distributions: unknown[]
+) => {
+  if (recorded.length !== distributions.length)
+    throw new Error(
+      `A loan was recorded on ${recorded.length} of its ${distributions.length} positions`
+    )
 }
 
 /** A market a loan was planned on resolved before the loan was recorded. */

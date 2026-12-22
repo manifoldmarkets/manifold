@@ -476,17 +476,14 @@ export type ExactProb = { exactProb?: string }
  * replaced by `answers`: the unresolved answers read from the answers table
  * for the positions being valued. The copy denormalized onto the contract
  * can lag a trade or a resolution, so it isn't used even as a fallback: an
- * answer the live read didn't return (say it resolved between reads) or that
- * has no probability is worth nothing to equity or as collateral.
+ * answer the live read didn't return (say it resolved between reads, or has no
+ * valid probability) is worth nothing to equity or as collateral.
  */
 export const keyContractsWithLiveAnswers = <C extends Contract>(
   contracts: C[],
   answers: (Answer & ExactProb)[]
 ): Record<string, C> => {
-  const answersByContractId = groupBy(
-    answers.filter((a) => Number.isFinite(a.prob)),
-    (a) => a.contractId
-  )
+  const answersByContractId = groupBy(answers, (a) => a.contractId)
   return keyBy(
     contracts.map((contract) =>
       isMultiCpmm(contract)

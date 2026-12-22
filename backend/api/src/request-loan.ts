@@ -25,6 +25,7 @@ import { betsQueue } from 'shared/helpers/fn-queue'
 import {
   accrueLoanTrackingQuery,
   assertLoanMarketsUnresolved,
+  assertLoansRecorded,
   assertLoansSwitchedOn,
   getTransactionStartTime,
   incrementLoanFieldsQuery,
@@ -139,6 +140,7 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
            ${loanTrackingQ};
            ${incrementLoansQ}`
         )
+        assertLoansRecorded(res[3], distributions)
         await assertLoanMarketsUnresolved(tx, distributions)
         await assertLoansSwitchedOn(tx, { untilCommit: true })
         const userUpdates = res[0] as UserUpdate[]

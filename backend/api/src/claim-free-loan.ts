@@ -38,6 +38,7 @@ import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import {
   assertLoanMarketsUnresolved,
+  assertLoansRecorded,
   assertLoansSwitchedOn,
   getTransactionStartTime,
   incrementLoanFieldsQuery,
@@ -196,6 +197,7 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
            ${incrementLoansQ};
            ${updateLastClaimQuery}`
           )
+          assertLoansRecorded(res[2], distributions)
           await assertLoanMarketsUnresolved(tx, distributions)
           await assertLoansSwitchedOn(tx, { untilCommit: true })
           const userUpdates = res[0] as UserUpdate[]

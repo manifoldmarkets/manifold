@@ -342,6 +342,11 @@ const getBooks = async () => {
 }
 const NOTHING_PAID = { balance: 0, claimed: false, txns: [], owed: [] }
 
+const loans: [string, () => Promise<unknown>][] = [
+  ['a margin loan', () => borrow(100)],
+  ['a daily free loan', claim],
+]
+
 describe('a market that resolves while a loan is being made', () => {
   it('gets none of a margin loan', async () => {
     await seedMarket('stays')
@@ -425,6 +430,53 @@ describe('a market that resolves while a loan is being made', () => {
       code: 409,
       message: expect.stringContaining('Please try again'),
     })
+    expect(await getBooks()).toEqual(NOTHING_PAID)
+  })
+})
+
+describe('recording a loan', () => {
+  // The columns have the ids that count, and data has a copy that nothing keeps
+  // right. By a wrong copy, the debt went to no row, or the position was
+  // left out along with what it owes.
+  describe.each([
+    ["a position's answerId", 'user_contract_metrics', 'answerId'],
+    ["a position's contractId", 'user_contract_metrics', 'contractId'],
+    ["a market's id", 'contracts', 'id'],
+  ])('when the copy of %s is wrong', (_, table, id) => {
+    it.each(loans)('puts %s on the right positions', async (_, take) => {
+      for (const contractId of ['x', 'y']) {
+        await seedMarket(contractId)
+        await seedPosition(contractId, 1000)
+      }
+      await rows(`update ${table} set data = data || '{"${id}": "wrong"}'`)
+
+      await take()
+
+      const { balance, owed } = await getBooks()
+      expect(balance).toBeGreaterThan(0)
+      expect(owed.map((o) => [o.key, o.free + o.margin])).toEqual([
+        ['x', balance / 2],
+        ['y', balance / 2],
+      ])
+    })
+  })
+
+  it.each(loans)('does not pay %s it cannot record', async (_, take) => {
+    for (const id of ['stays', 'goes']) {
+      await seedMarket(id)
+      await seedPosition(id, 1000)
+    }
+    interruption = {
+      at: LOAN_WRITES,
+      steps: [
+        () =>
+          commitElsewhere(
+            `delete from user_contract_metrics where contract_id = 'goes'`
+          ),
+      ],
+    }
+
+    await expect(take()).rejects.toThrow('recorded on 1 of its 2 positions')
     expect(await getBooks()).toEqual(NOTHING_PAID)
   })
 })
@@ -711,7 +763,15 @@ describe('request-loan', () => {
     expect((await borrow(80)).amount).toBe(80)
   })
 
-  it.each(['null', "'NaN'"])(
+  it.each([
+    'null',
+    "'NaN'",
+    "'Infinity'",
+    '10',
+    '-1',
+    // As a number, this is 1.
+    '1.000000000000000000001',
+  ])(
     'lends on the other positions when an answer has %s for a price',
     async (prob) => {
       await seedMarket('m')
@@ -732,6 +792,23 @@ describe('request-loan', () => {
       ])
     }
   )
+
+  it.each([
+    [0, 0],
+    [1, 200],
+  ])('takes a price of %d as it is', async (prob, value) => {
+    await seedMarket('m')
+    await seedMarket('set', ['answer'])
+    await seedPosition('m', 100)
+    await seedPosition('set', 100, { answerId: 'answer', marginLoan: 2 })
+    await setAnswerProb('answer', prob)
+
+    expect(await getLimits()).toMatchObject({
+      portfolioValue: 100 + value,
+      equity: 98 + value,
+      marginLoanCapacity: 50 + Math.max(0, value / 2 - 2),
+    })
+  })
 
   it('does not lend against a negative loan', async () => {
     await seedMarket('good')
@@ -766,11 +843,6 @@ describe('request-loan', () => {
 })
 
 describe('switching loans off', () => {
-  const loans: [string, () => Promise<unknown>][] = [
-    ['a margin loan', () => borrow(100)],
-    ['a daily free loan', claim],
-  ]
-
   it.each(loans)('stops %s that is waiting its turn', async (_, take) => {
     await seedMarket('m')
     await seedPosition('m', 1000)

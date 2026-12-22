@@ -861,19 +861,6 @@ describe('keyContractsWithLiveAnswers', () => {
     expect(multi.answers.map((a) => a.id)).toEqual(['a', 'b'])
   })
 
-  // The column can be null. One such answer made the equity of the whole
-  // portfolio NaN, and every loan was refused.
-  it.each([undefined, NaN, Infinity])(
-    'leaves out an answer whose probability is %p',
-    (prob) => {
-      const { answers } = keyContractsWithLiveAnswers(
-        [multi],
-        [answer('a', 'multi', prob as number), answer('b', 'multi', 0.3)]
-      ).multi
-      expect(answers.map((a) => a.id)).toEqual(['b'])
-    }
-  )
-
   it('caps margin loan at the live value when the copy is stale', () => {
     const eligibleMulti = {
       ...multi,

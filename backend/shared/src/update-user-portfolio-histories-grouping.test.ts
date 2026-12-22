@@ -31,11 +31,13 @@ jest.mock('./utils', () => ({
 
 type MetricRow = {
   data: Partial<ContractMetric>
+  contract_id?: string
+  answer_id?: string | null
   loan: number | null
   margin_loan: number | null
   is_ranked: boolean
 }
-type ContractRow = Parameters<typeof convertContract>[0]
+type ContractRow = Parameters<typeof convertContract>[0] & { id: string }
 type Results = [MetricRow[], ContractRow[], Row<'answers'>[]]
 
 const metric = (
@@ -71,6 +73,8 @@ const row = (
   extra: Partial<MetricRow> = {}
 ): MetricRow => ({
   data,
+  contract_id: data.contractId,
+  answer_id: data.answerId,
   loan: null,
   margin_loan: null,
   is_ranked: true,
@@ -82,6 +86,7 @@ const contractRow = (
   extra: Record<string, unknown> = {},
   token = 'MANA'
 ): ContractRow => ({
+  id,
   data: {
     id,
     mechanism: 'cpmm-1',
