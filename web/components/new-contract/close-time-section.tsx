@@ -19,6 +19,7 @@ export const CloseTimeSection = (props: {
   neverCloses: boolean
   inheritedCloseTimePending?: boolean
   initTime: string
+  error?: string
 }) => {
   const closeDateMap: { [key: string]: number | string } = {
     'A day': 1,
@@ -128,6 +129,11 @@ export const CloseTimeSection = (props: {
               value={closeHoursMinutes}
             />
           </Row>
+          {props.error && (
+            <span className="text-error px-1 text-sm" role="alert">
+              {props.error}
+            </span>
+          )}
           {timezone && (
             <span className="text-ink-500 px-1 text-xs">
               Times are shown in your local timezone ({timezone}).

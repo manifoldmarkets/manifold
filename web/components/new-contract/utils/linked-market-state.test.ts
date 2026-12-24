@@ -380,7 +380,7 @@ for (const source of ['server draft', 'local persisted state'] as const) {
         assert.equal(
           validateContractForm({ ...restored, outcomeType: 'BINARY' }).errors
             .closeDate,
-          'Close date must be in the future'
+          'Close time must be in the future'
         )
       }
       const refreshed = loadParentDefault(restored, movedParent)
