@@ -115,7 +115,7 @@ export function UserContractsList(props: {
             unresolvedMarkets === 0 ? null : (
               <Tooltip text={'Closed and waiting for resolution'}>
                 <button
-                  className="bg-scarlet-300 text-ink-0 min-w-[15px] cursor-pointer rounded-full p-[2px] text-center text-[10px] leading-3"
+                  className="bg-scarlet-700 text-ink-0 min-w-[15px] cursor-pointer rounded-full p-[2px] text-center text-[10px] leading-3"
                   onClick={seeClosed}
                 >
                   {`${unresolvedMarkets}`}

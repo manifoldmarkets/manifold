@@ -310,8 +310,8 @@ export function ContractRow(props: {
                     className={clsx(
                       'mx-1 inline-flex items-center rounded-full px-1 align-middle text-xs',
                       answer.probChanges.day > 0
-                        ? 'bg-teal-600/10 text-teal-600'
-                        : 'text-scarlet-500 bg-scarlet-500/10'
+                        ? 'bg-teal-600/10 text-teal-700'
+                        : 'text-scarlet-700 bg-scarlet-500/10'
                     )}
                   >
                     {answer.probChanges.day > 0 ? (
@@ -433,8 +433,8 @@ export function ContractStatusLabel(props: {
                 className={clsx(
                   ' mx-1 mb-0.5 inline-flex items-center rounded-full px-1 align-middle text-xs',
                   contract.probChanges.day > 0
-                    ? 'bg-teal-600/10 text-teal-600'
-                    : 'text-scarlet-500 bg-scarlet-500/10'
+                    ? 'bg-teal-600/10 text-teal-700'
+                    : 'text-scarlet-700 bg-scarlet-500/10'
                 )}
               >
                 {contract.probChanges.day > 0 ? (
@@ -518,7 +518,9 @@ export function ContractStatusLabel(props: {
       )
     }
     case 'POLL': {
-      return <span className="text-fuchsia-500/70">POLL</span>
+      return (
+        <span className="text-fuchsia-700 dark:text-fuchsia-400">POLL</span>
+      )
     }
     case 'PERP': {
       const price = Number(contract.oraclePrice)
