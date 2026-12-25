@@ -177,7 +177,7 @@ export function ContractFilters(props: {
   return (
     <Col className={clsx('mb-1 mt-2 items-stretch gap-1 ', className)}>
       <LiveRegion message={announcement} />
-      <Carousel fadeEdges labelsParentClassName="gap-1 items-center">
+      <Carousel fadeEdges labelsParentClassName="-my-1 gap-1 items-center py-1">
         {isSweeps && !hideSweepsToggle && (
           <SweepsToggle
             sweepsEnabled={true}
@@ -198,7 +198,7 @@ export function ContractFilters(props: {
             aria-checked={sort == 'score'}
             key="score"
             className={clsx(
-              'flex cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm outline-none transition-colors',
+              'flex cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm transition-colors',
               sort == 'score' ? minimalistIndigoSelectedClass : unselectedClass,
               className
             )}
@@ -220,7 +220,7 @@ export function ContractFilters(props: {
             aria-checked={sort == 'freshness-score'}
             key="freshness-score"
             className={clsx(
-              'flex cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm outline-none transition-colors',
+              'flex cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm transition-colors',
               sort == 'freshness-score'
                 ? minimalistIndigoSelectedClass
                 : unselectedClass,
@@ -244,7 +244,7 @@ export function ContractFilters(props: {
             aria-checked={sort == 'newest'}
             key="newest"
             className={clsx(
-              'flex cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm outline-none transition-colors',
+              'flex cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm transition-colors',
               sort == 'newest'
                 ? minimalistIndigoSelectedClass
                 : unselectedClass,
@@ -376,7 +376,10 @@ export function ContractFilters(props: {
         </IconButton>
       </Carousel>
       {extraFilterPills && (
-        <Carousel fadeEdges labelsParentClassName="gap-1 items-center">
+        <Carousel
+          fadeEdges
+          labelsParentClassName="-my-1 gap-1 items-center py-1"
+        >
           {extraFilterPills}
         </Carousel>
       )}

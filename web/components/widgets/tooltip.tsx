@@ -355,7 +355,7 @@ function DashboardTooltip({
         onMouseEnter={show}
         onMouseLeave={hide}
         onClick={toggleVisibility}
-        className="text-ink-500 hover:text-primary-600 transition-colors focus:outline-none"
+        className="text-ink-500 hover:text-primary-600 transition-colors"
         aria-label={`Info about ${title}`}
         aria-expanded={isVisible}
       >

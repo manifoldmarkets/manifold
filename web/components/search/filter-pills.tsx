@@ -43,7 +43,7 @@ export function FilterPill(props: {
       role={props.role as any}
       aria-checked={props.role === 'radio' ? selected : undefined}
       className={clsx(
-        'flex shrink-0 select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm outline-none transition-colors',
+        'flex shrink-0 select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm transition-colors',
         disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
         type === 'spice'
           ? selected
