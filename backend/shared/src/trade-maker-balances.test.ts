@@ -92,6 +92,7 @@ import { Answer } from 'common/answer'
 import { LimitBet } from 'common/bet'
 import { noFees } from 'common/fees'
 import { cloneDeep, groupBy, last, map, pick, sumBy, uniq } from 'lodash'
+import { log } from 'shared/monitoring/log'
 import { insertZeroAmountLimitBet } from 'shared/supabase/bets'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { bulkIncrementBalancesQuery } from 'shared/supabase/users'
@@ -695,4 +696,58 @@ describe("a trader left short by their own trade's write", () => {
       expect(seller?.balance).toBeCloseTo(-6.71 - loan, 2)
     }
   )
+})
+
+describe('what a refused trade logs', () => {
+  beforeEach(() => jest.clearAllMocks())
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['bet', () => bet({ outcome: 'NO', amount: 200 })],
+    ['sale', () => sell({ outcome: 'YES', shares: 300 })],
+  ])(
+    'is a warning when the order a %s matched is gone by its transaction',
+    async (_, trade) => {
+      const market = {
+        contract: binaryMarket(),
+        answers: [],
+        orders: [restingOrder('at22', 'maker', undefined, 'YES', 10, 0.22)],
+        balances: { maker: 1000 },
+        positions: [position(undefined, 300)],
+      }
+      useMarket({ ...market, orders: [] })
+      const withoutOrder = mocked(
+        lockContractAndGetBetData
+      ).getMockImplementation()!
+      useMarket(market)
+      mocked(lockContractAndGetBetData).mockImplementation(withoutOrder)
+
+      await expect(trade()).rejects.toMatchObject({
+        name: 'APIError',
+        code: 503,
+        message: 'Please try betting again.',
+      })
+
+      expect(log.error).not.toHaveBeenCalled()
+      expect(log.warn).toHaveBeenCalledWith(
+        'Attempt 1 of 3 failed: Please try betting again.'
+      )
+    }
+  )
+
+  it('is still an error when it is refused for anything else', async () => {
+    useMarket({
+      contract: binaryMarket(),
+      answers: [],
+      orders: [],
+      balances: { taker: 1 },
+    })
+
+    await expect(bet({ outcome: 'NO', amount: 200 })).rejects.toMatchObject({
+      code: 403,
+    })
+
+    expect(log.error).toHaveBeenCalledWith(
+      'Attempt 1 of 3 failed: Insufficient balance.'
+    )
+  })
 })

@@ -795,6 +795,40 @@ describe('what the client sends to identify', () => {
   })
 })
 
+describe('a broadcast that cannot be sent', () => {
+  const TOPIC = websocketTopic('contract/:contractId', 'c1')
+  const failures = (level: 'warn' | 'error') =>
+    jest
+      .mocked(log[level])
+      .mock.calls.filter(([message]) => message === 'Broadcast error')
+
+  it('is a warning when the client is leaving', async () => {
+    const { send } = await connectRaw()
+    await send({ type: 'subscribe', topics: [TOPIC] })
+    const [socket] = wss.clients
+    // Subscribed until the client has answered and the socket has closed.
+    socket.close()
+    expect(socket.readyState).toBe(WebSocket.CLOSING)
+    broadcast(TOPIC, {})
+    await until(() => failures('warn').length > 0)
+    expect(log.error).not.toHaveBeenCalled()
+  })
+
+  it('is an error on an open connection', async () => {
+    const { send } = await connectRaw()
+    await send({ type: 'subscribe', topics: [TOPIC] })
+    const [socket] = wss.clients
+    const error = new Error('Out of buffers.')
+    jest
+      .spyOn(socket, 'send')
+      .mockImplementation(((_data: unknown, done: (err: Error) => void) =>
+        done(error)) as typeof socket.send)
+    broadcast(TOPIC, {})
+    expect(failures('error')).toEqual([['Broadcast error', { error }]])
+    expect(failures('warn')).toEqual([])
+  })
+})
+
 describe('the local debugging wildcard', () => {
   it('carries public broadcasts only', async () => {
     mockEnv.localDev = true
@@ -1035,10 +1069,13 @@ describe('the topics a client asks for', () => {
 })
 
 describe('limits on a message', () => {
+  // Whatever a client sends, it is not the server that is at fault.
+  afterEach(() => expect(log.error).not.toHaveBeenCalled())
+
   const bad = Array.from({ length: 300_000 }, () => 7)
   const loggedDetails = () =>
     jest
-      .mocked(log.error)
+      .mocked(log.warn)
       .mock.calls.map(([error]) => error)
       .filter(
         (error): error is MessageParseError =>
@@ -1131,6 +1168,11 @@ describe('limits on a message', () => {
     ws.send('x'.repeat(WS_MAX_PAYLOAD_BYTES + 1))
     const [code] = await once(ws, 'close')
     expect(code).toBe(1009)
+    expect(log.warn).toHaveBeenCalledWith('Error on websocket connection.', {
+      error: expect.objectContaining({
+        code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH',
+      }),
+    })
   })
 
   it('closes on a full list of long non-ASCII topics, which the byte cap catches first', async () => {

@@ -85,8 +85,12 @@ export const createPushNotifications = async (
             status: ticket.status,
           })
         } else if (ticket.status === 'error') {
-          log.error('Error generating push notification, ticket:', { ticket })
-          if (ticket.details?.error === 'DeviceNotRegistered') {
+          const isDeviceGone = ticket.details?.error === 'DeviceNotRegistered'
+          log[isDeviceGone ? 'warn' : 'error'](
+            'Error generating push notification, ticket:',
+            { ticket }
+          )
+          if (isDeviceGone) {
             // The device this token belonged to is gone; clear it so we stop
             // trying to push to it.
             await updatePrivateUser(pg, message.data.userId, {

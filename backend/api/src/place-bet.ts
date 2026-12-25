@@ -67,13 +67,16 @@ import {
   UserUpdate,
 } from 'shared/supabase/users'
 import { bulkUpdateQuery, updateDataQuery } from 'shared/supabase/utils'
-import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { log } from 'shared/utils'
 import {
   broadcastUpdatedAnswers,
   broadcastUpdatedContract,
 } from 'shared/websockets/helpers'
 import { APIError, AuthedUser, type APIHandler } from './helpers/endpoint'
+import {
+  MatchedOrdersChangedError,
+  runTradeTransaction,
+} from './helpers/trade-transaction'
 import { redeemShares } from './redeem-shares'
 
 export const placeBet: APIHandler<'bet'> = async (props, auth) => {
@@ -155,7 +158,7 @@ export const placeBetMain = async (
   )
   const simulatedMakerIds = getMakerIdsFromBetResult(simulatedResult)
 
-  const result = await runTransactionWithRetries(async (pgTrans) => {
+  const result = await runTradeTransaction(async (pgTrans) => {
     log(`Inside main transaction for ${uid} placing a bet on ${contractId}.`)
     // Re-read pool/answers/open limit orders under a FOR UPDATE lock on the
     // contract row, so each retry recomputes against current state rather than the
@@ -206,7 +209,7 @@ export const placeBetMain = async (
     )
     if (!isEqual(simulatedMakerIds, actualMakerIds)) {
       log.warn('Matched limit orders changed from simulated values.')
-      throw new APIError(503, 'Please try betting again.')
+      throw new MatchedOrdersChangedError()
     }
 
     const betGroupId =
