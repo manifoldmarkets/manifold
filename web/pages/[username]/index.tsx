@@ -245,16 +245,23 @@ function UserProfile(props: {
   }, [])
 
   useEffect(() => {
+    // This component stays mounted when you go from one profile to another.
+    setFollowsYou(false)
+    let stale = false
     if (currentUser && currentUser.id !== user.id) {
       db.from('user_follows')
         .select('user_id')
         .eq('follow_id', currentUser.id)
         .eq('user_id', user.id)
         .then(({ data }) => {
+          if (stale) return
           setFollowsYou(
             data?.some(({ user_id }) => user_id === user.id) ?? false
           )
         })
+    }
+    return () => {
+      stale = true
     }
   }, [currentUser?.id, user?.id])
 
