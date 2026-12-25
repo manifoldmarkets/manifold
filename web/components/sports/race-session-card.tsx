@@ -6,6 +6,7 @@ import { ReactNode, useId, useState } from 'react'
 import { formatJustTime } from 'client-common/lib/time'
 import {
   driverCode,
+  formatDriverPrice,
   RACE_CARD_LEADERS,
   raceDisplayName,
   RaceMarketRef,
@@ -609,9 +610,9 @@ function MarketLine(props: {
                 ? `${l.name}: won`
                 : `Bet on ${
                     l.name
-                  }, ${market.label.toLowerCase()} (${Math.round(
-                    l.prob * 100
-                  )}%)`
+                  }, ${market.label.toLowerCase()} (${formatDriverPrice(
+                    l.prob
+                  )})`
             }
             className={clsx(
               'bg-canvas-50 text-ink-800 hover:bg-primary-100 focus-visible:ring-primary-500 disabled:hover:bg-canvas-50 inline-flex min-h-[28px] max-w-full items-center gap-1 rounded-full px-1.5 py-0.5 text-xs transition-colors focus-visible:ring-2 disabled:cursor-default',
@@ -628,7 +629,7 @@ function MarketLine(props: {
                 l.won ? 'text-teal-700' : 'text-ink-900'
               )}
             >
-              {l.won ? '✓' : `${Math.round(l.prob * 100)}%`}
+              {l.won ? '✓' : formatDriverPrice(l.prob)}
             </span>
           </button>
         ))}
