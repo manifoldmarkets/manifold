@@ -83,7 +83,7 @@ export default function LabsPage() {
         <LabCard
           title="✏ Posts"
           description="Go long on longform"
-          href="/latestposts"
+          href="/posts"
         />
         <LabCard
           title="🎱 Oddball"
