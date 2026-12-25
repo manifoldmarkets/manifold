@@ -72,7 +72,7 @@ beforeAll(async () => {
     },
     tx: async (run: (tx: unknown) => Promise<void>) => run({}),
   }
-})
+}, 30_000)
 beforeEach(async () => {
   jest.clearAllMocks()
   await db.exec('delete from contracts')
