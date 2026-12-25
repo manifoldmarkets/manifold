@@ -1,4 +1,4 @@
-import { getLinkPreview } from 'link-preview-js'
+import { getLinkPreview, getPreviewFromContent } from 'link-preview-js'
 import { keyBy } from 'lodash'
 import { removeUndefinedProps } from './util/object'
 
@@ -17,9 +17,17 @@ export type LinkPreviews = { [url: string]: LinkPreview }
  * This is meant to be used on the server or static props.
  * Try clientFetchLinkPreview instead
  */
-export async function fetchLinkPreview(url: string) {
+export async function fetchLinkPreview(
+  url: string,
+  // For links that anyone can send us: how to fetch the page safely.
+  fetchPage?: (
+    url: string
+  ) => Promise<{ url: string; headers: Record<string, string>; data: string }>
+) {
   try {
-    const preview = await getLinkPreview(url)
+    const preview = fetchPage
+      ? await getPreviewFromContent(await fetchPage(url))
+      : await getLinkPreview(url)
     if (!('title' in preview)) {
       return undefined
     }
@@ -39,9 +47,9 @@ export async function fetchLinkPreview(url: string) {
 }
 
 export async function fetchLinkPreviews(urls: string[]) {
-  const previews = (await Promise.all(urls.map(fetchLinkPreview))).filter(
-    (preview): preview is LinkPreview => preview !== undefined
-  )
+  const previews = (
+    await Promise.all(urls.map((url) => fetchLinkPreview(url)))
+  ).filter((preview): preview is LinkPreview => preview !== undefined)
 
   return keyBy(previews, 'url')
 }
