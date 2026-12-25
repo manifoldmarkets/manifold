@@ -100,14 +100,14 @@ export const PortfolioValueSection = memo(
       })
     }
 
-    const updatedPortfolioHistory = useMemo(
-      () =>
-        sortBy(
-          filterDefined([...(portfolioHistory ?? []), portfolio]),
-          (p) => p.timestamp
-        ),
-      [portfolioHistory, portfolio]
-    )
+    const updatedPortfolioHistory = useMemo(() => {
+      const history = portfolioHistory ?? []
+      // Without a live portfolio, the last snapshot still stands today.
+      const lastSaved = last(history)
+      const current =
+        portfolio ?? (lastSaved && { ...lastSaved, timestamp: Date.now() })
+      return sortBy(filterDefined([...history, current]), (p) => p.timestamp)
+    }, [portfolioHistory, portfolio])
     const lastPortfolioMetrics = last(updatedPortfolioHistory)
 
     const zoomParams = useZoom()
