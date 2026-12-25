@@ -314,7 +314,7 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
             Trader
           </span>
           {selectedUser ? (
-            <Row className="bg-primary-100 dark:bg-primary-900/30 border-primary-200 dark:border-primary-700/50 items-center gap-1.5 rounded-full border py-0.5 pl-1 pr-2">
+            <Row className="bg-primary-100 border-primary-200 items-center gap-1.5 rounded-full border py-0.5 pl-1 pr-2">
               <Avatar
                 username={selectedUser.username}
                 avatarUrl={selectedUser.avatarUrl}
@@ -333,7 +333,7 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
                     contractName: contract.question,
                   })
                 }}
-                className="text-ink-500 hover:text-ink-700 hover:bg-primary-200 dark:hover:bg-primary-800/50 -mr-1 rounded-full p-0.5 transition-colors"
+                className="text-ink-500 hover:text-ink-700 hover:bg-primary-200 -mr-1 rounded-full p-0.5 transition-colors"
               >
                 <XIcon className="h-3.5 w-3.5" />
               </button>
@@ -424,7 +424,7 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
                                 className={clsx(
                                   'group flex w-full items-center gap-2.5 px-3 py-2 text-sm transition-colors',
                                   highlightedIndex === index
-                                    ? 'bg-primary-100 dark:bg-primary-900/30'
+                                    ? 'bg-primary-100'
                                     : 'hover:bg-ink-50'
                                 )}
                                 onClick={() => selectUser(user)}
