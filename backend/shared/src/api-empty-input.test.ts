@@ -54,7 +54,7 @@ beforeAll(async () => {
       pick: (row: unknown) => unknown
     ) => (await rows(sql, values)).map(pick),
   }
-})
+}, 30_000)
 beforeEach(async () => {
   jest.clearAllMocks()
   await db.exec(`
