@@ -1,58 +1,43 @@
 import { useState, useEffect } from 'react'
 import dayjs from 'dayjs'
-import duration from 'dayjs/plugin/duration'
+import utc from 'dayjs/plugin/utc'
 import { Row } from 'web/components/layout/row'
 import { Col } from 'web/components/layout/col'
 import { Display } from './display'
 import clsx from 'clsx'
 import { useIsClient } from 'web/hooks/use-is-client'
 
-dayjs.extend(duration)
+dayjs.extend(utc)
 
 export const getTimeUntil = (year: number) => {
   const eventYear = Math.floor(year)
   const eventMonth = Math.round((year - eventYear) * 12)
-  const eventDate = new Date(eventYear, eventMonth, 1)
-
-  const currentTime = dayjs()
-  const difference = dayjs(eventDate).diff(currentTime)
-
-  const years = Math.floor(dayjs.duration(difference).asYears())
-  const months = Math.floor(dayjs.duration(difference).asMonths()) % 12
-  const days = Math.floor(dayjs.duration(difference).asDays()) % 30
-  const hours = Math.floor(dayjs.duration(difference).asHours()) % 24
-  const minutes = Math.floor(dayjs.duration(difference).asMinutes()) % 60
-  const seconds = Math.floor(dayjs.duration(difference).asSeconds()) % 60
-
-  return {
-    years,
-    months,
-    days,
-    hours,
-    minutes,
-    seconds,
-  }
+  return getTimeUntilFromMs(Date.UTC(eventYear, eventMonth, 1))
 }
 
 export const getTimeUntilFromMs = (ms: number) => {
-  const currentTime = dayjs()
-  const eventTime = dayjs(ms)
-  const difference = eventTime.diff(currentTime)
-
-  const years = Math.floor(dayjs.duration(difference).asYears())
-  const months = Math.floor(dayjs.duration(difference).asMonths()) % 12
-  const days = Math.floor(dayjs.duration(difference).asDays()) % 30
-  const hours = Math.floor(dayjs.duration(difference).asHours()) % 24
-  const minutes = Math.floor(dayjs.duration(difference).asMinutes()) % 60
-  const seconds = Math.floor(dayjs.duration(difference).asSeconds()) % 60
+  // UTC, so that the server and every reader count the same.
+  const now = dayjs.utc()
+  // Zeros once it has passed.
+  let end = dayjs.utc(Math.max(ms, now.valueOf()))
+  // Take off whole years, then whole months, and so on. Months and years vary
+  // in length, so dividing by an average one is weeks off for distant dates.
+  // Counted back from the date: from today, the clock would go up again after
+  // the 28th of a month, when the last month is a shorter one.
+  const takeOff = (unit: 'year' | 'month' | 'day' | 'hour' | 'minute') => {
+    let count = end.diff(now, unit)
+    if (end.subtract(count, unit).isBefore(now)) count--
+    end = end.subtract(count, unit)
+    return count
+  }
 
   return {
-    years,
-    months,
-    days,
-    hours,
-    minutes,
-    seconds,
+    years: takeOff('year'),
+    months: takeOff('month'),
+    days: takeOff('day'),
+    hours: takeOff('hour'),
+    minutes: takeOff('minute'),
+    seconds: end.diff(now, 'second'),
   }
 }
 
