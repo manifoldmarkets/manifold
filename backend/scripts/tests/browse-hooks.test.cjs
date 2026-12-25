@@ -898,6 +898,118 @@ test('the notification bell resumes from the newest HTTP row after a live delive
   assert.equal(stored.get('latest-notification-time-bob'), live.createdTime)
 })
 
+// The unread message badge, over a made-up API that has `chats` unread chats.
+function messageBadgeFixture() {
+  const f = { calls: [], chats: 1, path: '/home', auth: {} }
+  const newMessageAt = '2026-01-01T00:00:00Z'
+  const answers = {
+    'get-channel-memberships': () => ({
+      channels: Array.from({ length: f.chats }, (_, i) => ({
+        channel_id: i + 1,
+        last_updated_time: newMessageAt,
+      })),
+    }),
+    'get-channel-seen-time': () => [],
+  }
+  f.api = load('web/lib/api/api.ts', {
+    'client-common/lib/api': {
+      apiWithAuth: async (path) => {
+        f.calls.push(path)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        return answers[path]()
+      },
+    },
+    'common/api/utils': {},
+    '../firebase/users': { auth: f.auth },
+  })
+  const inMemory = load(
+    'client-common/src/hooks/use-persistent-in-memory-state.ts',
+    {
+      react: React,
+      'common/util/json': json,
+      'client-common/hooks/use-event': useEvent,
+    }
+  )
+  const { useUnseenPrivateMessageChannels } = load(
+    'web/hooks/use-private-messages.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'next/navigation': { usePathname: () => f.path },
+      'common/supabase/utils': {
+        millisToTs: (ms) => new Date(ms).toISOString(),
+        tsToMillis: (ts) => new Date(ts).getTime(),
+      },
+      'client-common/hooks/use-api-getter': load(
+        'client-common/src/hooks/use-api-getter.ts',
+        {
+          react: React,
+          './use-persistent-in-memory-state': inMemory,
+          './use-event': useEvent,
+        }
+      ),
+      'client-common/hooks/use-api-subscription': {},
+      'client-common/hooks/use-persistent-in-memory-state': inMemory,
+      'web/hooks/use-persistent-local-state': {
+        usePersistentLocalState: React.useState,
+      },
+      'web/hooks/use-page-visible': { useIsPageVisible: () => true },
+      'web/lib/api/api': f.api,
+      'web/lib/service/analytics': { track: () => {} },
+      'web/lib/supabase/private-messages': {},
+    }
+  )
+  // As on a real page: one badge in the sidebar and one in the bottom bar.
+  f.badges = () =>
+    [0, 1].map(() => useUnseenPrivateMessageChannels(false).unseenChannels)
+  f.settle = () => act(() => new Promise((r) => setTimeout(r, 40)))
+  f.takeCalls = () => f.calls.splice(0).sort()
+  return f
+}
+
+test('two message badges ask once between them, and again on each page', async () => {
+  const f = messageBadgeFixture()
+  const once = ['get-channel-memberships', 'get-channel-seen-time']
+  const first = await mount(f.badges)
+  await f.settle()
+  assert.deepEqual(f.takeCalls(), once)
+  assert.deepEqual(
+    first.value.map((unseen) => unseen.length),
+    [1, 1]
+  )
+
+  // A page of another kind: everything is mounted afresh.
+  await act(async () => mounted.pop().unmount())
+  f.path = '/browse'
+  const second = await mount(f.badges)
+  await f.settle()
+  assert.deepEqual(f.takeCalls(), once)
+
+  // A page of the same kind, after a new chat came in.
+  f.path = '/browse/ai'
+  f.chats = 2
+  await second.rerender()
+  await f.settle()
+  assert.deepEqual(f.takeCalls(), once)
+  assert.deepEqual(
+    second.value.map((unseen) => unseen.length),
+    [2, 2]
+  )
+})
+
+test('a shared request is not shared with another account, or kept once answered', async () => {
+  const f = messageBadgeFixture()
+  const read = () => f.api.sharedApi('get-channel-memberships', {})
+  f.auth.currentUser = { uid: 'alice' }
+  const alice = [read(), read()]
+  f.auth.currentUser = { uid: 'bob' }
+  const bob = read()
+  assert.equal(f.calls.length, 2)
+  await Promise.all([...alice, bob])
+  await read()
+  assert.equal(f.calls.length, 3)
+})
+
 test('same-user refresh failure retains the JWT, and a later refresh replaces it', async () => {
   const f = await authFixture()
   await act(async () => f.change('alice'))
