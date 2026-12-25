@@ -5,6 +5,7 @@ import { PlusCircleIcon, SearchIcon, TagIcon } from '@heroicons/react/outline'
 import { XIcon } from '@heroicons/react/solid'
 
 import { Group, LiteGroup, Topic, MAX_GROUPS_PER_MARKET } from 'common/group'
+import { maybePluralize } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { TopicTag } from 'web/components/topics/topic-tag'
@@ -147,7 +148,8 @@ export function ContractTopicsList(props: {
                   </span>
                   <Row className="flex-shrink-0 items-center gap-2">
                     <span className="text-ink-400 text-xs">
-                      {group.totalMembers} followers
+                      {group.totalMembers}{' '}
+                      {maybePluralize('follower', group.totalMembers)}
                     </span>
                     {group.privacyStatus !== 'public' && (
                       <span className="text-ink-400">

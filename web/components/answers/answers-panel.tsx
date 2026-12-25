@@ -41,6 +41,7 @@ import { User } from 'common/user'
 import { buildArray } from 'common/util/array'
 import { floatingEqual } from 'common/util/math'
 import { searchInAny } from 'common/util/parse'
+import { maybePluralize } from 'common/util/format'
 import { debounce, groupBy, sumBy } from 'lodash'
 import Link from 'next/link'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -315,7 +316,8 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
             {moreCount > 0 &&
               (query ? (
                 <div className="text-ink-600 pb-4 text-center">
-                  {moreCount} answers hidden by search
+                  {moreCount} {maybePluralize('answer', moreCount)} hidden by
+                  search
                 </div>
               ) : (
                 <Button
