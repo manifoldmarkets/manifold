@@ -694,37 +694,37 @@ function AchievementsSection(props: {
     {
       id: 'totalReferrals',
       title: 'Manifold Hype Man',
-      desc: 'Friends you brought to Manifold.',
+      desc: 'Friends brought to Manifold.',
       fmt: () => formatWithCommas(data.totalReferrals),
     },
     {
       id: 'totalReferredProfitMana',
       title: 'Proud Parent',
-      desc: 'Profit earned by your referrals.',
+      desc: 'Profit earned by referred friends.',
       fmt: () => formatMoney(data.totalReferredProfitMana, 'MANA'),
     },
     {
       id: 'creatorTraders',
       title: 'Fan Favorite',
-      desc: 'Traders on your markets, counted once per market.',
+      desc: 'Traders on created markets, counted once per market.',
       fmt: () => formatWithCommas(data.creatorTraders),
     },
     {
       id: 'totalLiquidityCreatedMarkets',
       title: 'No Slippage Here',
-      desc: 'Total liquidity across all your created markets.',
+      desc: 'Total liquidity across all created markets.',
       fmt: () => formatMoney(data.totalLiquidityCreatedMarkets, 'MANA'),
     },
     {
       id: 'profitableMarketsCount',
       title: 'Market Maven',
-      desc: 'Number of markets you made a profit on.',
+      desc: 'Number of markets traded at a profit.',
       fmt: () => formatWithCommas(data.profitableMarketsCount),
     },
     {
       id: 'unprofitableMarketsCount',
       title: 'Ineffective Altruism',
-      desc: 'Number of markets you lost mana on.',
+      desc: 'Number of markets traded at a loss.',
       fmt: () => formatWithCommas(data.unprofitableMarketsCount),
     },
     {
@@ -766,7 +766,7 @@ function AchievementsSection(props: {
     {
       id: 'numberOfComments',
       title: 'Chatterbox',
-      desc: 'Comments you’ve posted.',
+      desc: 'Comments posted.',
       fmt: () => formatWithCommas(data.numberOfComments),
     },
     {
@@ -778,7 +778,7 @@ function AchievementsSection(props: {
     {
       id: 'totalMarketsCreated',
       title: 'Doing The Hard Part',
-      desc: 'Public markets you\u2019ve created (not unlisted or deleted).',
+      desc: 'Public markets created (not unlisted or deleted).',
       fmt: () => formatWithCommas(data.totalMarketsCreated),
     },
     {
