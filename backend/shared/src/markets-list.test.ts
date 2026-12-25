@@ -12,7 +12,8 @@ jest.mock('shared/supabase/init', () => ({
   pgp: jest.requireActual<typeof import('pg-promise')>('pg-promise')(),
 }))
 
-import { getMarketsSql } from 'api/markets'
+import { getMarkets, getMarketsSql } from 'api/markets'
+import { createSupabaseDirectClient } from 'shared/supabase/init'
 import {
   from,
   join,
@@ -199,5 +200,41 @@ describe('filtered listings and other orders', () => {
     expect(listed.slice(27).sort()).toEqual(
       Array.from({ length: 13 }, (_, i) => `m${(i + 1) * 3}`).sort()
     )
+  })
+})
+
+describe('before a market id', () => {
+  beforeEach(() => {
+    jest.mocked(createSupabaseDirectClient).mockReturnValue({
+      // As in pg-promise, the converter still runs, with null, on no row.
+      oneOrNone: async (
+        sql: string,
+        values: unknown[],
+        convert: (row: unknown) => unknown
+      ) => convert((await db.query(sql, values)).rows[0] ?? null),
+      map: async (
+        sql: string,
+        _values: undefined,
+        convert: (row: unknown) => unknown
+      ) => (await db.query(sql)).rows.map(convert),
+    } as never)
+  })
+  const list = (before: string) =>
+    getMarkets({ limit: 3, before }, undefined as never, undefined as never)
+
+  it('lists the markets created before it', async () => {
+    expect(await list('m21')).toMatchObject([
+      { id: 'm20' },
+      { id: 'm19' },
+      { id: 'm18' },
+    ])
+  })
+
+  it('answers "not found", not the first page again, when no market has it', async () => {
+    await expect(list('none')).rejects.toMatchObject({
+      name: 'APIError',
+      code: 404,
+      message: 'Could not find market with id: none',
+    })
   })
 })
