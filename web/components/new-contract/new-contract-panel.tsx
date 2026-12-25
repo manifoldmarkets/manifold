@@ -136,10 +136,11 @@ export function NewContractPanel(props: {
     linkRelation: params?.linkRelation,
   })
 
-  const [formState, setFormState] = usePersistentLocalState<FormState>(
-    getDefaultFormState(),
-    'new-contract-form'
-  )
+  const [formState, setFormState, isFormLoaded] =
+    usePersistentLocalState<FormState>(
+      getDefaultFormState(),
+      'new-contract-form'
+    )
 
   // Fetch groups from slugs when duplicating a market
   const groupsFromSlugs = useListGroupsBySlug(params?.groupSlugs ?? [])
@@ -148,10 +149,14 @@ export function NewContractPanel(props: {
   useEffect(() => {
     if (params?.rand && groupsFromSlugs && groupsFromSlugs.length > 0) {
       // Only update if this is a duplication (has rand param) and groups were resolved
-      setFormState((prev) => ({
-        ...prev,
-        selectedGroups: groupsFromSlugs,
-      }))
+      setFormState((prev) => {
+        if (prev.hasTopicsFromLink) return prev
+        return {
+          ...prev,
+          selectedGroups: groupsFromSlugs,
+          hasTopicsFromLink: true,
+        }
+      })
     }
   }, [params?.rand, groupsFromSlugs])
 
@@ -224,20 +229,26 @@ export function NewContractPanel(props: {
     if (descriptionEditor && formState.description) {
       setStoredContent(descriptionEditor, formState.description)
     }
-  }, []) // Only on mount
+  }, [descriptionEditor]) // Only once: the editor isn't there yet on mount
 
   // Override persistent state when params are provided (e.g., from duplicate market)
   useEffect(() => {
-    if (params?.rand) {
-      // rand param indicates this is a duplicate/template, override localStorage
-      const newState = getDefaultFormState()
-      setFormState(newState)
-      // Also set the description in the editor
-      if (descriptionEditor && newState.description) {
-        setStoredContent(descriptionEditor, newState.description)
+    if (params?.rand && isFormLoaded) {
+      // rand param indicates this is a duplicate/template, override localStorage,
+      // unless that still has the form from this link: after a reload or Back it
+      // has the user's changes. All tabs share it, so it can be another's form.
+      const fromLink = JSON.stringify(params)
+      let form = formState
+      if (form.fromLink !== fromLink) {
+        form = { ...getDefaultFormState(), fromLink }
+        setFormState(form)
+      }
+      // Also set the description in the editor, or clear the one from before
+      if (descriptionEditor) {
+        setStoredContent(descriptionEditor, form.description ?? '')
       }
     }
-  }, [params?.rand, descriptionEditor]) // Include descriptionEditor so it re-runs when editor is ready
+  }, [params?.rand, isFormLoaded, descriptionEditor]) // Include descriptionEditor so it re-runs when editor is ready
 
   // Update placeholder when outcome type changes
   useEffect(() => {
@@ -431,6 +442,11 @@ export function NewContractPanel(props: {
       }
       setShowDraftsModal(false)
       toast.success('Draft loaded')
+      // The draft replaces what the link filled in, after a reload too.
+      if (params?.rand) {
+        const fromLink = JSON.stringify(params)
+        setFormState((prev) => ({ ...prev, fromLink, hasTopicsFromLink: true }))
+      }
     } catch (error) {
       console.error('Error loading draft:', error)
     }
