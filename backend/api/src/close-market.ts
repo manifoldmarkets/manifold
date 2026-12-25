@@ -7,6 +7,8 @@ import {
 import { getContract, log } from 'shared/utils'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updateContract } from 'shared/supabase/contracts'
+import { closeEmailsSentAfterMove } from 'shared/close-reminder-count'
+import { removeUndefinedProps } from 'common/util/object'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
 // Changing a market's close time is the same market control as
@@ -36,9 +38,15 @@ export const closeMarket: APIHandler<'market/:contractId/close'> =
           'Alternatively, do not provide a close time to close immediately.'
       )
 
-    await updateContract(pg, contractId, {
-      closeTime: closeTime ? closeTime : now,
-    })
+    const newCloseTime = closeTime ? closeTime : now
+    await updateContract(
+      pg,
+      contractId,
+      removeUndefinedProps({
+        closeTime: newCloseTime,
+        closeEmailsSent: closeEmailsSentAfterMove(contract, newCloseTime),
+      })
+    )
 
     log('contract ' + contractId + ' closed')
   })
