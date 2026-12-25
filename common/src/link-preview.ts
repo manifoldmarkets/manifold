@@ -1,5 +1,4 @@
 import { getLinkPreview, getPreviewFromContent } from 'link-preview-js'
-import { keyBy } from 'lodash'
 import { removeUndefinedProps } from './util/object'
 
 export type LinkPreview = {
@@ -15,7 +14,8 @@ export type LinkPreviews = { [url: string]: LinkPreview }
 /**
  * If you get CORS errors: you cannot run this on the client.
  * This is meant to be used on the server or static props.
- * Try clientFetchLinkPreview instead
+ * There, call the fetch-link-preview endpoint instead. Do that for links that
+ * anyone can send us too: it only reads pages at public addresses.
  */
 export async function fetchLinkPreview(
   url: string,
@@ -105,12 +105,4 @@ const endOfTag = (html: string, start: number) => {
     if (c.trim()) last = c
   }
   return html.length
-}
-
-export async function fetchLinkPreviews(urls: string[]) {
-  const previews = (
-    await Promise.all(urls.map((url) => fetchLinkPreview(url)))
-  ).filter((preview): preview is LinkPreview => preview !== undefined)
-
-  return keyBy(previews, 'url')
 }
