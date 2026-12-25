@@ -20,7 +20,11 @@ import { sortBy, sum, uniq } from 'lodash'
 import { SupabaseDirectClient } from 'shared/supabase/init'
 import { contractColumnsToSelect, isProd, log } from 'shared/utils'
 import { anythingToRichText } from 'shared/tiptap'
-import { resolveMarketHelper } from 'shared/resolve-market-helpers'
+import { DIGEST_TAG, retrySerializationFailures } from 'shared/ops-alerts'
+import {
+  ResolutionParams,
+  resolveMarketHelper,
+} from 'shared/resolve-market-helpers'
 import { sendTextEmail } from 'shared/send-email'
 import {
   createSportsContract,
@@ -782,6 +786,48 @@ const agreesWith =
       )
   }
 
+/**
+ * Resolve a market, or one answer of a podium, and run it again at once if it
+ * loses a serialization race or a deadlock, rather than wait 15 minutes for
+ * the next run. Each call is one transaction, which such a loss rolls back
+ * whole, so a failed try paid nothing; and every try reads the market afresh
+ * under its lock, where one already resolved is refused. Once it has committed
+ * the failure is in a later step (a notification), and it isn't run again.
+ */
+async function payOut(
+  contract: CPMMMultiContract,
+  creator: User,
+  params: ResolutionParams,
+  assertResolvable?: (fresh: MarketContract) => void
+) {
+  let committed = false
+  await retrySerializationFailures(
+    () =>
+      resolveMarketHelper(
+        contract,
+        creator,
+        creator,
+        params,
+        (state) => {
+          if (state === 'committed') committed = true
+        },
+        assertResolvable
+      ),
+    {
+      canRetry: () => !committed,
+      onRetry: (error, attempt) =>
+        log.warn(
+          `[sports-f1-resolve] ${
+            contract.id
+          }: serialization failure. Trying again (try ${
+            attempt + 1
+          } of 3). ${error}`,
+          DIGEST_TAG
+        ),
+    }
+  )
+}
+
 /** 'moved': a title market's close moved to the season's final race. */
 export type F1ResolveStatus =
   | 'resolved'
@@ -1104,18 +1150,14 @@ export async function resolveF1Markets(
         }
         creator ??= await sportsCreator()
         if (contract.shouldAnswersSumToOne) {
-          await resolveMarketHelper(multi, creator, creator, {
-            outcome: 'CANCEL',
-          })
+          await payOut(multi, creator, { outcome: 'CANCEL' })
         } else {
           for (const a of sortBy(answers, (x) => x.index)) {
             if (a.resolution) continue
-            await resolveMarketHelper(
+            await payOut(
               multi,
               creator,
-              creator,
               { outcome: 'CANCEL', answerId: a.id },
-              undefined,
               agreesWith(() => 'CANCEL')
             )
           }
@@ -1169,7 +1211,7 @@ export async function resolveF1Markets(
       }
       creator ??= await sportsCreator()
       if (resolution.kind === 'sum-to-one') {
-        await resolveMarketHelper(multi, creator, creator, {
+        await payOut(multi, creator, {
           outcome: resolution.outcome,
           resolutions: resolution.resolutions,
         })
@@ -1192,12 +1234,10 @@ export async function resolveF1Markets(
       const intended = (answerId: string) => resolution.resolutions[answerId]
       for (const a of sortBy(answers, (x) => x.index)) {
         if (a.resolution) continue
-        await resolveMarketHelper(
+        await payOut(
           multi,
           creator,
-          creator,
           { outcome: intended(a.id), answerId: a.id },
-          undefined,
           agreesWith(intended)
         )
       }
@@ -1560,12 +1600,10 @@ export async function resolveF1TitleMarkets(
         continue
       }
       creator ??= await sportsCreator()
-      await resolveMarketHelper(
+      await payOut(
         { ...contract, answers },
         creator,
-        creator,
         { outcome: resolution.outcome, resolutions: resolution.resolutions },
-        undefined,
         agreesWith(intended)
       )
       const champion = answers.find((a) => a.id === resolution.outcome)
