@@ -857,7 +857,7 @@ function AchievementsSection(props: {
           </span>
         </Row>
         <span className="text-ink-500 text-sm">
-          Your rank among all Manifold users for each stat.
+          Rank among all Manifold users for each stat.
         </span>
       </Col>
 
