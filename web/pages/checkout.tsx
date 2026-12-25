@@ -1,17 +1,15 @@
 'use client'
-import { DaimoModal } from '@daimo/sdk/web'
 import clsx from 'clsx'
 import { useRouter } from 'next/router'
 
 import { isUserBanned } from 'common/ban-utils'
 import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
-import { DaimoProviders } from 'web/components/crypto/crypto-providers'
 import { SEO } from 'web/components/SEO'
 import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
 import { useUser } from 'web/hooks/use-user'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
-import { useEffect, useRef, useState } from 'react'
+import { ComponentType, useEffect, useRef, useState } from 'react'
 import { usePersonalizedManaOffers } from 'web/hooks/use-personalized-mana-offers'
 import { PersonalizedOfferCard } from 'web/components/checkout/personalized-offer-card'
 import { HiddenOfferChip } from 'web/components/checkout/hidden-offer-chip'
@@ -45,6 +43,7 @@ import {
 } from 'common/economy'
 import { formatMoney } from 'common/util/format'
 import { api } from 'web/lib/api/api'
+import type { DaimoModalProps } from '@daimo/sdk/web'
 
 const MANA_TIERS_USD = [10, 25, 50, 100, 500, 1000, 2500]
 
@@ -59,6 +58,7 @@ type SessionState =
       // exact offer the lock was taken on — not the live effectiveOfferId,
       // which can flip to null if the user dismisses during payment.
       offerId: string | null
+      PaymentModal: ComponentType<DaimoModalProps>
     }
   | { status: 'completed' }
   | { status: 'error'; message: string }
@@ -256,6 +256,11 @@ function CheckoutContent() {
     ? offers.dismissedNextRedeemableOfferId
     : offers.nextRedeemableOfferId
 
+  const releaseOfferLock = (offerId: string) =>
+    api('release-personalized-mana-offer-lock', { offerId }).catch((e) =>
+      console.warn('Failed to release personalized offer lock:', e)
+    )
+
   const handleBuyManaClick = async (offerId?: string) => {
     if (!canPay) return
 
@@ -266,11 +271,30 @@ function CheckoutContent() {
         'create-daimo-session',
         offerId ? { offerId } : {}
       )
+      // The wallet code is large, so it is only downloaded once there is a
+      // session to pay for. The button keeps its spinner until it arrives.
+      const paymentModal = await import(
+        'web/components/crypto/daimo-payment-modal'
+      ).catch((e) => {
+        console.error('Failed to load the crypto payment window:', e)
+        return null
+      })
+      if (!paymentModal) {
+        if (offerId) releaseOfferLock(offerId)
+        setSessionState({
+          status: 'error',
+          // A failed download is remembered until the page reloads.
+          message:
+            'The payment window failed to load. Please refresh the page and try again.',
+        })
+        return
+      }
       setSessionState({
         status: 'ready',
         sessionId: result.sessionId,
         clientSecret: result.clientSecret,
         offerId: offerId ?? null,
+        PaymentModal: paymentModal.DaimoPaymentModal,
       })
     } catch (e: unknown) {
       // 409 = another payment session is already in flight for this offer.
@@ -332,13 +356,7 @@ function CheckoutContent() {
     // If the user abandoned a personalized-offer session, release the pending
     // lock server-side so they can immediately retry. The 30-minute TTL would
     // catch it eventually, but this is instant.
-    if (wasReady && sessionOfferId) {
-      api('release-personalized-mana-offer-lock', {
-        offerId: sessionOfferId,
-      }).catch((e) =>
-        console.warn('Failed to release personalized offer lock:', e)
-      )
-    }
+    if (wasReady && sessionOfferId) releaseOfferLock(sessionOfferId)
     // Refresh on abandon too — the offer may have expired or been voided
     // while the modal was open.
     offers.refresh()
@@ -670,7 +688,7 @@ function CheckoutContent() {
 
       {/* Daimo Modal - rendered when session is ready */}
       {sessionState.status === 'ready' && (
-        <DaimoModal
+        <sessionState.PaymentModal
           sessionId={sessionState.sessionId}
           clientSecret={sessionState.clientSecret}
           onPaymentCompleted={handlePaymentCompleted}
@@ -709,9 +727,7 @@ export default function CheckoutPage() {
         image="/buy-mana-graphics/100k.png"
       />
 
-      <DaimoProviders>
-        <CheckoutContent />
-      </DaimoProviders>
+      <CheckoutContent />
     </Page>
   )
 }
