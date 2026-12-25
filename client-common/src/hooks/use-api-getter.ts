@@ -70,6 +70,12 @@ export const useAPIGetterWithCall = <P extends APIPath>(
     undefined,
     `${overrideKey ?? path}-data-key`
   )
+  // Data restored on mount can be another item's, such as the last market's.
+  // Without an overrideKey, it is shown only if it came from this same request.
+  // Data this component has already shown or loaded itself stays on screen
+  // while new props load.
+  const [ownsData, setOwnsData] = useState(dataKey === key)
+  const showData = overrideKey !== undefined || ownsData || dataKey === key
 
   // Every call gets a generation number. A response that lands after a newer
   // call (different props, or a refresh) is dropped: the setter always writes
@@ -93,6 +99,7 @@ export const useAPIGetterWithCall = <P extends APIPath>(
       if (mine === generation.current) {
         setData(result)
         setDataKey(key)
+        setOwnsData(true)
       }
     } catch (error) {
       // Cache only successful reads. Every subscriber handles the rejection,
@@ -129,7 +136,14 @@ export const useAPIGetterWithCall = <P extends APIPath>(
     await getAndSetData({ cache: 'no-store' })
   }
 
-  return { data, error, refresh, refreshFresh, setData, loading }
+  return {
+    data: showData ? data : undefined,
+    error,
+    refresh,
+    refreshFresh,
+    setData,
+    loading,
+  }
 }
 
 function deepCopyWithoutKeys(obj: any, keysToRemove: string[]): any {
