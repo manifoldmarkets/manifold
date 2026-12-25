@@ -111,6 +111,21 @@ export async function getCreatorRank(userId: string) {
   return data
 }
 
+// A creator's trader count at the last snapshot from more than a week ago.
+// Undefined if there is none (their first market is newer than that).
+export async function getTradersAWeekAgo(userId: string) {
+  const { data } = await run(
+    db
+      .from('creator_portfolio_history')
+      .select('unique_bettors')
+      .eq('user_id', userId)
+      .lt('ts', new Date(Date.now() - WEEK_MS).toISOString())
+      .order('ts', { ascending: false })
+      .limit(1)
+  )
+  return data[0]?.unique_bettors
+}
+
 // Same markets as the markets-created stat (get-user-achievements): public,
 // not deleted, mana only (a sweepstakes market's cash twin isn't counted).
 export const getTotalPublicContractsCreated = async (userId: string) => {
