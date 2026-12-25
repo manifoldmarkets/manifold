@@ -8,7 +8,7 @@ import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { Button } from 'web/components/buttons/button'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Modal } from 'web/components/layout/modal'
 import { SelectUsers } from 'web/components/select-users'
 import { DisplayUser } from 'common/api/user-types'
@@ -360,6 +360,8 @@ export const PaymentsModal = (props: {
   const [removedToUser, setRemovedToUser] = useState(false)
   const { canSend, message: cannotSendMessage } = useCanSendMana(fromUser)
   const isAdmin = isAdminId(fromUser.id)
+  // The same list each time, or the picker searches again and loses your place.
+  const ignoreUserIds = useMemo(() => [fromUser.id], [fromUser.id])
 
   useEffect(() => {
     if (toUser) setToUsers([toUser])
@@ -425,7 +427,7 @@ export const PaymentsModal = (props: {
               <SelectUsers
                 setSelectedUsers={setToUsers}
                 selectedUsers={toUsers}
-                ignoreUserIds={[fromUser.id]}
+                ignoreUserIds={ignoreUserIds}
                 showUserUsername
               />
             )}
