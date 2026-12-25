@@ -2,7 +2,7 @@ import { createBountyCanceledNotification } from 'shared/create-notification'
 import { runCancelBountyTxn } from 'shared/txn/run-bounty-txn'
 import { z } from 'zod'
 import { APIError, authEndpoint, validate } from './helpers/endpoint'
-import { getContractSupabase } from 'shared/utils'
+import { getContractSupabase, log } from 'shared/utils'
 import { isAdminId } from 'common/envs/constants'
 
 const bodySchema = z
@@ -52,7 +52,14 @@ export const cancelbounty = authEndpoint(async (req, auth) => {
     contract.closeTime
   )
 
-  await createBountyCanceledNotification(contract, contract.bountyLeft)
+  // The bounty is closed and paid back, so this must not report a failure.
+  await createBountyCanceledNotification(contract, contract.bountyLeft).catch(
+    (error) =>
+      log.error('Failed to notify about a canceled bounty', {
+        contractId,
+        error,
+      })
+  )
 
   return { status: 'success', txn }
 })
