@@ -65,8 +65,9 @@ export function AmountInput(
 
   const parse = allowFloat ? parseFloat : parseInt
 
+  // The decimal box is a number input, where browsers accept 1e3 for 1000.
   const bannedChars = new RegExp(
-    `[^\\d${allowFloat && '.'}${allowNegative && '-'}]`,
+    `[^\\d${allowFloat ? '.e' : ''}${allowNegative ? '-' : ''}]`,
     'g'
   )
 
@@ -76,7 +77,10 @@ export function AmountInput(
   }, [amount])
 
   const onAmountChange = (str: string) => {
-    const s = str.replace(bannedChars, '')
+    // A whole number box can hold a decimal the page put there. Editing 280.78
+    // must not make it 2807.
+    const hadDecimal = !allowFloat && amountString.includes('.')
+    const s = (hadDecimal ? str.split('.')[0] : str).replace(bannedChars, '')
     if (s !== amountString) {
       setAmountString(s)
       const amount = parse(s)
@@ -115,6 +119,7 @@ export function AmountInput(
             } else if (e.key === 'ArrowDown') {
               onChangeAmount(Math.max(0, (amount ?? 0) - 5))
             }
+            props.onKeyDown?.(e)
           }}
           min={allowFloat ? 0 : 1}
         />
