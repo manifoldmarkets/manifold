@@ -1,5 +1,6 @@
 import { PrivateUser, User } from 'common/user'
 
+import { useRouter } from 'next/router'
 import { ReactNode, useCallback, useState } from 'react'
 import toast from 'react-hot-toast'
 import { Button } from 'web/components/buttons/button'
@@ -51,6 +52,7 @@ export const EditProfile = (props: {
 }) => {
   const { privateUser } = props.auth
   const user = useUser() ?? props.auth.user
+  const router = useRouter()
   const [avatarUrl, setAvatarUrl] = useState(user.avatarUrl || '')
   const [avatarLoading, setAvatarLoading] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -91,8 +93,26 @@ export const EditProfile = (props: {
     if (Object.keys(updates).length > 0) {
       setLoading(true)
       try {
-        await api('me/update', updates)
+        const saved = await api('me/update', updates)
         toast.success('Profile updated successfully')
+        // The server drops accents, spaces and symbols from a username, and cuts
+        // long names: show what was really saved.
+        updateUserState({ name: saved.name, username: saved.username })
+        // A profile's address is its username, so the old one stops working.
+        if (
+          saved.username !== user.username &&
+          router.query.username === user.username
+        ) {
+          // Shallow, as a "no such user" page may be cached for the new address.
+          router.replace(
+            {
+              pathname: router.pathname,
+              query: { ...router.query, username: saved.username },
+            },
+            undefined,
+            { shallow: true }
+          )
+        }
       } catch (e: any) {
         // Show the specific error message from the API if available
         const errorMessage = e?.message || 'Failed to update profile'
@@ -208,6 +228,7 @@ export const EditProfile = (props: {
           disabled={loadingName}
           type="text"
           placeholder="Display name"
+          maxLength={30}
           value={name}
           onChange={(e) => updateUserState({ name: e.target.value || '' })}
           className="w-full sm:w-96"
@@ -230,6 +251,7 @@ export const EditProfile = (props: {
           disabled={loadingUsername}
           type="text"
           placeholder="Username"
+          maxLength={25}
           value={username}
           onChange={(e) => updateUserState({ username: e.target.value || '' })}
           className="w-full sm:w-96"
