@@ -729,6 +729,7 @@ const LiveTradeFilters = (props: {
             })
           }}
           size="sm"
+          ariaLabel="Hide API trades"
         />
       </Row>
     </Row>

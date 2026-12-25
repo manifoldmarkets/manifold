@@ -138,6 +138,7 @@ export function CreatePostForm(props: {
                       colorMode="warning"
                       on={isAnnouncement}
                       setOn={setIsAnnouncement}
+                      ariaLabel="Announcement (sends a notification to all users)"
                     />
                     <span
                       className={clsx(
@@ -150,7 +151,11 @@ export function CreatePostForm(props: {
                     <ModActionTag admin />
                   </Row>
                   <Row className="items-center gap-2 px-1 py-2">
-                    <ShortToggle on={isChangeLog} setOn={setIsChangeLog} />
+                    <ShortToggle
+                      on={isChangeLog}
+                      setOn={setIsChangeLog}
+                      ariaLabel="Changelog"
+                    />
                     <span className="mb-1">
                       Changelog (shows up on the{' '}
                       <Link
@@ -169,6 +174,7 @@ export function CreatePostForm(props: {
                 <ShortToggle
                   on={postVisibility === 'public'}
                   setOn={(on) => setPostVisibility(on ? 'public' : 'unlisted')}
+                  ariaLabel="Publicly listed"
                 />
                 <span className="mb-1">
                   Publicly listed{' '}
