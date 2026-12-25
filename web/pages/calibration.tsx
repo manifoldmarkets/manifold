@@ -318,9 +318,9 @@ function CalibrationCard(props: {
             <div className="border-ink-100 dark:border-ink-200 bg-canvas-50 rounded-lg border p-4">
               <ol className="text-ink-600 space-y-3 text-sm leading-relaxed">
                 <MethodologyStep number={1}>
-                  Every hour we sample {formatPct(SAMPLING_P)} of all past
-                  trades on resolved binary questions with {TRADER_THRESHOLD} or
-                  more traders. Current sample size:{' '}
+                  Every day we sample {formatPct(SAMPLING_P)} of all past trades
+                  on resolved binary questions with {TRADER_THRESHOLD} or more
+                  traders. Current sample size:{' '}
                   <span className="text-ink-800 font-semibold">
                     {formatLargeNumber(n)}
                   </span>{' '}
