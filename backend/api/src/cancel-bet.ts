@@ -14,7 +14,7 @@ export const cancelBet: APIHandler<'bet/cancel/:betId'> = async (
   const bet = await pg.oneOrNone(
     `select * from contract_bets where bet_id = $1`,
     [betId],
-    convertBet
+    (r) => (r ? convertBet(r) : null)
   )
   if (!bet) throw new APIError(404, 'Bet not found')
   if (bet.userId !== auth.uid)
