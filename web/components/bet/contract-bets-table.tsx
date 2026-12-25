@@ -117,7 +117,10 @@ export function ContractBetsTable(props: {
         <tbody>
           {isMultiNumber
             ? (expanded
-                ? groupedBets.slice(0, betsPerPage)
+                ? groupedBets.slice(
+                    page * betsPerPage,
+                    (page + 1) * betsPerPage
+                  )
                 : groupedBets.slice(0, unexpandedBetsPerPage)
               ).map((bets) => (
                 <MultiNumberBetRow
