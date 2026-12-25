@@ -270,9 +270,12 @@ export const UserPositionsTable = memo(
       )
       setMetricsCountsByAnswerId(allCounts)
     }
+    // `answers` is a new array on every trade, so count again only when the set
+    // of answers changes.
+    const answerIds = answers.map((a) => a.id).join()
     useEffect(() => {
       getAllAnswerPositionCounts()
-    }, [contract.id, contract.mechanism, answers, setTotalPositions]) // Added dependencies
+    }, [contract.id, contract.mechanism, answerIds, setTotalPositions])
 
     const positionsToDisplay = !contractMetricsOrderedByShares
       ? undefined
