@@ -53,17 +53,17 @@ export const insertPrivateMessage = async (
   visibility: ChatVisibility,
   pg: SupabaseDirectClient
 ) => {
-  const lastMessage = await pg.one(
-    `insert into private_user_messages (content, channel_id, user_id, visibility)
-    values ($1, $2, $3, $4) returning created_time`,
+  // One statement, so that both are saved or neither: the unread badge depends
+  // on the channel's time, so a message saved without it could go unnoticed.
+  await pg.none(
+    `with message as (
+      insert into private_user_messages (content, channel_id, user_id, visibility)
+      values ($1, $2, $3, $4) returning created_time
+    )
+    update private_user_message_channels
+    set last_updated_time = (select created_time from message) where id = $2`,
     [content, channelId, userId, visibility]
   )
-  await pg
-    .none(
-      `update private_user_message_channels set last_updated_time = $1 where id = $2`,
-      [lastMessage.created_time, channelId]
-    )
-    .catch(logAfterSending('update the channel', channelId))
 }
 
 export const addUsersToPrivateMessageChannel = async (

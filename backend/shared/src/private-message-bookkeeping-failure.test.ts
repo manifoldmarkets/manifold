@@ -18,7 +18,6 @@ import { log } from './utils'
 import { broadcast } from './websockets/server'
 
 const INSERT = 'insert into private_user_messages'
-const TOUCH_CHANNEL = 'update private_user_message_channels'
 const MARK_JOINED = "set status = 'joined'"
 const OTHER_MEMBERS = 'the other members'
 
@@ -33,7 +32,6 @@ const send = async (failing?: string) => {
     oneOrNone: query({}),
     // Two other members, so nobody is sent a push.
     manyOrNone: query([{ user_id: 'ann' }, { user_id: 'bob' }]),
-    one: query({ created_time: 'now' }),
     none: query(null),
     map: async (sql: string) => {
       if (failing === OTHER_MEMBERS) throw new Error('database busy')
@@ -53,11 +51,8 @@ const told = () => jest.mocked(broadcast).mock.calls.map(([topic]) => topic)
 
 beforeEach(() => jest.clearAllMocks())
 
-it.each([
-  ['the channel update', TOUCH_CHANNEL],
-  ['marking the sender as joined', MARK_JOINED],
-])('is sent, and everyone is told, when %s fails', async (_name, failing) => {
-  const { result, saves } = await send(failing)
+it('is sent, and everyone is told, when marking the sender as joined fails', async () => {
+  const { result, saves } = await send(MARK_JOINED)
 
   expect(result).toMatchObject({ status: 'success' })
   expect(saves).toBe(1)
@@ -79,6 +74,7 @@ it('is sent when the other members cannot be read', async () => {
 })
 
 it('still reports a message that was not saved', async () => {
+  // The conversation's time is part of the same statement.
   const { result } = await send(INSERT)
 
   expect(result).toEqual(new Error('database busy'))
