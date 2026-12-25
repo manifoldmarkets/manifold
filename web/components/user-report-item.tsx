@@ -22,6 +22,7 @@ export default function UserReportItem(props: {
   report: LiteReport
   bannedIds: string[]
   onBan: (userId: string) => void
+  onDismiss: (reportId: string) => void
 }) {
   const {
     slug,
@@ -36,10 +37,9 @@ export default function UserReportItem(props: {
     reasonsDescription,
     id: reportId,
   } = props.report
-  const { bannedIds, onBan } = props
+  const { bannedIds, onBan, onDismiss } = props
   const isBanned = owner.isBannedFromPosting || bannedIds.includes(owner.id)
   const [showContent, setShowContent] = useState(!isBanned)
-  const [isDismissedLocal, setIsDismissedLocal] = useState(false)
   const isMod = useAdminOrMod()
 
   useEffect(() => {
@@ -54,13 +54,11 @@ export default function UserReportItem(props: {
         success: 'Report dismissed',
         error: 'Failed to dismiss report',
       })
-      setIsDismissedLocal(true)
+      onDismiss(reportId)
     } catch (e) {
       console.error('Error dismissing report:', e)
     }
   }
-
-  if (isDismissedLocal) return null
 
   return (
     <div className="bg-canvas-50 my-4 rounded-lg p-4">
