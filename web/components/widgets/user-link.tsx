@@ -58,14 +58,20 @@ export function UserAvatarAndBadge(props: {
   noLink?: boolean
   className?: string
   short?: boolean
+  fitWidth?: boolean
   displayContext?: DisplayContext
 }) {
-  const { noLink, className, short, displayContext } = props
+  const { noLink, className, short, fitWidth, displayContext } = props
   const user = useDisplayUserById(props.user.id) ?? props.user
   const { username, avatarUrl } = user
   return (
-    <UserHovercard userId={user.id}>
-      <Row className={clsx('items-center gap-2', className)}>
+    <UserHovercard
+      userId={user.id}
+      className={fitWidth ? 'max-w-full' : undefined}
+    >
+      <Row
+        className={clsx('items-center gap-2', fitWidth && 'min-w-0', className)}
+      >
         <Avatar
           avatarUrl={avatarUrl}
           username={username}
@@ -80,6 +86,7 @@ export function UserAvatarAndBadge(props: {
         />
         <UserLink
           short={short}
+          fitWidth={fitWidth}
           user={user}
           noLink={noLink}
           displayContext={displayContext}
@@ -133,6 +140,8 @@ export function UserLink(props: {
   className?: string
   short?: boolean
   maxLength?: number
+  // Cut the name where the parent runs out of room, rather than at 200px.
+  fitWidth?: boolean
   noLink?: boolean
   hideBadge?: boolean
   marketCreator?: boolean
@@ -143,6 +152,7 @@ export function UserLink(props: {
     className,
     short,
     maxLength,
+    fitWidth,
     noLink,
     hideBadge,
     marketCreator,
@@ -160,8 +170,15 @@ export function UserLink(props: {
   const fresh = createdTime ? isFresh(createdTime) : false
   const shortName = short ? shortenName(name, maxLength) : name
   const children = (
-    <span className="inline-flex flex-row flex-nowrap items-center gap-1">
-      <span className="max-w-[200px] truncate">{shortName}</span>
+    <span
+      className={clsx(
+        'inline-flex flex-row flex-nowrap items-center gap-1',
+        fitWidth && 'min-w-0'
+      )}
+    >
+      <span className={clsx('truncate', !fitWidth && 'max-w-[200px]')}>
+        {shortName}
+      </span>
       {!hideBadge && (
         <UserBadge
           userId={id}
@@ -180,6 +197,7 @@ export function UserLink(props: {
       <div
         className={clsx(
           'inline-flex flex-row flex-nowrap items-center gap-1',
+          fitWidth && 'min-w-0',
           className
         )}
       >
@@ -193,6 +211,7 @@ export function UserLink(props: {
       className={clsx(
         linkClass,
         'inline-flex flex-row flex-nowrap items-center gap-1',
+        fitWidth && 'min-w-0',
         className
       )}
       onClick={(e) => e.stopPropagation()}
