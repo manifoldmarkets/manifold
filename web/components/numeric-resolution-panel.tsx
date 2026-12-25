@@ -112,7 +112,7 @@ export function NumericResolutionPanel(props: {
       <Spacer h={4} />
 
       <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-sm">
+        <div className="flex flex-col items-start gap-2 text-sm sm:flex-row sm:items-center">
           {
             outcomeMode === 'CANCEL' ? (
               <>Cancel all trades and return mana back to {BETTORS}.</>
