@@ -1,23 +1,30 @@
 import { LinkPreview } from 'common/link-preview'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useDebouncedEffect } from 'web/hooks/use-debounced-effect'
 import { api } from 'web/lib/api/api'
 import { safeLocalStorage } from 'web/lib/util/local'
 
+/** Undefined while it loads, null if there is no preview for this address. */
 export const useLinkPreview = (url: string, initial?: LinkPreview) => {
-  const [preview, setPreview] = useState(initial)
+  const [loaded, setLoaded] = useState<{
+    url: string
+    preview: LinkPreview | null
+  }>()
+  const latestUrl = useRef(url)
+  latestUrl.current = url
   useDebouncedEffect(
     () => {
-      if (url) {
-        cachedLinkPreview(url.trim()).then((p) => setPreview(p))
-      } else {
-        setPreview(undefined)
-      }
+      if (!url) return
+      cachedLinkPreview(url.trim()).then((preview) => {
+        if (latestUrl.current === url)
+          setLoaded({ url, preview: preview ?? null })
+      })
     },
     100,
     [url]
   )
-  return preview
+  if (loaded?.url !== url) return initial
+  return loaded.preview ?? initial ?? null
 }
 
 export const cachedLinkPreview = async (url: string) => {
