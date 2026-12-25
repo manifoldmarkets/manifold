@@ -26,7 +26,7 @@ import {
   ArrowDownIcon,
   PaperAirplaneIcon,
 } from '@heroicons/react/outline'
-import { User } from 'web/lib/firebase/users'
+import { firebaseLogin, User } from 'web/lib/firebase/users'
 import { Avatar } from 'web/components/widgets/avatar'
 import { formatSpice, formatWithToken } from 'common/util/format'
 import { Linkify } from 'web/components/widgets/linkify'
@@ -87,6 +87,7 @@ export const PaymentsContent = (props: {
 }) => {
   const { payments, forUser, refresh } = props
   const user = useUser()
+  const qrUser = forUser ?? user
   const users = useUsers(
     uniq(payments.map((payment) => [payment.fromId, payment.toId]).flat())
   )
@@ -112,19 +113,24 @@ export const PaymentsContent = (props: {
       {/* Action Buttons */}
       <Row className="mb-6 gap-3">
         <button
-          onClick={() => setShowPayModal(true)}
+          onClick={() =>
+            user === null ? firebaseLogin() : setShowPayModal(true)
+          }
           className="bg-primary-500 hover:bg-primary-600 active:bg-primary-700 flex items-center gap-2 rounded-lg px-5 py-2.5 font-medium text-white shadow-sm transition-all hover:shadow-md"
         >
           <PaperAirplaneIcon className="h-4 w-4 rotate-45" />
           Send
         </button>
-        <button
-          onClick={() => setShowQRModal(true)}
-          className="border-ink-200 dark:border-ink-300 bg-canvas-0 hover:bg-canvas-50 text-ink-700 flex items-center gap-2 rounded-lg border px-5 py-2.5 font-medium shadow-sm transition-all hover:shadow-md"
-        >
-          <QrcodeIcon className="h-4 w-4" />
-          {user && user.id === forUser?.id ? 'Receive' : 'QR Code'}
-        </button>
+        {/* Signed out, there's a code to show only on someone's profile. */}
+        {qrUser !== null && (
+          <button
+            onClick={() => setShowQRModal(true)}
+            className="border-ink-200 dark:border-ink-300 bg-canvas-0 hover:bg-canvas-50 text-ink-700 flex items-center gap-2 rounded-lg border px-5 py-2.5 font-medium shadow-sm transition-all hover:shadow-md"
+          >
+            <QrcodeIcon className="h-4 w-4" />
+            {user && user.id === forUser?.id ? 'Receive' : 'QR Code'}
+          </button>
+        )}
       </Row>
 
       {/* Payments List */}
@@ -138,30 +144,20 @@ export const PaymentsContent = (props: {
         />
       )}
 
-      {user && (
-        <>
-          {router.isReady && (
-            <PaymentsModal
-              toUser={
-                forUser
-                  ? forUser.id === user.id
-                    ? undefined
-                    : forUser
-                  : undefined
-              }
-              fromUser={user}
-              show={showPayModal}
-              setShow={setShowPayModal}
-              defaultMessage={defaultMessage}
-              defaultAmount={typeof a === 'string' ? parseInt(a) : undefined}
-            />
-          )}
-          <QRModal
-            user={forUser ?? user}
-            show={showQRModal}
-            setShow={setShowQRModal}
-          />
-        </>
+      {user && router.isReady && (
+        <PaymentsModal
+          toUser={
+            forUser ? (forUser.id === user.id ? undefined : forUser) : undefined
+          }
+          fromUser={user}
+          show={showPayModal}
+          setShow={setShowPayModal}
+          defaultMessage={defaultMessage}
+          defaultAmount={typeof a === 'string' ? parseInt(a) : undefined}
+        />
+      )}
+      {qrUser && (
+        <QRModal user={qrUser} show={showQRModal} setShow={setShowQRModal} />
       )}
     </Col>
   )
@@ -552,7 +548,7 @@ export const QRModal = (props: {
         <div className="from-primary-600 to-primary-500 bg-gradient-to-r px-6 py-5">
           <h2 className="text-lg font-semibold text-white">Receive Mana</h2>
           <p className="text-sm text-white/70">
-            Share this QR code to receive mana from {user.name}
+            Anyone who scans this code can send mana to {user.name}
           </p>
         </div>
 
