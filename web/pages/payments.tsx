@@ -532,12 +532,12 @@ export const PaymentsModal = (props: {
                 setShow(false)
                 onSuccess?.(amount)
               } catch (e) {
-                // Anything else means the answer never came, not that the send
-                // failed.
+                // Only a refusal means that nothing was sent. The API can also
+                // break (500), or its answer get lost, after the mana has moved.
                 setError(
-                  e instanceof APIError
+                  e instanceof APIError && e.code !== 500
                     ? e.message
-                    : 'We got no answer. The mana may have been sent, so check your payments before you try again.'
+                    : 'Something went wrong. The mana may have been sent, so check your payments before you try again.'
                 )
                 console.error(e)
               }
