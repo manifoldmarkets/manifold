@@ -43,8 +43,7 @@ export const deleteSpamComments: APIHandler<'delete-spam-comments'> = async (
 
   // Revalidate affected contracts (don't await, do in background)
   return {
-    success: true,
-    deletedCount: commentIds.length,
+    result: { success: true, deletedCount: commentIds.length },
     continue: async () => {
       for (const contract of affectedContracts) {
         try {

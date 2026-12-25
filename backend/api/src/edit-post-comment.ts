@@ -119,7 +119,7 @@ export const updatePostComment: APIHandler<'update-post-comment'> = async (
   if (!updatedComment) throw new APIError(500, 'Failed to update comment')
 
   return {
-    comment: updatedComment,
+    result: { comment: updatedComment },
     continue: async () => {
       await revalidatePost(post!)
     },
