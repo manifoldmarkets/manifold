@@ -36,6 +36,15 @@ export function MarketContext(props: { contractId: string }) {
       <Row className="w-full items-center justify-between">
         <span className="font-semibold">Market context</span>
         <Button
+          aria-label={
+            loading
+              ? undefined
+              : expanded
+              ? 'Hide market context'
+              : context
+              ? 'Show market context'
+              : undefined
+          }
           loading={loading}
           disabled={loading}
           color="gray-white"

@@ -159,6 +159,7 @@ export function SearchCreateAnswerPanel(props: {
             >
               {text && (
                 <button
+                  aria-label="Clear text"
                   className={clsx('group h-full')}
                   onMouseDown={(e) => e.preventDefault()}
                   onTouchStart={(e) => e.preventDefault()}

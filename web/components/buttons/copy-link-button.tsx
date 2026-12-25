@@ -70,6 +70,7 @@ export function CopyLinkOrShareButton(props: {
       placement="bottom"
     >
       <Button
+        aria-label={children ? undefined : tooltip ?? 'Copy link'}
         onClick={onClick}
         className={className}
         disabled={!url}

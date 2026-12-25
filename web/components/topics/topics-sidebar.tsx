@@ -167,6 +167,7 @@ const TopicRow = (props: {
       {/* Only mods can remove parent/subtopics */}
       {onRemove && (
         <IconButton
+          aria-label={`Remove ${topic.name}`}
           onClick={(e) => {
             e.stopPropagation()
             e.preventDefault()
