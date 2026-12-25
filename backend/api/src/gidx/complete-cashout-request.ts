@@ -147,21 +147,27 @@ const debitCoins = async (
     }
     return cash
   })
-  const balanceAfter = await pg.one(
-    `select cash_balance from users where id = $1`,
-    [userId],
-    (r) => r.cash_balance
-  )
-  const expectedBalance = cash - manaCashAmount
-  log(
-    'Double checking cash balance after txn',
-    balanceAfter,
-    'should be',
-    expectedBalance
-  )
-  if (!floatingEqual(expectedBalance, balanceAfter)) {
-    log.error(
-      'Cash balance after txn does not match expected. Admin should take a look.'
+  // The cash is debited and the request is filed. An error from here on would
+  // ask the user to try again, and that would do both twice.
+  try {
+    const balanceAfter = await pg.one(
+      `select cash_balance from users where id = $1`,
+      [userId],
+      (r) => r.cash_balance
     )
+    const expectedBalance = cash - manaCashAmount
+    log(
+      'Double checking cash balance after txn',
+      balanceAfter,
+      'should be',
+      expectedBalance
+    )
+    if (!floatingEqual(expectedBalance, balanceAfter)) {
+      log.error(
+        'Cash balance after txn does not match expected. Admin should take a look.'
+      )
+    }
+  } catch (error) {
+    log.error('Failed to double check a cash balance', { userId, error })
   }
 }
