@@ -216,7 +216,8 @@ export default function PostPage(props: {
       <Col className="mx-auto w-full max-w-2xl px-4 py-4 ">
         {!editing && (
           <Col>
-            <Row>
+            {/* BackButton only renders after hydration: hold its height. */}
+            <Row className="h-9">
               <BackButton />
             </Row>
             <Col className="border-canvas-50 pt-4">
