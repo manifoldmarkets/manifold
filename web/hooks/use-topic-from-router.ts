@@ -10,11 +10,16 @@ export const useTopicFromRouter = (topicSlug: string | undefined) => {
       'categoryFromRouter'
     )
   useEffect(() => {
+    // An answer for the previous topic can come back after this one's.
+    let stale = false
     if (topicSlug)
-      getGroupFromSlug(topicSlug).then((g) =>
-        setCategoryFromRouter(g ?? undefined)
-      )
+      getGroupFromSlug(topicSlug).then((g) => {
+        if (!stale) setCategoryFromRouter(g ?? undefined)
+      })
     else setCategoryFromRouter(undefined)
+    return () => {
+      stale = true
+    }
   }, [topicSlug])
   return categoryFromRouter
 }
