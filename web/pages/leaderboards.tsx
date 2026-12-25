@@ -241,7 +241,7 @@ export default function Leaderboards() {
                   key={t.value}
                   onClick={() => setType(t.value)}
                   className={clsx(
-                    'shrink-0 border-b-2 px-4 py-2 text-sm font-medium transition-colors',
+                    'shrink-0 border-b-2 px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-offset-[-2px]',
                     isSelected
                       ? 'border-primary-500 text-primary-600'
                       : 'text-ink-500 hover:text-ink-700 border-transparent'
