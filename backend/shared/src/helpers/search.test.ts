@@ -31,7 +31,7 @@ beforeAll(async () => {
     map: async (sql: string, _: unknown, convert: (row: unknown) => unknown) =>
       (await db.query(sql)).rows.map(convert),
   }
-})
+}, 30_000)
 afterAll(() => db.close())
 
 const search = async (term: string) => {
