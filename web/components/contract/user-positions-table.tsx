@@ -621,7 +621,7 @@ const BinaryUserPositionsTable = memo(
             <LoadingResults placeholderCount={numPlaceholders} />
           ) : (
             <Row className={'gap-1'}>
-              <Col className={'w-1/2'}>
+              <Col className={'w-1/2 min-w-0'}>
                 <Row className={'justify-between p-2'}>
                   {sortBy === 'profit' ? (
                     <span>Profit</span>
@@ -674,7 +674,7 @@ const BinaryUserPositionsTable = memo(
                   )
                 })}
               </Col>
-              <Col className={'w-1/2'}>
+              <Col className={'w-1/2 min-w-0'}>
                 <Row className={'justify-between p-2'}>
                   {sortBy === 'profit' ? (
                     <span>Loss</span>
@@ -817,7 +817,7 @@ const PositionRow = memo(function PositionRow(props: {
           }
         }}
       >
-        <div onClick={(e) => e.stopPropagation()}>
+        <div className="min-w-0" onClick={(e) => e.stopPropagation()}>
           <Row
             className={clsx(
               'max-w-[7rem] shrink items-center gap-2 overflow-hidden sm:max-w-none'
