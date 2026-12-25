@@ -55,8 +55,8 @@ export default function SitemapPage() {
         <div className="mb-8">
           <ManifoldLogo className="mb-4 flex sm:hidden" />
           <Row className="items-center gap-3">
-            <div className="bg-primary-100 dark:bg-primary-900/50 rounded-xl p-2.5">
-              <MapIcon className="text-primary-600 dark:text-primary-400 h-6 w-6" />
+            <div className="bg-primary-100 rounded-xl p-2.5">
+              <MapIcon className="text-primary-600 h-6 w-6" />
             </div>
             <div>
               <h1 className="text-ink-900 text-2xl font-bold sm:text-3xl">
@@ -321,16 +321,16 @@ function SitemapLink(props: {
       rel={external ? 'noopener noreferrer' : undefined}
       className={clsx(
         'bg-canvas-0 border-ink-200 group relative flex items-start gap-3 rounded-xl border p-4 shadow-sm transition-all',
-        'hover:border-primary-300 hover:bg-primary-50/50 dark:hover:bg-primary-950/20 hover:shadow-md',
+        'hover:border-primary-300 hover:bg-primary-50/50 hover:shadow-md',
         'dark:border-ink-300'
       )}
     >
-      <div className="bg-ink-100 group-hover:bg-primary-100 dark:bg-ink-800 dark:group-hover:bg-primary-900/50 flex-shrink-0 rounded-lg p-2 transition-colors">
-        <Icon className="text-ink-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 h-5 w-5 transition-colors" />
+      <div className="bg-ink-100 group-hover:bg-primary-100 flex-shrink-0 rounded-lg p-2 transition-colors">
+        <Icon className="text-ink-500 group-hover:text-primary-600 h-5 w-5 transition-colors" />
       </div>
       <div className="min-w-0 flex-1">
         <Row className="items-center gap-1.5">
-          <span className="text-ink-900 group-hover:text-primary-700 dark:group-hover:text-primary-400 font-medium transition-colors">
+          <span className="text-ink-900 group-hover:text-primary-700 font-medium transition-colors">
             {title}
           </span>
           {external && (
