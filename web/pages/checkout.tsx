@@ -256,7 +256,7 @@ function CheckoutContent() {
     ? offers.dismissedNextRedeemableOfferId
     : offers.nextRedeemableOfferId
 
-  // False once the buyer leaves the page or turns to the card dialog.
+  // False once the buyer leaves the page or turns to paying by card.
   const stillWantsCrypto = useRef(false)
   useEffect(() => {
     stillWantsCrypto.current = !creditCardModalOpen
@@ -267,6 +267,8 @@ function CheckoutContent() {
 
   const handleBuyManaClick = async (offerId?: string) => {
     if (!canPay) return
+    // The Back button can bring the page back as it was left for the card page.
+    stillWantsCrypto.current = true
 
     setSessionState({ status: 'creating' })
 
@@ -333,6 +335,7 @@ function CheckoutContent() {
     form.method = 'POST'
     form.action = action
     document.body.appendChild(form)
+    stillWantsCrypto.current = false
     form.submit()
   }
 
