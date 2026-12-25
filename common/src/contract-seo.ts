@@ -2,9 +2,14 @@ import { formatOraclePrice } from './perps/oracle-display'
 import { Contract, MultiContract } from './contract'
 import { getFormattedMappedValue } from './pseudo-numeric'
 import { getAnswerProbability, getDisplayProbability } from './calculate'
+import { buildArray } from './util/array'
 import { richTextToString } from './util/parse'
 import { formatMoneyNumberUSLocale, formatPercent } from './util/format'
-import { getFormattedNumberExpectedValue } from 'common/number'
+import {
+  answerToRange,
+  formatNumberExpectedValue,
+  getFormattedNumberExpectedValue,
+} from 'common/number'
 import { Answer, sortAnswers } from './answer'
 import { getFormattedExpectedValue } from './multi-numeric'
 import { getFormattedExpectedDate } from './multi-date'
@@ -165,7 +170,7 @@ export function getSeoDescription(contract: Contract) {
         ? `Perpetual market settled at ${perpPrice}. `
         : `Perpetual market. Oracle price: ${perpPrice}. `
       : resolution
-      ? `Resolved ${getResolvedValue(contract) || resolution}. `
+      ? buildArray('Resolved', getResolutionText(contract)).join(' ') + '. '
       : contract.outcomeType === 'BINARY'
       ? `${formatPercent(getDisplayProbability(contract))} chance. `
       : contract.outcomeType === 'PSEUDO_NUMERIC'
@@ -197,20 +202,42 @@ function getFormattedPerpPrice(contract: Contract) {
   )
 }
 
-function getResolvedValue(contract: Contract) {
-  if (contract.resolution === 'MKT') {
-    if (
-      contract.outcomeType === 'BINARY' &&
-      contract.resolutionProbability != undefined
-    ) {
-      return formatPercent(contract.resolutionProbability)
-    }
-    if (
-      contract.outcomeType === 'PSEUDO_NUMERIC' &&
-      contract.resolutionValue != undefined
-    ) {
-      return contract.resolutionValue
-    }
+// What the market page shows after "Resolved". Undefined when there is no one
+// result to name, as when each answer resolved on its own.
+function getResolutionText(contract: Contract) {
+  const { resolution } = contract
+  if (resolution === 'CANCEL') return 'N/A'
+
+  if (contract.outcomeType === 'BINARY') {
+    return resolution === 'MKT'
+      ? `as ${formatPercent(getDisplayProbability(contract))}`
+      : resolution
   }
-  return null
+  if (contract.outcomeType === 'PSEUDO_NUMERIC') {
+    return (
+      contract.resolutionValue?.toString() ??
+      getFormattedMappedValue(contract, getDisplayProbability(contract))
+    )
+  }
+  if (!('answers' in contract)) return undefined
+
+  // A market resolved to one answer has that answer's id as its resolution
+  const { resolutions } = contract
+  const winners = (contract.answers as Answer[]).filter(
+    (a) => a.id === resolution || resolutions?.[a.id]
+  )
+  if (contract.outcomeType === 'NUMBER' && winners.length > 0) {
+    const bounds = winners.flatMap(answerToRange)
+    const [low, high] = [Math.min(...bounds), Math.max(...bounds)].map((b) =>
+      formatNumberExpectedValue(b, contract)
+    )
+    return `${low}-${high}`
+  }
+  if (winners.length === 1) return truncateAnswerText(winners[0].text)
+  if (contract.outcomeType === 'MULTI_NUMERIC') {
+    const approx = contract.shouldAnswersSumToOne ? '' : '~'
+    return approx + getFormattedExpectedValue(contract)
+  }
+  if (contract.outcomeType === 'DATE') return getFormattedExpectedDate(contract)
+  return winners.length > 1 ? 'to multiple answers' : undefined
 }
