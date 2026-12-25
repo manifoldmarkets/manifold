@@ -170,7 +170,8 @@ d('cpmm-multi-2 sell-path domain probe (general p)', () => {
           undefined,
           noBets,
           noBalances,
-          noFees
+          noFees,
+          'cpmm-multi-2'
         )
         const after = applySale(answers, toSell.id, res)
         const stats = domainStats(answers, after)
@@ -240,7 +241,8 @@ d('cpmm-multi-2 sell-path domain probe (general p)', () => {
           undefined,
           noBets,
           noBalances,
-          noFees
+          noFees,
+          'cpmm-multi-2'
         )
         const after = applySale(answers, toSell.id, res)
         const stats = domainStats(answers, after)
@@ -383,7 +385,8 @@ d('cpmm-multi-2 sell-path domain probe (general p)', () => {
         undefined,
         noBets,
         noBalances,
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
 
       const first = calculateCpmmMultiSumsToOneSale(
@@ -394,7 +397,8 @@ d('cpmm-multi-2 sell-path domain probe (general p)', () => {
         undefined,
         noBets,
         noBalances,
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       const mid = applySale(answers, toSell.id, first)
       const second = calculateCpmmMultiSumsToOneSale(
@@ -405,7 +409,8 @@ d('cpmm-multi-2 sell-path domain probe (general p)', () => {
         undefined,
         noBets,
         noBalances,
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       const afterOnce = applySale(answers, toSell.id, once)
       const afterTwice = applySale(mid, mid[2].id, second)
@@ -477,7 +482,8 @@ d('cpmm-multi-2 sell-path domain probe (general p)', () => {
         undefined,
         noBets,
         noBalances,
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       const after = applySale(answers, toSell.id, res)
       const stats = domainStats(answers, after)
@@ -628,7 +634,8 @@ d('cpmm-multi-2 sell-path domain probe (general p)', () => {
           undefined,
           noBets,
           noBalances,
-          noFees
+          noFees,
+          'cpmm-multi-2'
         )
       } catch (e) {
         threw = (e as Error).message
@@ -742,7 +749,8 @@ d('cpmm-multi-2 sell-path domain probe (general p)', () => {
         undefined,
         noBets,
         noBalances,
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       const spent = sumBy(buy.newBetResult.takers, 'amount')
       const shares = sumBy(buy.newBetResult.takers, 'shares')
@@ -769,7 +777,8 @@ d('cpmm-multi-2 sell-path domain probe (general p)', () => {
         undefined,
         noBets,
         noBalances,
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       const after = applySale(mid, mid[3].id, sell)
       const stats = domainStats(answers, after)
@@ -828,7 +837,8 @@ d('cpmm-multi-2 sell-path domain probe (general p)', () => {
         undefined,
         noBets,
         noBalances,
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       const v1res = calculateCpmmMultiSumsToOneSale(
         answersV1math,
@@ -838,7 +848,8 @@ d('cpmm-multi-2 sell-path domain probe (general p)', () => {
         undefined,
         noBets,
         noBalances,
-        noFees
+        noFees,
+        'cpmm-multi-1'
       )
 
       // Evaluate the v1-math result under the TRUE per-answer p

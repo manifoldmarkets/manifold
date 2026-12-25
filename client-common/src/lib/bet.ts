@@ -67,6 +67,9 @@ export const getLimitBetReturns = (
   let calculationError: string | undefined = undefined
   try {
     if (arbitrageProps) {
+      // Linked answers are only on multiple choice markets.
+      if (!isMultiCpmm(contract))
+        throw new Error('Linked answers on a market without answers')
       const { answers, answerToBuy } = arbitrageProps
       const { newBetResult, otherBetResults } = calculateCpmmMultiArbitrageBet(
         answers,
@@ -76,7 +79,8 @@ export const getLimitBetReturns = (
         limitProb,
         unfilledBets,
         balanceByUserId,
-        cpmmState.collectedFees
+        cpmmState.collectedFees,
+        contract.mechanism
       )
       amount = sumBy(newBetResult.takers, 'amount')
       shares = sumBy(newBetResult.takers, 'shares')

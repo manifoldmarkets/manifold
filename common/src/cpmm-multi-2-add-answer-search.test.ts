@@ -1202,7 +1202,8 @@ describe('addAnswerToCpmmMulti2Pools on markets as trading leaves them', () => {
               undefined,
               [],
               {},
-              noFees
+              noFees,
+              'cpmm-multi-2'
             )
           )
           const shares = sumBy(newBetResult.takers, 'shares')
@@ -1224,7 +1225,8 @@ describe('addAnswerToCpmmMulti2Pools on markets as trading leaves them', () => {
               undefined,
               [],
               {},
-              noFees
+              noFees,
+              'cpmm-multi-2'
             )
           )
           take([newBetResult, ...otherBetResults], answers[i].id)

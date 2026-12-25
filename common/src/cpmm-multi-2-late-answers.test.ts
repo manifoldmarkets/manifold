@@ -128,7 +128,8 @@ const buy = (
     undefined,
     orders,
     {},
-    noFees
+    noFees,
+    'cpmm-multi-2'
   )
   const legs = [newBetResult, ...otherBetResults]
   return {
@@ -268,7 +269,8 @@ describe('cpmm-multi-2 multi-sell beside an answer bought up to 99%', () => {
         undefined,
         [],
         {},
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
       const pools = poolsAfterTrade(id, newBetResult, otherBetResults)
       answers = answers.map((a) => ({
@@ -322,7 +324,8 @@ describe('cpmm-multi-2 multi-sell beside an answer bought up to 99%', () => {
         undefined,
         [],
         {},
-        noFees
+        noFees,
+        'cpmm-multi-2'
       )
     const salePools = poolsAfterTrade(newest.id, newBetResult, otherBetResults)
     expect(Math.abs(sumAfter(answers, salePools) - 1)).toBeLessThan(1e-9)
@@ -341,7 +344,8 @@ describe('cpmm-multi-2 multi-sell beside an answer bought up to 99%', () => {
       undefined,
       [],
       {},
-      noFees
+      noFees,
+      'cpmm-multi-2'
     )
     const bought = poolsAfterTrade(newest.id, newBetResult, otherBetResults)
     answers = answers.map((a) => ({
