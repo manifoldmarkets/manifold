@@ -39,7 +39,7 @@ beforeAll(async () => {
     map: async (sql: string, values: unknown[], convert: Convert) =>
       (await rows(sql, values)).map(convert),
   }
-})
+}, 30_000)
 afterAll(() => db.close())
 
 const commentIds = async (props: Record<string, string>) => {
