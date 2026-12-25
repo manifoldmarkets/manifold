@@ -95,6 +95,11 @@ const ChangeBannerModal = (props: {
 
   const src = contract.coverImageUrl
 
+  const removeMutation = useMutation(
+    () => updateMarket({ contractId: contract.id, coverImageUrl: null as any }),
+    { onError: showError }
+  )
+
   return (
     <Modal open={open} setOpen={setOpen} size="xl" className="!m-0">
       <div className="flex flex-col items-center gap-2">
@@ -117,12 +122,8 @@ const ChangeBannerModal = (props: {
                 </ChangeCoverImageButton>
                 <Button
                   color={adminAction ? 'purple' : 'indigo'}
-                  onClick={() =>
-                    updateMarket({
-                      contractId: contract.id,
-                      coverImageUrl: null as any,
-                    })
-                  }
+                  loading={removeMutation.isLoading}
+                  onClick={() => removeMutation.mutate()}
                 >
                   {adminAction && <ModActionBadge admin className="mr-1" />}
                   Remove
@@ -159,14 +160,13 @@ const ChangeCoverImageButton = (props: {
   adminAction?: boolean
   children: string
 }) => {
-  const uploadMutation = useMutation(fileHandler, {
-    onSuccess(url) {
-      updateMarket({ contractId: props.contract.id, coverImageUrl: url })
+  const uploadMutation = useMutation(
+    async (files: File[]) => {
+      const url = await fileHandler(files)
+      await updateMarket({ contractId: props.contract.id, coverImageUrl: url })
     },
-    onError(error: any) {
-      toast.error(error.message ?? error)
-    },
-  })
+    { onError: showError }
+  )
 
   return (
     <FileUploadButton
@@ -180,6 +180,17 @@ const ChangeCoverImageButton = (props: {
       {props.adminAction && <ModActionBadge admin className="mr-1" />}
       {props.children}
     </FileUploadButton>
+  )
+}
+
+const showError = (error: any) => {
+  // A dropped connection throws a TypeError and an answer that isn't JSON a
+  // SyntaxError, both with a message only a developer understands.
+  const unclear = error instanceof TypeError || error instanceof SyntaxError
+  toast.error(
+    unclear
+      ? "Couldn't update the image. Please try again."
+      : error.message ?? error
   )
 }
 
