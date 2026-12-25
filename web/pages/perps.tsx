@@ -1899,10 +1899,11 @@ const Terminal = (props: {
   const cardRef = useRef<HTMLDivElement>(null)
   const bleed = useMobileBleed(cardRef)
   const { contract, refresh, refreshKey } = useLivePerpContract(props.contract)
-  const { positions, unsound: unsoundPositions } = usePerpPositions(
-    contract.id,
-    refreshKey
-  )
+  const {
+    positions,
+    unsound: unsoundPositions,
+    failed: positionsFailed,
+  } = usePerpPositions(contract.id, refreshKey)
   const oracleTradingPaused = useOracleTradingPaused(contract)
 
   const price = Number(contract.oraclePrice)
@@ -2099,6 +2100,7 @@ const Terminal = (props: {
         onAction={refresh}
         refreshKey={refreshKey}
         positions={positions}
+        positionsFailed={positionsFailed}
         oracleTradingPaused={oracleTradingPaused}
       />
       <MnxTradeCta contract={contract} location="perps hub cta" />
