@@ -1,5 +1,6 @@
 import { Ref, useEffect, useState } from 'react'
 import clsx from 'clsx'
+import { readableTextColor } from 'common/sports-team-colors'
 
 import { Button, SizeType } from './button'
 import { useIsVisible } from 'web/hooks/use-is-visible'
@@ -85,7 +86,12 @@ export function WarningConfirmationButton(props: {
         color={realColor}
         ref={betButtonRef as Ref<HTMLButtonElement>}
         className={clsx(ButtonClassName, 'disabled:bg-ink-200 text-white')}
-        style={{ backgroundColor: realColor === 'none' ? color : undefined }}
+        style={
+          realColor === 'none'
+            ? // An answer's own color can be too light for white text.
+              { backgroundColor: color, color: readableTextColor(color) }
+            : undefined
+        }
       >
         <span className={clsx(actionLabelClassName)}>{buttonText}</span>
       </Button>
