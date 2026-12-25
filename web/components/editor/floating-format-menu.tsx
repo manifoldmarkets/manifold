@@ -8,7 +8,7 @@ import { Editor } from '@tiptap/core'
 import { BubbleMenu } from '@tiptap/react'
 import clsx from 'clsx'
 import { getUrl } from 'common/util/parse'
-import { useState } from 'react'
+import { KeyboardEvent, useState } from 'react'
 import BoldIcon from 'web/lib/icons/bold-icon.svg'
 import ItalicIcon from 'web/lib/icons/italic-icon.svg'
 import TypeIcon from 'web/lib/icons/type-icon.svg'
@@ -32,6 +32,19 @@ export function FloatingFormatMenu(props: {
     if (href) {
       editor.chain().focus().extendMarkRange('link').setLink({ href }).run()
     }
+  }
+
+  // The editor can be in a form (a new post) or a dialog (editing a comment).
+  // Enter must not send the form, nor Escape close the dialog.
+  const onLinkKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter' && e.key !== 'Escape') return
+    // An input method is using the key. Safari says so only with code 229.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.key === 'Enter') setLink()
+    editor.commands.focus()
+    setUrl(null)
   }
 
   const unsetLink = () => editor.chain().focus().unsetLink().run()
@@ -108,6 +121,7 @@ export function FloatingFormatMenu(props: {
             className="h-5 border-0 bg-inherit text-sm !shadow-none !ring-0"
             placeholder="Type or paste a link"
             onChange={(e) => setUrl(e.target.value)}
+            onKeyDown={onLinkKeyDown}
           />
           <button
             type="button"
