@@ -11,7 +11,7 @@ import { TopicTag } from 'web/components/topics/topic-tag'
 import { useUser } from 'web/hooks/use-user'
 import { CreateTopicModal } from './create-topic-modal'
 import { PRIVACY_STATUS_ITEMS } from './topic-privacy-modal'
-import { useSearchGroups } from './topic-selector'
+import { TopicSearchFailed, useSearchGroups } from './topic-selector'
 import { MOD_ACTION_TEXT_CLASS, ModActionTag } from '../moderation/mod-action'
 
 export function ContractTopicsList(props: {
@@ -30,7 +30,8 @@ export function ContractTopicsList(props: {
   const [error, setError] = useState('')
   const [isCreatingTopic, setIsCreatingTopic] = useState(false)
 
-  const { query, setQuery, searchedGroups, loading } = useSearchGroups(true)
+  const { query, setQuery, searchedGroups, loading, failed, retry } =
+    useSearchGroups(true)
 
   const atMax = topics.length >= MAX_GROUPS_PER_MARKET
 
@@ -131,6 +132,8 @@ export function ContractTopicsList(props: {
                 <LoadingRow className="w-1/2" />
                 <LoadingRow className="w-3/4" />
               </>
+            ) : failed ? (
+              <TopicSearchFailed retry={retry} />
             ) : filteredGroups.length === 0 && query.length > 0 ? (
               <div className="text-ink-400 px-4 py-3 text-sm">
                 No matching topics found

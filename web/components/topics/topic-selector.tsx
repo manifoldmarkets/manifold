@@ -50,7 +50,7 @@ export function TopicSelector(props: {
   const [isCreatingNewGroup, setIsCreatingNewGroup] = useState(false)
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
 
-  const { query, setQuery, searchedGroups, loading } =
+  const { query, setQuery, searchedGroups, loading, failed, retry } =
     useSearchGroups(addingToContract)
 
   const handleSelectGroup = (group: Group | null | 'new') => {
@@ -155,6 +155,8 @@ export function TopicSelector(props: {
                   <LoadingOption className="w-1/2" />
                   <LoadingOption className="w-3/4" />
                 </>
+              ) : failed ? (
+                <TopicSearchFailed retry={retry} />
               ) : filteredGroups.length === 0 && !user ? (
                 <div className="text-ink-400 px-4 py-3 text-sm">
                   No topics found
@@ -227,30 +229,56 @@ const LoadingOption = (props: { className: string }) => (
   </div>
 )
 
+export const TopicSearchFailed = (props: { retry: () => void }) => (
+  <div role="alert" className="text-ink-600 px-4 py-3 text-sm">
+    Couldn't load topics.{' '}
+    <button
+      type="button"
+      className="text-primary-700"
+      // Stay in the search box: leaving it closes the list.
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={props.retry}
+    >
+      Try again
+    </button>
+  </div>
+)
+
 export const useSearchGroups = (addingToContract: boolean) => {
   const [query, setQuery] = useState('')
   const [searchedGroups, setSearchedGroups] = useState<LiteGroup[]>([])
   const [loading, setLoading] = useState(false)
+  const [failed, setFailed] = useState(false)
 
   const requestNumber = useRef(0)
 
-  useEffect(() => {
+  const search = () => {
     requestNumber.current++
     const requestId = requestNumber.current
     setSearchedGroups([])
+    setFailed(false)
     setLoading(true)
     searchGroups({
       term: query,
       limit: 10,
       addingToContract,
       type: 'lite',
-    }).then((result) => {
-      if (requestNumber.current === requestId) {
-        setSearchedGroups(uniqBy(result.lite, 'name'))
-        setLoading(false)
-      }
     })
-  }, [query])
+      .then((result) => {
+        if (requestNumber.current === requestId) {
+          setSearchedGroups(uniqBy(result.lite, 'name'))
+          setLoading(false)
+        }
+      })
+      .catch((e) => {
+        console.error(e)
+        if (requestNumber.current === requestId) {
+          setFailed(true)
+          setLoading(false)
+        }
+      })
+  }
+  useEffect(search, [query])
 
   return {
     query,
@@ -259,6 +287,8 @@ export const useSearchGroups = (addingToContract: boolean) => {
     setSearchedGroups,
     loading,
     setLoading,
+    failed,
+    retry: search,
   }
 }
 
