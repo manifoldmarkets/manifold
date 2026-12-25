@@ -24,7 +24,8 @@ export type apiWithoutAuth<P extends APIPath> = (
   options?: BaseApiCallOptions
 ) => Promise<APIResponse<P>>
 
-// Whether everyone who asks gets the same answer, by the endpoint's own policy.
+// Whether an answer can be shown to anyone who asks, by the endpoint's own
+// policy: publicly cached, and no sign-in needed.
 export const isSameForEveryone = (path: APIPath) => {
   const { authed, preferAuth, cache } = API[path] as {
     authed: boolean

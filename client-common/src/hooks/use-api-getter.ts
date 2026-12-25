@@ -8,7 +8,7 @@ import { BaseApiCallOptions } from 'common/util/api'
 const promiseCache: Record<string, Promise<unknown> | undefined> = {}
 // Answers by request, so a list that is mounted again, as after Back, has every
 // row's data from its first render. (The promises above can't be read during a
-// render.) Kept only for endpoints that answer everyone the same.
+// render.) Kept only for public endpoints.
 const answers: Record<string, unknown> = {}
 
 // Forgets every cached read of `path`, or those whose props `matches`:
@@ -107,7 +107,9 @@ export const useAPIGetterWithCall = <P extends APIPath>(
         setData(result)
         setDataKey(key)
         setOwnsData(true)
-        if (sameForEveryone) answers[key] = result
+        // Unless a newer read of the same request has started since.
+        if (sameForEveryone && promiseCache[key] === promise)
+          answers[key] = result
       }
     } catch (error) {
       // Cache only successful reads. Every subscriber handles the rejection,
