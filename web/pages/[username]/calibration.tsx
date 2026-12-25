@@ -17,6 +17,7 @@ import {
   formatMoney,
   formatPercent,
   formatWithCommas,
+  maybePluralize,
 } from 'common/util/format'
 import Custom404 from '../404'
 import { User } from 'web/lib/firebase/users'
@@ -403,7 +404,7 @@ function TopicProfitRow({
           />
         </div>
         <span className="text-ink-400 w-24 text-right text-xs">
-          {marketCount} markets
+          {marketCount} {maybePluralize('market', marketCount)}
         </span>
       </Row>
     </div>
