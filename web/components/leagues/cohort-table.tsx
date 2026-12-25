@@ -231,8 +231,8 @@ const UserRow = (props: {
       <div
         className={clsx(
           'hover:bg-canvas-50 group cursor-pointer transition-colors',
-          isHighlighted && 'bg-primary-50',
-          zoneClasses,
+          // Not both: the zone colour would win over the highlight.
+          isHighlighted ? 'bg-primary-50' : zoneClasses,
           isFirst && 'rounded-t-lg',
           isLast && 'rounded-b-lg'
         )}

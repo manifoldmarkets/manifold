@@ -48,7 +48,7 @@ export function Leaderboard<T extends LeaderboardEntry>(props: {
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <Table className="[&>tbody_tr:nth-child(odd)]:bg-canvas-50 [&>tbody_tr:hover]:bg-canvas-100 [&>tbody_tr]:transition-colors">
+          <Table className="[&>tbody_tr:hover]:bg-canvas-100 [&>tbody_tr]:transition-colors">
             <thead>
               <tr className="border-ink-200 border-b">
                 <th className="text-ink-500 w-12 py-3 text-left text-xs font-medium uppercase tracking-wide">
@@ -71,8 +71,12 @@ export function Leaderboard<T extends LeaderboardEntry>(props: {
               {entries.map((entry, index) => (
                 <tr
                   key={index}
+                  // Striped here, not on the table: a table-level stripe
+                  // outranks the highlight on every other row.
                   className={clsx(
-                    entry.userId === highlightUserId && 'bg-primary-50'
+                    entry.userId === highlightUserId
+                      ? 'bg-primary-50'
+                      : index % 2 === 0 && 'bg-canvas-50'
                   )}
                 >
                   <td className="text-ink-600 py-3 text-sm font-medium tabular-nums">
