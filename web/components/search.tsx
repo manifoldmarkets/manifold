@@ -68,7 +68,7 @@ import { TopLevelPost } from 'common/top-level-post'
 import { SEARCH_TOPICS_TO_SUBTOPICS } from 'common/topics'
 import { removeEmojis } from 'common/util/string'
 import { DAY_MS } from 'common/util/time'
-import { isEqual } from 'lodash'
+import { isEqual, pick } from 'lodash'
 import { LoadMoreUntilNotVisible } from 'web/components/widgets/visibility-observer'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import {
@@ -92,6 +92,7 @@ import { LiveRegion } from './widgets/live-region'
 
 const USERS_PER_PAGE = 100
 const TOPICS_PER_PAGE = 100
+const POSTS_PER_PAGE = 20
 const MAX_TRACKED_DISCOVERY_ITEMS = 100
 
 export const SORTS = [
@@ -1015,7 +1016,10 @@ export function Search(props: SearchProps) {
           searchError ? null : (
             <LoadingContractResults />
           )
-        ) : contracts?.length === 0 && posts?.length === 0 ? (
+        ) : !contracts?.length &&
+          !posts?.length &&
+          !shouldLoadMore &&
+          !searchError ? (
           emptyContractsState
         ) : (
           <>
@@ -1366,7 +1370,12 @@ export const useSearchResults = (props: {
         const postApiParams: APIParams<'get-posts'> = {
           sortBy: sort === 'score' ? 'importance_score' : 'created_time',
           term: query,
-          limit: sort === 'score' ? 1 : 3,
+          limit:
+            contractType === 'POSTS'
+              ? POSTS_PER_PAGE
+              : sort === 'score'
+              ? 1
+              : 3,
           userId: additionalFilter?.creatorId,
           offset: freshQuery ? 0 : state.posts?.length ?? 0,
         }
@@ -1387,7 +1396,9 @@ export const useSearchResults = (props: {
               contracts: [],
               users: undefined,
               topics: undefined,
-              posts: uniqBy(buildArray(state.posts, posts), 'id'),
+              posts: freshQuery
+                ? posts
+                : uniqBy(buildArray(state.posts, posts), 'id'),
               shouldLoadMore,
               seenMarketCutoffTime,
               discoveryVariant,
@@ -2078,12 +2089,18 @@ export const useSearchQueryState = (props: {
     }
   }, [queryReady, localReady])
 
+  const isReady = queryReady && localReady
   const setState = useEvent((newState: Partial<SearchParams>) => {
     updateLocalState(newState)
-    if (useUrlParams) updateQueryState(newState)
+    if (!useUrlParams) return
+    // Filters restored from local storage aren't in the URL yet. Write them
+    // along with the change, or Back and shared links reset them. Before
+    // isReady, localState doesn't have the URL's own filters.
+    const current = isReady ? pick(localState, Object.keys(defaults)) : {}
+    updateQueryState({ ...current, ...newState })
   })
 
-  return [localState, setState, queryReady && localReady] as const
+  return [localState, setState, isReady] as const
 }
 
 // shim for hook rules and types
