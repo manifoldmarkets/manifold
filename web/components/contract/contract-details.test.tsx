@@ -15,10 +15,9 @@ for (const ext of ['.svg', '.css']) {
   }
 }
 // Loaded after the hooks above, so it can't be a static import.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { CloseOrResolveTime } = require('./contract-details') as {
-  CloseOrResolveTime: typeof import('./contract-details').CloseOrResolveTime
-}
+const { CloseOrResolveTime, formatCloseDay, formatPastDay } =
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('./contract-details') as typeof import('./contract-details')
 
 // Saturday Dec 5, 2026 at 7:57 PM ET is already Dec 6 in UTC, so a server
 // that formats the date shows US readers the wrong day.
@@ -62,4 +61,26 @@ test('a market with no close time still says it never closes', () => {
   const never = { ...baseContract, closeTime: undefined } as unknown as Contract
   const html = renderToStaticMarkup(<CloseOrResolveTime contract={never} />)
   assert.match(html, /Never closes/)
+})
+
+// Local time, like the header, so the days hold in any timezone.
+const day = (year: number, month: number, date: number) =>
+  new Date(year, month - 1, date, 12).getTime()
+const NOW = day(2026, 12, 25)
+
+test('a market that resolved in an earlier year says which year', () => {
+  assert.equal(formatPastDay(day(2026, 3, 5), NOW), 'Mar 5')
+  assert.equal(formatPastDay(day(2023, 12, 5), NOW), 'Dec 5, 2023')
+})
+
+test('a market that closed in an earlier year says which year', () => {
+  assert.equal(formatCloseDay(day(2026, 3, 5), NOW), 'Mar 5')
+  assert.equal(formatCloseDay(day(2023, 12, 5), NOW), 'Dec 5, 2023')
+  assert.equal(formatCloseDay(day(2025, 12, 31), NOW), 'Dec 31, 2025')
+})
+
+test('a market that has yet to close shows a day when it is soon, else a year', () => {
+  assert.equal(formatCloseDay(day(2026, 12, 28), NOW), 'Dec 28')
+  assert.equal(formatCloseDay(day(2027, 1, 5), NOW), 'Jan 5')
+  assert.equal(formatCloseDay(day(2028, 1, 5), NOW), '2028')
 })
