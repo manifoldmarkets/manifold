@@ -35,6 +35,8 @@ export const ZoomSlider = (props: {
         max={max.valueOf()}
         setValues={rescaleBetween}
         color={color}
+        ariaLabel="Chart date range"
+        ariaValueText={(time) => formatDateInRange(time, min, max)}
       />
       <div className="relative -top-1 text-xs">
         <span
