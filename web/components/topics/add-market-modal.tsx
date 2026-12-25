@@ -49,7 +49,12 @@ export function AddMarketToGroupModal(props: {
     getGroupContractIds(group.id).then((ids) => setGroupContractIds(ids))
   }, [group.id])
   return (
-    <Modal open={open} setOpen={setOpen} size="lg">
+    <Modal
+      ariaLabel={`Add questions to ${group.name}`}
+      open={open}
+      setOpen={setOpen}
+      size="lg"
+    >
       <Col className="bg-canvas-0 gap-4 overflow-hidden rounded-md">
         <div className="bg-primary-100 text-primary-800 px-8 py-2">
           {modAction && <ModActionTag className="mr-2" />}

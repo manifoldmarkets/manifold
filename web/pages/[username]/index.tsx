@@ -655,7 +655,7 @@ function FollowsDialog(props: {
     props
 
   return (
-    <Modal open={isOpen} setOpen={setIsOpen}>
+    <Modal ariaLabel={user.name} open={isOpen} setOpen={setIsOpen}>
       <Col className="bg-canvas-0 max-h-[90vh] rounded pt-6">
         <div className="px-6 pb-1 text-center text-xl">{user.name}</div>
         <Tabs

@@ -215,6 +215,7 @@ export const BinaryBetButton = (props: { contract: BinaryContract }) => {
   return (
     <>
       <Modal
+        ariaLabel={`Bet on ${contract.question}`}
         open={outcome != undefined}
         setOpen={(open) => setOutcome(open ? 'YES' : undefined)}
         className={clsx(MODAL_CLASS, SCROLLABLE_MODAL_CLASS)}

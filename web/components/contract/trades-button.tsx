@@ -144,6 +144,7 @@ export function TradesModal(props: {
 
   return (
     <Modal
+      ariaLabel={isPoll ? 'Voters' : 'Traders'}
       open={modalOpen}
       setOpen={setModalOpen}
       className={clsx(MODAL_CLASS)}

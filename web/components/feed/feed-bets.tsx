@@ -583,7 +583,7 @@ export const FeedReplyBet = memo(function FeedReplyBet(props: {
           )
         )}
         {showBets && (
-          <Modal open={showBets} setOpen={setShowBets}>
+          <Modal ariaLabel="Trades" open={showBets} setOpen={setShowBets}>
             <Col className={MODAL_CLASS}>
               {bets.map((bet) => (
                 <FeedBet

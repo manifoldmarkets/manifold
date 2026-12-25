@@ -103,7 +103,7 @@ const AddDashboardModal = (props: {
   const { open, setOpen, tab, setTab, insertItems, topics, setTopics } = props
 
   return (
-    <Modal open={open} setOpen={setOpen} size="lg">
+    <Modal ariaLabel="Add item" open={open} setOpen={setOpen} size="lg">
       <Col
         className={clsx(MODAL_CLASS, 'flex h-[70vh] flex-col !items-stretch')}
       >

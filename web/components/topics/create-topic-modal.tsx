@@ -59,7 +59,7 @@ export function CreateTopicModal(props: {
   if (user?.isBannedFromPosting) return <></>
 
   return (
-    <Modal open={open} setOpen={setOpen}>
+    <Modal ariaLabel="Create a topic" open={open} setOpen={setOpen}>
       <Col
         className={clsx(
           ' bg-canvas-50 gap-4 rounded-md p-4',

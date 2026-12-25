@@ -14,6 +14,7 @@ import { postMessageToNative } from 'web/lib/native/post-message'
 import { LuShare } from 'react-icons/lu'
 import { ClipboardCopyIcon } from '@heroicons/react/outline'
 import { DisplayUser } from 'common/api/user-types'
+import { TRADE_TERM } from 'common/envs/constants'
 
 type ShareBetCardProps = {
   questionText: string
@@ -321,6 +322,7 @@ export const ShareBetModal = (
 
   return (
     <Modal
+      ariaLabel={`Share ${TRADE_TERM}`}
       open={open}
       setOpen={setOpen}
       size="mdlg"

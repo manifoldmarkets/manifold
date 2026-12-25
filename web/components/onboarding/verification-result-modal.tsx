@@ -54,7 +54,12 @@ export function VerificationResultModal() {
   if (!result) return null
 
   return (
-    <Modal open={open} setOpen={handleClose} size="sm">
+    <Modal
+      ariaLabel="Identity verification"
+      open={open}
+      setOpen={handleClose}
+      size="sm"
+    >
       <Col className={MODAL_CLASS}>
         {result === 'approved' && <ApprovedContent onClose={handleClose} />}
         {result === 'denied' && <DeniedContent onClose={handleClose} />}

@@ -54,7 +54,12 @@ export function VerificationRequiredModal({
   }
 
   return (
-    <Modal open={open} setOpen={handleClose} size="sm">
+    <Modal
+      ariaLabel="Identity verification"
+      open={open}
+      setOpen={handleClose}
+      size="sm"
+    >
       <Col className={MODAL_CLASS}>
         {isUnavailable ? (
           <UnavailableContent onClose={handleClose} action={action} />
