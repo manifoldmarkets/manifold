@@ -157,7 +157,7 @@ function UserCalibrationContent({ user }: { user: User }) {
         <StatCard
           label="Win Rate"
           value={`${data.performanceStats.winRate.toFixed(1)}%`}
-          tooltip="Percentage of resolved markets with positive profit (all-time)"
+          tooltip="Percentage of resolved markets with positive profit (all-time). Cancelled markets don't count."
         />
         <StatCard
           label="Markets Traded"
