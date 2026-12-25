@@ -2,6 +2,7 @@ import { ExternalLinkIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import Link from 'next/link'
 
+import { isJobsPage } from 'web/hooks/use-jobs-new-badge'
 import { track } from 'web/lib/service/analytics'
 import {
   MOD_ACTION_TEXT_CLASS,
@@ -41,8 +42,12 @@ export function SidebarItem(props: { item: NavItem; currentPage?: string }) {
     queryCleanedHref.split('/').length > 2
       ? '/' + queryCleanedHref.split('/')[1]
       : queryCleanedHref
+  // A page below /jobs is a market, so only the board itself counts there.
   const isCurrentPage =
-    currentBasePath === segmentCleanedHref && !item.href?.startsWith('https://')
+    queryCleanedHref === '/jobs'
+      ? isJobsPage(currentPage)
+      : currentBasePath === segmentCleanedHref &&
+        !item.href?.startsWith('https://')
 
   const onMouseMove = item.flagHover
     ? (e: React.MouseEvent<HTMLElement>) => {
