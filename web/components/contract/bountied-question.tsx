@@ -7,7 +7,7 @@ import { useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { FaXmark } from 'react-icons/fa6'
 import { TbMoneybag } from 'react-icons/tb'
-import { api, cancelBounty } from 'web/lib/api/api'
+import { api, APIError, cancelBounty } from 'web/lib/api/api'
 import { Button } from '../buttons/button'
 import { ConfirmationButton } from '../buttons/confirmation-button'
 import { Col } from '../layout/col'
@@ -63,6 +63,17 @@ export function BountyLeft(props: {
   )
 }
 
+// Without an answer, or with an error of the server's own, the mana may have been
+// paid all the same. Pressing again would pay it twice.
+const mayBePaid = (e: unknown) => !(e instanceof APIError) || e.code >= 500
+
+const MayBePaidNote = () => (
+  <span role="alert" className="text-sm text-red-500">
+    This may have gone through. Reload the page and check the bounty left before
+    you try again.
+  </span>
+)
+
 export function AwardBountyButton(props: {
   contract: BountiedQuestionContract
   comment: ContractComment
@@ -74,8 +85,9 @@ export function AwardBountyButton(props: {
   const { contract, comment, onAward, user, disabled, buttonClassName } = props
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
-  // Unlike an error in the amount, what the server said can be tried again.
-  const [serverError, setServerError] = useState<string | undefined>(undefined)
+  // Unlike an error in the amount, what the server refused can be tried again.
+  const [refusal, setRefusal] = useState<string | undefined>(undefined)
+  const [isUnsure, setIsUnsure] = useState(false)
   const { bountyLeft } = contract
   const { bountyAwarded } = comment
   const [amount, setAmount] = useState<number | undefined>(bountyLeft)
@@ -99,8 +111,9 @@ export function AwardBountyButton(props: {
           onAward((bountyAwarded ?? 0) + amount)
         })
         .catch((e) => {
+          if (mayBePaid(e)) return setIsUnsure(true)
           setError(e.message)
-          setServerError(e.message)
+          setRefusal(e.message)
         })
       setLoading(false)
     }
@@ -134,10 +147,11 @@ export function AwardBountyButton(props: {
             maximumAmount={bountyLeft}
             disregardUserBalance={true}
           />
+          {isUnsure && <MayBePaidNote />}
           <Button
             size="lg"
             className="w-full"
-            disabled={!!error && error !== serverError}
+            disabled={isUnsure || (!!error && error !== refusal)}
             onClick={onAwardBounty}
             loading={loading}
           >
@@ -157,8 +171,9 @@ export function AddBountyButton(props: {
   const [open, setOpen] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
-  // Unlike an error in the amount, what the server said can be tried again.
-  const [serverError, setServerError] = useState<string | undefined>(undefined)
+  // Unlike an error in the amount, what the server refused can be tried again.
+  const [refusal, setRefusal] = useState<string | undefined>(undefined)
+  const [isUnsure, setIsUnsure] = useState(false)
   const [amount, setAmount] = useState<number | undefined>(undefined)
 
   async function onAddBounty() {
@@ -171,8 +186,9 @@ export function AddBountyButton(props: {
       })
         .then(() => setOpen(false))
         .catch((e) => {
+          if (mayBePaid(e)) return setIsUnsure(true)
           setError(e.message)
-          setServerError(e.message)
+          setRefusal(e.message)
         })
       setIsSubmitting(false)
     }
@@ -197,12 +213,16 @@ export function AddBountyButton(props: {
             error={error}
             setError={setError}
           />
+          {isUnsure && <MayBePaidNote />}
           <Button
             size="lg"
             className="w-full"
             loading={isSubmitting}
             disabled={
-              isSubmitting || (!!error && error !== serverError) || !amount
+              isSubmitting ||
+              isUnsure ||
+              (!!error && error !== refusal) ||
+              !amount
             }
             onClick={onAddBounty}
           >
