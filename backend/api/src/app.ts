@@ -39,10 +39,15 @@ const ignoredEndpoints = [
   '/get-channel-seen-time',
 ]
 
+// Query values that sign a request, or that say who someone is.
+const withoutPrivateValues = (url: string) =>
+  url.replace(/([?&](?:sig|token|email|phoneNumber)=)[^&]*/gi, '$1<redacted>')
+
 const requestMonitoring: RequestHandler = (req, res, next) => {
   const traceContext = req.get('X-Cloud-Trace-Context')
   const traceId = traceContext ? traceContext.split('/')[0] : randomString(12)
-  const { method, path: endpoint, url } = req
+  const { method, path: endpoint } = req
+  const url = withoutPrivateValues(req.url)
   const baseEndpoint = getBaseName(endpoint)
   const context = { endpoint, traceId, baseEndpoint }
   withMonitoringContext(context, () => {
