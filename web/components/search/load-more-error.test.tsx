@@ -72,6 +72,7 @@ beforeEach(async () => {
       getFollowedGroupsCount: async () => 0,
       getTotalPublicContractsCreated: async () => 0,
       getCreatorRank: async () => 0,
+      getTradersAWeekAgo: async () => 0,
     },
     'common/supabase/contracts': {
       ...supabaseContracts,
