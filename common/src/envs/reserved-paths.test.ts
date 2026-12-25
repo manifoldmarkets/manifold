@@ -2,8 +2,8 @@ import { readdirSync } from 'fs'
 import { join } from 'path'
 import { RESERVED_PATHS } from './constants'
 
-// A page wins over /[username], so nobody could open the profile, or the
-// markets, of a user named after one.
+// A page wins over /[username], so nobody could open the profile of a user named
+// after one or, for some pages, their markets.
 it('no username can be taken that is also a page', () => {
   const pages = readdirSync(join(__dirname, '../../../web/pages'))
     .map((file) => file.split('.')[0])
