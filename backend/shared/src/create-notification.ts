@@ -21,6 +21,7 @@ import {
   UniqueBettorData,
 } from 'common/notification'
 import { answerToMidpoint, getRangeContainingValues } from 'common/number'
+import { getNumericValueText } from 'common/pseudo-numeric'
 import { QuestType } from 'common/quest'
 import { convertBet } from 'common/supabase/bets'
 import { convertPrivateUser, convertUser } from 'common/supabase/users'
@@ -1858,6 +1859,8 @@ export const createMarketMovementNotification = async (
       val_end: afterProb,
       val_start_time: beforeTime.toISOString(),
       val_end_time: afterTime.toISOString(),
+      startText: getNumericValueText(contract, beforeProb),
+      endText: getNumericValueText(contract, afterProb),
       answerText: answer?.text,
     }
 

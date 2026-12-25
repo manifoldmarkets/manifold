@@ -127,7 +127,8 @@ export async function sendUnseenMarketMovementNotifications() {
           return {
             questionTitle: question!,
             questionUrl: `https://manifold.markets/${creatorUsername}/${slug}`,
-            prob: `${Math.round(endProb * 100)}%`,
+            prob: data.endText ?? `${Math.round(endProb * 100)}%`,
+            initialProb: data.startText ?? `${Math.round(startProb * 100)}%`,
             probChangeStyle: endProb > startProb ? greenBg : redBg,
             startProb,
             endProb,
