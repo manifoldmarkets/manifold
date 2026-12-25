@@ -301,3 +301,17 @@ export function getAdAnalytics(params: { contractId: string }) {
 export function requestLoan() {
   return call(getApiUrl('request-loan'), 'GET')
 }
+
+const inFlight: { [key: string]: Promise<any> | undefined } = {}
+
+// For reads that several components make at the same moment. While one is on
+// its way, the same request from the same account waits for that answer.
+export function sharedApi<P extends APIPath>(
+  path: P,
+  params: APIParams<P>
+): ReturnType<typeof api<P>> {
+  const key = JSON.stringify([auth.currentUser?.uid, path, params])
+  return (inFlight[key] ??= api(path, params).finally(() => {
+    delete inFlight[key]
+  }))
+}
