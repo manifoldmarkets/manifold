@@ -4,6 +4,7 @@ import { SEO } from 'web/components/SEO'
 import { useUser } from 'web/hooks/use-user'
 import { Page } from 'web/components/layout/page'
 import { redirectIfLoggedOut } from 'web/lib/firebase/server-auth'
+import { Button } from 'web/components/buttons/button'
 import { CopyLinkRow } from 'web/components/buttons/copy-link-button'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { QRCode } from 'web/components/widgets/qr-code'
@@ -36,12 +37,19 @@ export default function ReferralsPage() {
   const [referredUsers, setReferredUsers] = useState<
     DisplayUser[] | undefined
   >()
+  const [failed, setFailed] = useState(false)
 
-  useEffect(() => {
-    if (user) {
-      getReferrals(user.id).then(setReferredUsers)
-    }
-  }, [user?.id])
+  const loadReferrals = () => {
+    if (!user) return
+    setFailed(false)
+    getReferrals(user.id)
+      .then(setReferredUsers)
+      .catch((e) => {
+        console.error('Failed to load referrals', e)
+        setFailed(true)
+      })
+  }
+  useEffect(loadReferrals, [user?.id])
 
   const { data: earnings } = useAPIGetter(
     'get-referral-earnings',
@@ -197,7 +205,14 @@ export default function ReferralsPage() {
             )}
           </Row>
 
-          {referredUsers === undefined ? (
+          {failed ? (
+            <Col className="text-ink-600 items-center gap-3 py-8" role="alert">
+              Couldn't load your referrals.
+              <Button size="sm" color="gray-outline" onClick={loadReferrals}>
+                Try again
+              </Button>
+            </Col>
+          ) : referredUsers === undefined ? (
             <Col className="items-center justify-center py-8">
               <LoadingIndicator />
             </Col>
