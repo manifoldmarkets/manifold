@@ -126,6 +126,7 @@ export const CloseTimeSection = (props: {
               min={'00:00'}
               disabled={submitState === 'LOADING'}
               value={closeHoursMinutes}
+              step={60}
             />
           </Row>
           {timezone && (
