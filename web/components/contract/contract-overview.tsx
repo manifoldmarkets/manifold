@@ -777,7 +777,6 @@ const NumberOverview = (props: {
     <>
       <Row className="justify-between gap-2">
         <NumberResolutionOrExpectation contract={contract} />
-        {resolutionRating}
         <Row className={'gap-1'}>
           {enableAdd && !showDistribution && (
             <EditChartAnnotationsButton
