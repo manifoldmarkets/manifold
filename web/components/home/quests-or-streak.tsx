@@ -3,6 +3,7 @@ import { useRouter } from 'next/router'
 import { getEffectiveTier, User } from 'common/user'
 import clsx from 'clsx'
 import { track } from 'web/lib/service/analytics'
+import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { Row } from 'web/components/layout/row'
 import { formatMoney } from 'common/util/format'
 import { Modal } from 'web/components/layout/modal'
@@ -41,6 +42,8 @@ export const QuestsOrStreak = memo(function DailyProfit(props: {
 }) {
   const { user } = props
   const router = useRouter()
+  // Draws the flame again when the page is shown again: the day may have ended.
+  useIsPageVisible()
 
   const [showQuestsModal, setShowQuestsModal] = useState(false)
 
