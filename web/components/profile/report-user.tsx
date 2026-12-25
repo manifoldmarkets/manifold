@@ -27,8 +27,8 @@ export const ReportUser = (props: { user: User; closeModal: () => void }) => {
     !isSubmitting
   const reportUser = async () => {
     setIsSubmitting(true)
-    await toast
-      .promise(
+    try {
+      await toast.promise(
         report({
           contentType: 'user',
           contentId: user.id,
@@ -42,10 +42,12 @@ export const ReportUser = (props: { user: User; closeModal: () => void }) => {
           error: 'Error reporting user',
         }
       )
-      .then(() => {
-        setHasSubmitted(true)
-      })
-    setIsSubmitting(false)
+      setHasSubmitted(true)
+    } catch (e) {
+      console.error('Error reporting user', e)
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   return (
