@@ -9,7 +9,7 @@
 }
 
 .rail > button svg {
-  @apply text-ink-600 h-4 w-4;
+  @apply text-ink-600 h-4 w-4 bg-transparent;
 }
 
 /* Keep the shared tablist's keyboard and panel behavior. */
@@ -41,5 +41,5 @@
 }
 
 .views > button svg {
-  @apply text-ink-600 h-5 w-5;
+  @apply text-ink-600 h-5 w-5 bg-transparent;
 }
