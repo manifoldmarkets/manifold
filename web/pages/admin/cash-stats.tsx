@@ -37,7 +37,7 @@ export default function CashStats(props: { stats: Row<'daily_stats'>[] }) {
       <SEO
         title="Sweepcash Stats"
         description="See sweepcash trading statistics."
-        url="/cash-stats"
+        url="/admin/cash-stats"
       />
       <CustomCashAnalytics stats={stats} />
     </Page>
