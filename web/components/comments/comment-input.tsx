@@ -196,6 +196,18 @@ const emojiMenuActive = (view: { state: any }) => {
   return active
 }
 
+// "@name " and nothing else, as pressing Reply leaves the box. Pressing it on
+// someone else then replaces the name.
+const holdsOnlyAName = ({ state: { doc } }: Editor) => {
+  const line = doc.firstChild
+  return (
+    doc.childCount === 1 &&
+    line?.firstChild?.type.name === 'mention' &&
+    (line.childCount === 1 ||
+      (line.childCount === 2 && line.child(1).text?.trim() === ''))
+  )
+}
+
 export type CommentType = 'comment' | 'repost' | 'top-level-post'
 export function CommentInputTextArea(props: {
   user: User | undefined | null
@@ -255,7 +267,7 @@ export function CommentInputTextArea(props: {
   useEffect(() => {
     if (!editor) return
     // insert at mention and focus
-    if (replyTo && editor.isEmpty) {
+    if (replyTo && (editor.isEmpty || holdsOnlyAName(editor))) {
       editor
         .chain()
         .setContent({
