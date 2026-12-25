@@ -16,7 +16,7 @@ import { first } from 'lodash'
 import { track } from 'shared/analytics'
 import { createPushNotifications } from 'shared/create-push-notifications'
 import { SupabaseDirectClient } from 'shared/supabase/init'
-import { getPrivateUser, getUser } from 'shared/utils'
+import { getPrivateUser, getUser, log } from 'shared/utils'
 import { broadcast } from 'shared/websockets/server'
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -41,6 +41,11 @@ export const joinChatContent = (userName: string) => {
   }
 }
 
+// Once a message is saved, an error would tell its sender that it wasn't sent,
+// and trying again would send it twice. So the steps after it only log theirs.
+const logAfterSending = (step: string, channelId: number) => (error: unknown) =>
+  log.error(`Private message sent, but failed to ${step}`, { channelId, error })
+
 export const insertPrivateMessage = async (
   content: Json,
   channelId: number,
@@ -48,14 +53,16 @@ export const insertPrivateMessage = async (
   visibility: ChatVisibility,
   pg: SupabaseDirectClient
 ) => {
-  const lastMessage = await pg.one(
-    `insert into private_user_messages (content, channel_id, user_id, visibility)
-    values ($1, $2, $3, $4) returning created_time`,
-    [content, channelId, userId, visibility]
-  )
+  // One statement, so that both are saved or neither: the unread badge depends
+  // on the channel's time, so a message saved without it could go unnoticed.
   await pg.none(
-    `update private_user_message_channels set last_updated_time = $1 where id = $2`,
-    [lastMessage.created_time, channelId]
+    `with message as (
+      insert into private_user_messages (content, channel_id, user_id, visibility)
+      values ($1, $2, $3, $4) returning created_time
+    )
+    update private_user_message_channels
+    set last_updated_time = (select created_time from message) where id = $2`,
+    [content, channelId, userId, visibility]
   )
 }
 
@@ -109,23 +116,30 @@ export const createPrivateUserMessageMain = async (
     user_id: creator.id,
   }
 
-  await pg.none(
-    `update private_user_message_channel_members
+  await pg
+    .none(
+      `update private_user_message_channel_members
       set status = 'joined'
        where channel_id = $1
          and user_id = $2
          and status != 'joined'`,
-    [channelId, creator.id]
-  )
+      [channelId, creator.id]
+    )
+    .catch(logAfterSending('mark the sender as joined', channelId))
 
-  const otherUserIds = await pg.map<string>(
-    `select user_id from private_user_message_channel_members
+  const otherUserIds = await pg
+    .map<string>(
+      `select user_id from private_user_message_channel_members
         where channel_id = $1 and user_id != $2
         and status != 'left'
         `,
-    [channelId, creator.id],
-    (r) => r.user_id
-  )
+      [channelId, creator.id],
+      (r) => r.user_id
+    )
+    .catch((error) => {
+      logAfterSending('find who else to tell', channelId)(error)
+      return [] as string[]
+    })
   otherUserIds.concat(creator.id).forEach((otherUserId) => {
     broadcast(websocketTopic('private-user-messages/:userId', otherUserId), {})
   })
