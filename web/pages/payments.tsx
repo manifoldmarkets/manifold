@@ -13,7 +13,7 @@ import { Modal } from 'web/components/layout/modal'
 import { SelectUsers } from 'web/components/select-users'
 import { DisplayUser } from 'common/api/user-types'
 import { AmountInput } from 'web/components/widgets/amount-input'
-import { api } from 'web/lib/api/api'
+import { api, APIError } from 'web/lib/api/api'
 import { useUser } from 'web/hooks/use-user'
 import { ENV_CONFIG, isAdminId } from 'common/envs/constants'
 import { uniq } from 'lodash'
@@ -531,8 +531,14 @@ export const PaymentsModal = (props: {
                 setError('')
                 setShow(false)
                 onSuccess?.(amount)
-              } catch (e: any) {
-                setError(e.message)
+              } catch (e) {
+                // Anything else means the answer never came, not that the send
+                // failed.
+                setError(
+                  e instanceof APIError
+                    ? e.message
+                    : 'We got no answer. The mana may have been sent, so check your payments before you try again.'
+                )
                 console.error(e)
               }
               setLoading(false)
