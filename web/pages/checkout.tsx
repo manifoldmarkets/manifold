@@ -256,39 +256,48 @@ function CheckoutContent() {
     ? offers.dismissedNextRedeemableOfferId
     : offers.nextRedeemableOfferId
 
-  const releaseOfferLock = (offerId: string) =>
-    api('release-personalized-mana-offer-lock', { offerId }).catch((e) =>
-      console.warn('Failed to release personalized offer lock:', e)
-    )
+  // False once the buyer leaves the page or turns to the card dialog.
+  const stillWantsCrypto = useRef(false)
+  useEffect(() => {
+    stillWantsCrypto.current = !creditCardModalOpen
+    return () => {
+      stillWantsCrypto.current = false
+    }
+  }, [creditCardModalOpen])
 
   const handleBuyManaClick = async (offerId?: string) => {
     if (!canPay) return
 
     setSessionState({ status: 'creating' })
 
+    // The wallet code is large, so it is only downloaded for a payment. That
+    // comes before the session, because a session locks the offer, and someone
+    // who gives up on a slow download must still be able to pay by card.
+    const paymentModal = await import(
+      'web/components/crypto/daimo-payment-modal'
+    ).catch((e) => {
+      console.error('Failed to load the crypto payment window:', e)
+      return null
+    })
+    if (!stillWantsCrypto.current) {
+      setSessionState({ status: 'idle' })
+      return
+    }
+    if (!paymentModal) {
+      setSessionState({
+        status: 'error',
+        // A failed download is remembered until the page reloads.
+        message:
+          'The payment window failed to load. Please refresh the page and try again.',
+      })
+      return
+    }
+
     try {
       const result = await api(
         'create-daimo-session',
         offerId ? { offerId } : {}
       )
-      // The wallet code is large, so it is only downloaded once there is a
-      // session to pay for. The button keeps its spinner until it arrives.
-      const paymentModal = await import(
-        'web/components/crypto/daimo-payment-modal'
-      ).catch((e) => {
-        console.error('Failed to load the crypto payment window:', e)
-        return null
-      })
-      if (!paymentModal) {
-        if (offerId) releaseOfferLock(offerId)
-        setSessionState({
-          status: 'error',
-          // A failed download is remembered until the page reloads.
-          message:
-            'The payment window failed to load. Please refresh the page and try again.',
-        })
-        return
-      }
       setSessionState({
         status: 'ready',
         sessionId: result.sessionId,
@@ -356,7 +365,13 @@ function CheckoutContent() {
     // If the user abandoned a personalized-offer session, release the pending
     // lock server-side so they can immediately retry. The 30-minute TTL would
     // catch it eventually, but this is instant.
-    if (wasReady && sessionOfferId) releaseOfferLock(sessionOfferId)
+    if (wasReady && sessionOfferId) {
+      api('release-personalized-mana-offer-lock', {
+        offerId: sessionOfferId,
+      }).catch((e) =>
+        console.warn('Failed to release personalized offer lock:', e)
+      )
+    }
     // Refresh on abandon too — the offer may have expired or been voided
     // while the modal was open.
     offers.refresh()

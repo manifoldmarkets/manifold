@@ -20,8 +20,8 @@ const centerModalStyles = `
   }
 `
 
-// This file brings in a lot of wallet code. Load it with import() once there is
-// a payment session, never with a normal import from a page.
+// This file brings in a lot of wallet code. Load it with import() once a payment
+// starts, never with a normal import from a page.
 export function DaimoPaymentModal(props: DaimoModalProps) {
   return (
     <DaimoSDKProvider>
