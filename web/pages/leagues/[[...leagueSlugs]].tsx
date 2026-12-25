@@ -24,7 +24,6 @@ import {
 } from 'common/leagues'
 import { toLabel } from 'common/util/adjective-animal'
 import { formatMoney } from 'common/util/format'
-import { DAY_MS } from 'common/util/time'
 import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
@@ -204,10 +203,9 @@ export default function Leagues(props: LeaguesProps) {
 
   const seasonStatus = seasonInfo?.status
   const countdownEnd = getSeasonCountdownEnd(season)
-  const { approxEnd: seasonEnd } = getApproximateSeasonDates(season)
+  const { approxEnd: randomPeriodEnd } = getApproximateSeasonDates(season)
   const closingPeriod =
-    seasonStatus === 'active' && seasonEnd.getTime() < Date.now() + DAY_MS
-  const randomPeriodEnd = new Date(countdownEnd.getTime() + DAY_MS)
+    seasonStatus === 'active' && countdownEnd.getTime() < Date.now()
 
   const userRow = seasonRows.find((row) => row.user_id === user?.id)
   const userDivision = userRow?.division
@@ -278,7 +276,7 @@ export default function Leagues(props: LeaguesProps) {
                 </span>
               ) : seasonStatus === 'complete' ? (
                 <span className="text-ink-600 text-sm">
-                  Ended {formatTime(seasonEnd)}
+                  Ended {formatTime(seasonInfo?.endTime ?? randomPeriodEnd)}
                 </span>
               ) : (
                 <span className="text-ink-600 text-sm">
