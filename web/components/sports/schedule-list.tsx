@@ -71,6 +71,11 @@ export function GameFeed(props: {
   loading: boolean
   hasMore: boolean
   loadMore: () => Promise<boolean>
+  /**
+   * The feed is being re-read, and loadMore reads nothing until that's done:
+   * a "Load more" button is off meanwhile, so a click isn't lost.
+   */
+  refreshing: boolean
   showLeague: boolean
   /**
    * F1 weekends: each live or upcoming session goes among the games like one
@@ -117,6 +122,7 @@ export function GameFeed(props: {
     loading,
     hasMore,
     loadMore,
+    refreshing,
     showLeague,
     featureNext,
     fullRaceHero,
@@ -602,8 +608,9 @@ export function GameFeed(props: {
             {hasFilters ? (
               <button
                 type="button"
+                disabled={refreshing}
                 onClick={() => void loadMore()}
-                className="text-primary-700 border-ink-200 rounded-lg border p-3 text-sm font-semibold"
+                className="text-primary-700 border-ink-200 rounded-lg border p-3 text-sm font-semibold disabled:opacity-60"
               >
                 Load more {plural} to search
               </button>
