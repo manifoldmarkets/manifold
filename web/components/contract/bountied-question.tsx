@@ -4,6 +4,7 @@ import { BountiedQuestionContract } from 'common/contract'
 import { User } from 'common/user'
 import { formatMoney } from 'common/util/format'
 import { useState } from 'react'
+import { toast } from 'react-hot-toast'
 import { FaXmark } from 'react-icons/fa6'
 import { TbMoneybag } from 'react-icons/tb'
 import { api, cancelBounty } from 'web/lib/api/api'
@@ -161,8 +162,11 @@ export function AddBountyButton(props: {
         contractId: contract.id,
         amount: amount,
       })
+        .then(() => setOpen(false))
+        .catch((e) => {
+          setError(e.message)
+        })
       setIsSubmitting(false)
-      setOpen(false)
     }
   }
 
@@ -209,11 +213,15 @@ export function CancelBountyButton(props: {
 
   async function onCancel() {
     setIsSubmitting(true)
-    cancelBounty({
-      contractId: contract.id,
-    }).finally(() => {
+    try {
+      await cancelBounty({ contractId: contract.id })
+      return true
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Error closing bounty')
+      return false
+    } finally {
       setIsSubmitting(false)
-    })
+    }
   }
 
   return (
@@ -235,7 +243,7 @@ export function CancelBountyButton(props: {
         color: 'indigo',
         isSubmitting,
       }}
-      onSubmit={onCancel}
+      onSubmitWithSuccess={onCancel}
     >
       <Row className="items-center gap-2 text-xl">
         <div className="text-3xl">🤔</div>
