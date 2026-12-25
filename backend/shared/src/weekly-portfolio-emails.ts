@@ -12,6 +12,7 @@ import {
   EmailAndTemplateEntry,
 } from 'shared/emails'
 import { contractUrl } from 'shared/utils'
+import { getCreatorTraders } from 'shared/update-creator-metrics-core'
 import { getUsersContractMetricsOrderedByProfit } from 'common/supabase/contract-metrics'
 import {
   createSupabaseClient,
@@ -71,6 +72,25 @@ export async function sendPortfolioUpdateEmailsToAllUsers() {
     [userIds],
     (r) => (contractBetCountInLastWeek[r.user_id] = r.count)
   )
+
+  // The stored number is left as it was once a creator's last market has been
+  // closed for a week. Count again for everyone whose number isn't 0.
+  const creators = privateUsers.filter((user) => user.weeklyTraders > 0)
+  const usersToTraders: { [userId: string]: number } =
+    creators.length > 0
+      ? await getCreatorTraders(
+          pg,
+          creators.map((user) => user.id),
+          Date.now() - 7 * DAY_MS
+        ).catch((e) => {
+          // These people are already marked as sent: an old number is better
+          // than no email.
+          log.error('Failed to count weekly traders for portfolio emails', e)
+          return Object.fromEntries(
+            creators.map((u) => [u.id, u.weeklyTraders])
+          )
+        })
+      : {}
 
   // Get count of likes the users received over the past week
   const usersToLikesReceived: { [userId: string]: number } = {}
@@ -132,7 +152,7 @@ export async function sendPortfolioUpdateEmailsToAllUsers() {
       }`,
       markets_created: marketsCreated.toString(),
       likes_received: (usersToLikesReceived[privateUser.id] ?? 0).toString(),
-      unique_bettors: privateUser.weeklyTraders.toString(),
+      unique_bettors: (usersToTraders[privateUser.id] ?? 0).toString(),
       markets_traded: totalContractsUserBetOnInLastWeek.toString(),
       prediction_streak: privateUser.currentBettingStreak.toString() + ' days',
       league_rank: usersToLeagueStats[privateUser.id] ?? 'Unranked',
