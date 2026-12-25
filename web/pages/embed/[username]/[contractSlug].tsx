@@ -471,7 +471,12 @@ function ContractSmolView(props: {
         )}
         {isPoll && (
           <Col className="relative h-full w-full">
-            <PollPanel contract={contract} maxOptions={4} showResults />
+            <PollPanel
+              contract={contract}
+              maxOptions={4}
+              showResults
+              seeMoreTarget="_blank"
+            />
           </Col>
         )}
       </div>
