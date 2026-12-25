@@ -26,6 +26,7 @@ import {
   NotificationReason,
 } from 'common/notification'
 import { chunk, Dictionary } from 'lodash'
+import { redactPrivate } from 'shared/monitoring/log-counts'
 import { getEmailNotificationDestinations } from 'shared/unsubscribe-links'
 import { buildOgUrl } from 'common/util/og'
 import { removeUndefinedProps } from 'common/util/object'
@@ -282,10 +283,15 @@ export const sendBulkEmails = async (
         },
         body: data,
       })
+      if (!response.ok) {
+        const answer = redactPrivate((await response.text()).slice(0, 500))
+        throw new Error(`${response.status}: ${answer}`)
+      }
       const json = await response.json()
       log('Sent bulk emails for subject: ' + subject, json)
     } catch (error) {
-      log.error('Error sending emails for subject: ' + subject, {
+      // The subject can hold a user's name, so the log says which template.
+      log.error('Error sending bulk emails with template: ' + template, {
         error,
       })
     }
