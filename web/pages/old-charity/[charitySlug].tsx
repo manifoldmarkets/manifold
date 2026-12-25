@@ -6,7 +6,7 @@ import {
 import { User } from 'common/user'
 import { formatMoneyUSD, formatSweepies } from 'common/util/format'
 import Image from 'next/legacy/image'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { SEO } from 'web/components/SEO'
 import { Button } from 'web/components/buttons/button'
 import { Donation } from 'web/components/charity/feed-items'
@@ -24,6 +24,7 @@ import { Title } from 'web/components/widgets/title'
 import { usePagination } from 'web/hooks/use-pagination'
 import { useUser } from 'web/hooks/use-user'
 import { api, APIError } from 'web/lib/api/api'
+import { firebaseLogin } from 'web/lib/firebase/users'
 import { track } from 'web/lib/service/analytics'
 import {
   getDonationsByCharity,
@@ -167,7 +168,7 @@ function Details(props: {
       <div className="mb-2 text-4xl text-teal-500">
         {formatMoneyUSD(total ?? 0)} raised
       </div>
-      {numSupporters && (
+      {numSupporters > 0 && (
         <div className="text-ink-500">{numSupporters} supporters</div>
       )}
       <Linkify text={website} />
@@ -186,37 +187,45 @@ function DonationBox(props: {
 
   const [amount, setAmount] = useState<number | undefined>()
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [error, setError] = useState<string | undefined>()
+  const [submitError, setSubmitError] = useState<string | undefined>()
   const min = MIN_CASH_DONATION
 
-  useEffect(() => {
-    if (amount && amount < min) {
-      setError(`Minimum amount: ${formatSweepies(min)}`)
-    } else if (amount && amount > redeemableCash) {
-      setError(`You don't have enough redeemable sweepcash`)
-    } else {
-      setError(undefined)
-    }
-  }, [amount])
+  const amountError =
+    amount && amount < min
+      ? `Minimum amount: ${formatSweepies(min)}`
+      : user && amount && amount > redeemableCash
+      ? `You don't have enough redeemable sweepcash`
+      : undefined
+  // The lowered balance arrives before the answer does, so while sending, or
+  // after a lost answer, "not enough" would be about what is left.
+  const error = submitError ?? (isSubmitting ? undefined : amountError)
 
-  const donateDisabled = isSubmitting || !amount || !!error || amount < min
+  const donateDisabled = isSubmitting || !amount || !!amountError
 
   const onSubmit: React.FormEventHandler = async (e) => {
     if (!user || donateDisabled) return
 
     e.preventDefault()
     setIsSubmitting(true)
-    setError(undefined)
+    setSubmitError(undefined)
 
-    await api('donate', { amount, to: charity.id }).catch((e) => {
+    try {
+      await api('donate', { amount, to: charity.id })
+      setAmount(undefined)
+      onDonated?.(user, Date.now(), amount)
+      track('donation', { charityId: charity.id, amount })
+    } catch (e) {
       console.error(e)
-      if (e instanceof APIError) setError(e.message)
-    })
-
-    setIsSubmitting(false)
-    setAmount(undefined)
-    onDonated?.(user, Date.now(), amount)
-    track('donation', { charityId: charity.id, amount })
+      setSubmitError(
+        e instanceof APIError
+          ? e.message
+          : // With no answer it may still have gone through, so don't just say
+            // "try again".
+            "We couldn't confirm your donation. Check your balance before trying again."
+      )
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   return (
@@ -226,13 +235,19 @@ function DonationBox(props: {
       <AmountInput
         error={!!error}
         amount={amount}
-        onChangeAmount={setAmount}
+        onChangeAmount={(newAmount) => {
+          setAmount(newAmount)
+          setSubmitError(undefined)
+        }}
         label={<SweepiesCoin />}
         allowFloat={true}
       />
 
       {error && (
-        <div className="text-scarlet-500 my-4 h-2 text-sm dark:text-red-400">
+        <div
+          role="alert"
+          className="text-scarlet-500 mt-4 text-sm dark:text-red-400"
+        >
           {error}
         </div>
       )}
@@ -255,6 +270,16 @@ function DonationBox(props: {
           onClick={onSubmit}
         >
           Donate
+        </Button>
+      )}
+      {user === null && (
+        <Button
+          color="green"
+          size="xl"
+          className="w-full"
+          onClick={() => firebaseLogin().catch((e) => console.error(e))}
+        >
+          Sign in to donate
         </Button>
       )}
 
