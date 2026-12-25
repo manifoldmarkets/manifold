@@ -1,6 +1,6 @@
 import { APIError, type APIHandler } from './helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { getContractFromSlugSupabase } from 'shared/utils'
+import { getContractIdFromSlug } from 'shared/supabase/contracts'
 import {
   getCommentsDirect,
   getPostAndContractComments,
@@ -12,9 +12,9 @@ export const getComments: APIHandler<'comments'> = async (props) => {
   if (!props.contractId && !contractSlug && !userId) {
     throw new APIError(400, 'You must specify a contract or user')
   }
-  const contractId =
-    props.contractId ?? (await getContractFromSlugSupabase(contractSlug!))?.id
   const pg = createSupabaseDirectClient()
+  const contractId =
+    props.contractId ?? (await getContractIdFromSlug(pg, contractSlug))
 
   return await getCommentsDirect(pg, {
     ...props,
