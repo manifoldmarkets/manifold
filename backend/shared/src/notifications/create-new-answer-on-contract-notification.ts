@@ -100,11 +100,11 @@ export const createNewAnswerOnContractNotification = async (
       )
     }
   }
-  await createPushNotifications(bulkPushNotifications)
   await mapAsync(
     followerIds,
     async (userId) => sendNotificationsIfSettingsPermit(userId),
     20
   )
   await bulkInsertNotifications(bulkNotifications, pg)
+  await createPushNotifications(bulkPushNotifications)
 }
