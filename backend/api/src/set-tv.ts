@@ -114,6 +114,7 @@ export const settv = authEndpoint(async (req, auth) => {
       ]
     )
     throwUnlessWritten(result)
+    broadcastTVScheduleUpdate()
     return { status: 'success' }
   }
 

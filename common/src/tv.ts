@@ -21,3 +21,22 @@ export function isTVElectionBoardInput(slug: string) {
 
 export const isTVElectionBoard = (contractId: string | null | undefined) =>
   contractId === TV_ELECTION_BOARD_ID
+
+export type TVSource = 'youtube' | 'twitch' | 'twitter'
+
+// Reads the stream out of a pasted link, including the youtube.com/live/ links
+// YouTube's Share button gives for a live stream. Undefined for anything else,
+// such as a bare id or a link that is still being typed.
+export function parseTVStreamUrl(
+  url: string
+): { source: TVSource; streamId: string } | undefined {
+  const youtube = url.match(
+    /(?:youtu\.be\/|youtube\.com\/(?:(?:embed|v|live|shorts)\/|watch\?(?:.+&)?v=))([\w-]{11})(?![\w-])/
+  )
+  if (youtube) return { source: 'youtube', streamId: youtube[1] }
+  const twitch = url.match(/twitch\.tv\/(\w+)/)
+  if (twitch) return { source: 'twitch', streamId: twitch[1] }
+  const twitter = url.match(/(?:twitter|\bx)\.com\/\w+\/status\/(\d+)/)
+  if (twitter) return { source: 'twitter', streamId: twitter[1] }
+  return undefined
+}
