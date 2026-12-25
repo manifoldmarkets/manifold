@@ -8,6 +8,7 @@ import {
   GlobalAttributes,
   getSchema,
 } from '@tiptap/react'
+import type { Editor as CoreEditor } from '@tiptap/core'
 import { isEmpty, isPlainObject, omitBy } from 'lodash'
 import { createElement, Fragment, ReactNode } from 'react'
 
@@ -30,7 +31,7 @@ export function insertContent(editor: Editor | null, ...contents: Content[]) {
  * it away again. At the character limit the editor refuses the space, and
  * then the last character is the writer's own.
  */
-export function linkifyEnd(editor: Editor) {
+export function linkifyEnd(editor: CoreEditor) {
   editor.commands.focus('end')
   if (!editor.state.selection.empty) return
   const docBefore = editor.state.doc
