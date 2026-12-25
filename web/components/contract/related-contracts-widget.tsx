@@ -136,7 +136,7 @@ const SidebarRelatedContractCard = memo(function (props: {
   return (
     <Link
       className={clsx(
-        'whitespace-nowrap outline-none',
+        'whitespace-nowrap focus-visible:-outline-offset-2',
         'bg-canvas-0 lg:hover:bg-primary-50 focus:bg-primary-50 transition-colors',
         'px-4 py-3',
         className
@@ -213,7 +213,7 @@ const RelatedContractCard = memo(function (props: {
   return (
     <Link
       className={clsx(
-        'whitespace-nowrap outline-none',
+        'whitespace-nowrap focus-visible:-outline-offset-2',
         'bg-canvas-0 lg:hover:bg-primary-50 focus:bg-primary-50 transition-colors',
         'border-ink-300 my-2 flex flex-col rounded-lg border-2 p-2',
         className

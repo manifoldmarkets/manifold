@@ -55,7 +55,7 @@ const Tab = (props: { href: string; label: string; active?: boolean }) => {
       href={href}
       onClick={() => track('news tabs', { tab: label, href })}
       className={clsx(
-        'text-ink-600 hover:bg-primary-100 hover:text-primary-700 focus-visible:bg-primary-100 focus-visible:text-primary-700 max-w-[40ch] text-ellipsis whitespace-nowrap px-3 py-2 text-sm font-bold outline-none',
+        'text-ink-600 hover:bg-primary-100 hover:text-primary-700 focus-visible:bg-primary-100 focus-visible:text-primary-700 max-w-[40ch] text-ellipsis whitespace-nowrap px-3 py-2 text-sm font-bold focus-visible:-outline-offset-2',
         active && 'bg-primary-200 text-primary-900'
       )}
     >
