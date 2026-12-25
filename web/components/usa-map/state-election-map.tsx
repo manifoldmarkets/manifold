@@ -1,18 +1,19 @@
 import { getAnswerProbability, getDisplayProbability } from 'common/calculate'
 import { auditedOdds, sourceAudit } from './audited-sources'
 import { Odds } from './election-odds'
+import {
+  DEM_DARK_HEX,
+  DEM_LIGHT_HEX,
+  REP_DARK_HEX,
+  REP_LIGHT_HEX,
+} from './party-colors'
 import { Contract, isMultiCpmm } from 'common/contract'
 import {
   MapContractsDictionary,
   StateElectionMarket,
 } from 'web/public/data/elections-data'
 
-export const DEM_LIGHT_HEX = '#cedcef'
-export const REP_LIGHT_HEX = '#f4dad7'
-export const DEM_COLOR = '#5671ba'
-export const REP_COLOR = '#c25555'
-export const DEM_DARK_HEX = '#4a5fa8'
-export const REP_DARK_HEX = '#9d3336'
+export * from './party-colors'
 
 export const COLOR_MIXED_THRESHOLD = 0.1
 
