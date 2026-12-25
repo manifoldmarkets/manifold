@@ -3,9 +3,14 @@ import { updateUserMetricPeriods } from 'shared/update-user-metric-periods'
 import { DAY_MS, MINUTE_MS } from 'common/util/time'
 import { getUnresolvedStatsForToken } from 'shared/update-user-portfolio-histories-core'
 import { createSingleFlightCache } from 'shared/helpers/single-flight-cache'
-import { sortBy, uniqBy } from 'lodash'
-import { MarketContract } from 'common/contract'
+import { groupBy, sortBy, uniqBy } from 'lodash'
+import { isMultiCpmm, MarketContract } from 'common/contract'
 import { ValidatedAPIParams } from 'common/api/schema'
+import {
+  applyMetricToSummary,
+  getDefaultMetric,
+} from 'common/calculate-metrics'
+import { ContractMetric, isSummary } from 'common/contract-metric'
 
 // Recomputing a user's period metrics costs seconds of CPU for accounts with
 // thousands of positions, and the home page used to call this on every balance
@@ -40,14 +45,29 @@ const computeDailyChanges = async (
     since,
     true
   )
-  const userMetrics = metricsByUser[userId] ?? []
+  const isMulti = (contractId: string) => isMultiCpmm(contractsById[contractId])
+  // A multi-answer market has a row per answer and one for the whole market,
+  // which doesn't follow the price. Leave that one out and add up the answers.
+  const userMetrics = (metricsByUser[userId] ?? []).filter(
+    (m) => !(isSummary(m) && isMulti(m.contractId))
+  )
   const manaStats = getUnresolvedStatsForToken(
     'MANA',
     userMetrics,
     contractsById
   )
-  const manaMetrics = userMetrics.filter(
-    (m) => contractsById[m.contractId]?.token === 'MANA'
+  const manaMetrics = Object.entries(
+    groupBy(
+      userMetrics.filter((m) => contractsById[m.contractId]?.token === 'MANA'),
+      (m) => m.contractId
+    )
+  ).map(([contractId, metrics]) =>
+    isMulti(contractId)
+      ? metrics.reduce<ContractMetric>(
+          (total, m) => applyMetricToSummary(m, total, true),
+          { ...getDefaultMetric(userId, contractId, null), id: metrics[0].id }
+        )
+      : metrics[0]
   )
   const topManaMetrics = sortBy(
     manaMetrics,
