@@ -5,6 +5,17 @@ import { api } from 'web/lib/api/api'
 import { setVisibleInterval } from 'web/lib/util/visible-interval'
 import { toast } from 'react-hot-toast'
 
+// A waiting order is followed closely. Otherwise the poll only looks for one
+// placed in another tab or on another device, as often as for new positions.
+const PENDING_POLL_MS = 2000
+const IDLE_POLL_MS = 15_000
+
+// Every panel on the page follows an order placed in one of them at once.
+const followers = new Set<(order: PerpOrder) => void>()
+
+// Finished orders already told to the user, by any panel.
+const reported = new Set<string>()
+
 // Server persistence, rather than component refs, recovers pending orders on
 // refresh and across tabs. The same hook disables both trade and close panels.
 export const usePerpOrder = (contractId: string, onFilled?: () => void) => {
@@ -15,6 +26,12 @@ export const usePerpOrder = (contractId: string, onFilled?: () => void) => {
   const seen = useRef<string | null>(null)
   const onFilledRef = useRef(onFilled)
   onFilledRef.current = onFilled
+  const accept = (next: PerpOrder) => {
+    revision.current++
+    current.current = next
+    seen.current = next.id
+    setOrder(next)
+  }
   useEffect(() => {
     setOrder(null)
     current.current = null
@@ -23,6 +40,7 @@ export const usePerpOrder = (contractId: string, onFilled?: () => void) => {
     if (!user) return
     let disposed = false
     let loading = false
+    let lookedAt = -Infinity
     const load = async () => {
       if (loading) return
       loading = true
@@ -54,10 +72,23 @@ export const usePerpOrder = (contractId: string, onFilled?: () => void) => {
               next.status === 'pending'))
         )
           return
+        // A new order can also come and go between two slow looks. After a
+        // longer gap, hidden or offline, it may be hours old: don't report it.
+        const missed =
+          Date.now() - lookedAt < 2 * IDLE_POLL_MS &&
+          next &&
+          next.id !== previous?.id &&
+          !reported.has(next.id)
+        lookedAt = Date.now()
         current.current = next
         setOrder(next)
-        if (next && next.status !== 'pending' && seen.current === next.id) {
+        if (
+          next &&
+          next.status !== 'pending' &&
+          (seen.current === next.id || missed)
+        ) {
           finished = true
+          reported.add(next.id)
           onFilledRef.current?.()
           if (next.status === 'filled')
             toast.success('Order filled at the next price', {
@@ -79,10 +110,20 @@ export const usePerpOrder = (contractId: string, onFilled?: () => void) => {
     }
     void load()
     // An order that finishes while the tab is hidden is reported on return.
-    const stop = setVisibleInterval(load, 2000)
+    const stopIdle = setVisibleInterval(load, IDLE_POLL_MS)
+    const stopPending = setVisibleInterval(() => {
+      if (seen.current) void load()
+    }, PENDING_POLL_MS)
+    // A panel already following an order goes on to its outcome first.
+    const follow = (next: PerpOrder) => {
+      if (next.contractId === contractId && !seen.current) accept(next)
+    }
+    followers.add(follow)
     return () => {
       disposed = true
-      stop()
+      stopIdle()
+      stopPending()
+      followers.delete(follow)
     }
   }, [contractId, user?.id])
   return {
@@ -91,10 +132,8 @@ export const usePerpOrder = (contractId: string, onFilled?: () => void) => {
     // Optional: an API still on immediate execution answers without `order`.
     acceptOrder: (next: PerpOrder | undefined) => {
       if (!next) return
-      revision.current++
-      current.current = next
-      seen.current = next.id
-      setOrder(next)
+      accept(next)
+      followers.forEach((follow) => follow(next))
     },
   }
 }
