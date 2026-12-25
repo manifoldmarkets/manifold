@@ -1,13 +1,16 @@
 import { mergeAttributes } from '@tiptap/core'
 import { Link as TiptapLink } from '@tiptap/extension-link'
 import NextLink from 'next/link'
-import { ReactNode } from 'react'
+import { ReactNode, useContext } from 'react'
+import { NativeContext } from 'web/components/native-message-provider'
+import { getLinkTarget } from 'web/components/widgets/linkify'
 import { linkClass, LinkFavicon } from 'web/components/widgets/site-link'
 import { toLinkHref } from './utils'
 
 const LinkComponent = (props: { href: unknown; children: ReactNode }) => {
   const { href: rawHref, children } = props
   const href = safeHref(rawHref)
+  const isNative = useContext(NativeContext)?.isNative ?? false
 
   if (isInternal(href)) {
     return (
@@ -17,8 +20,15 @@ const LinkComponent = (props: { href: unknown; children: ReactNode }) => {
     )
   }
 
+  // The app ignores a link to our own site that asks for a new window, so a
+  // file of ours opens in place there.
   return (
-    <a href={href} target="_blank" rel="noopener ugc" className={linkClass}>
+    <a
+      href={href}
+      target={getLinkTarget(href, true, isNative)}
+      rel="noopener ugc"
+      className={linkClass}
+    >
       <LinkFavicon href={href} />
       {children}
     </a>
@@ -63,11 +73,16 @@ const INTERNAL_HOSTS = new Set([
   'localhost',
 ])
 
-// Expects a href from safeHref: without a scheme it is a site path or anchor.
+// A file in web/public, such as /maniperp.pdf, not a page of the app. The
+// router would open it as the profile of a user with that name: a 404.
+const FILE_PATH = /\.(pdf|html|xml|txt|json|png|jpe?g|gif|webp|svg|mp3)$/i
+
+// Whether the app's router can open the link. Expects a href from safeHref:
+// without a scheme it is a site path or anchor.
 const isInternal = (href: string) => {
-  if (!/^https?:/i.test(href)) return true
   try {
-    const { hostname } = new URL(href)
+    const { hostname, pathname } = new URL(href, 'https://manifold.markets')
+    if (FILE_PATH.test(pathname)) return false
     return (
       INTERNAL_HOSTS.has(hostname) ||
       hostname.endsWith('.manifold.markets') ||
