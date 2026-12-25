@@ -184,7 +184,8 @@ export function ContractFilters(props: {
       <LiveRegion message={announcement} />
       <Carousel
         fadeEdges
-        labelsParentClassName="-my-1 -ml-1 min-w-[calc(100%+0.25rem)] gap-1 items-center py-1 pl-1"
+        className="-ml-1"
+        labelsParentClassName="-my-1 gap-1 items-center py-1 pl-1"
       >
         {isSweeps && !hideSweepsToggle && (
           <SweepsToggle
@@ -386,7 +387,8 @@ export function ContractFilters(props: {
       {extraFilterPills && (
         <Carousel
           fadeEdges
-          labelsParentClassName="-my-1 -ml-1 min-w-[calc(100%+0.25rem)] gap-1 items-center py-1 pl-1"
+          className="-ml-1"
+          labelsParentClassName="-my-1 gap-1 items-center py-1 pl-1"
         >
           {extraFilterPills}
         </Carousel>
