@@ -46,6 +46,8 @@ const MAX_QUESTION_LENGTH = 120
 const MAX_DESCRIPTION_LENGTH = 16000
 const MIN_ANSWERS = 2
 const MIN_BOUNTY = 100
+export const MISSING_MIDPOINTS =
+  "Midpoints for these ranges aren't ready. Press Create again in a few seconds."
 
 export function validateContractForm(
   state: ContractFormState
@@ -190,7 +192,7 @@ export function validateContractForm(
           state.midpoints.length < nonEmptyAnswers.length ||
           state.midpoints.some((m) => !Number.isFinite(m))
         ) {
-          errors.answers = 'Please wait for numeric buckets to generate'
+          errors.answers = MISSING_MIDPOINTS
         } else if (nonEmptyAnswers.length < MIN_ANSWERS) {
           errors.answers = `At least ${MIN_ANSWERS} non-empty answers are required`
         }
@@ -214,7 +216,7 @@ export function validateContractForm(
           state.midpoints.length < nonEmptyAnswers.length ||
           state.midpoints.some((m) => !Number.isFinite(m))
         ) {
-          errors.answers = 'Please wait for date buckets to generate'
+          errors.answers = MISSING_MIDPOINTS
         } else if (nonEmptyAnswers.length < MIN_ANSWERS) {
           errors.answers = `At least ${MIN_ANSWERS} non-empty answers are required`
         }
