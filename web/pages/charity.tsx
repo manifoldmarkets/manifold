@@ -15,6 +15,7 @@ import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useUser } from 'web/hooks/use-user'
 import { useAdmin } from 'web/hooks/use-admin'
 import { api, APIError } from 'web/lib/api/api'
+import { firebaseLogin } from 'web/lib/firebase/users'
 import { Select } from 'web/components/widgets/select'
 import { SelectDropdown } from 'web/components/widgets/select-dropdown'
 import { Button } from 'web/components/buttons/button'
@@ -102,7 +103,7 @@ function CharityGiveaway(props: { giveawayNum?: number }) {
   // useAPIGetter keys its cached data by `overrideKey ?? path`, not by props.
   // Scope it per giveaway, or the last giveaway viewed shows until this one
   // loads.
-  const { data, refresh } = useAPIGetter(
+  const { data, error, refresh } = useAPIGetter(
     'get-charity-giveaway',
     giveawayNum ? { giveawayNum } : {},
     undefined,
@@ -379,8 +380,19 @@ function CharityGiveaway(props: { giveawayNum?: number }) {
   if (data === undefined) {
     return (
       <Page trackPageView={'charity giveaway'}>
-        <Col className="items-center justify-center py-20">
-          <LoadingIndicator />
+        <Col className="items-center justify-center gap-3 px-4 py-20 text-center">
+          {error ? (
+            <>
+              <p className="text-ink-700" role="alert">
+                We couldn't load the charity giveaway.
+              </p>
+              <Button color="gray-outline" onClick={refresh}>
+                Try again
+              </Button>
+            </>
+          ) : (
+            <LoadingIndicator />
+          )}
         </Col>
       </Page>
     )
@@ -517,7 +529,9 @@ function CharityGiveaway(props: { giveawayNum?: number }) {
             value={timeRemaining}
             sublabel={
               isClosed
-                ? timeRemainingDetailed
+                ? hasWinner
+                  ? timeRemainingDetailed
+                  : 'Winner to be drawn'
                 : `Ends ${new Date(giveaway.closeTime).toLocaleDateString(
                     undefined,
                     {
@@ -1035,7 +1049,11 @@ function SignInPrompt(props: { previewCharityId: string }) {
         <p className="text-ink-600 text-center text-sm">
           Sign in to get entries and support your favorite charity
         </p>
-        <Button color="indigo" className="w-full justify-center">
+        <Button
+          color="indigo"
+          className="w-full justify-center"
+          onClick={() => firebaseLogin().catch((e) => console.error(e))}
+        >
           Sign in to participate
         </Button>
       </Col>
