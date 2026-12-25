@@ -1,6 +1,7 @@
 import { HistoryPoint } from 'common/chart'
 import { TooltipProps, formatDateInRange, formatPct } from '../helpers'
 import { Row } from 'web/components/layout/row'
+import { AnswerColorText } from 'web/components/widgets/answer-color-text'
 import { Avatar } from 'web/components/widgets/avatar'
 import { UserHovercard } from 'web/components/user/user-hovercard'
 
@@ -80,12 +81,12 @@ const MultiBinaryTooltipRow = (props: {
 }) => {
   const { label, color, value } = props
   return (
-    <div
+    <AnswerColorText
+      color={color}
       className="flex items-center justify-between gap-3 text-base font-semibold"
-      style={{ color }}
     >
       <span className="max-w-[8rem] truncate">{label}</span>
       <span>{value}</span>
-    </div>
+    </AnswerColorText>
   )
 }

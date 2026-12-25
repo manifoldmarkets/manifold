@@ -6,6 +6,7 @@ import { useEvent } from 'client-common/hooks/use-event'
 import { Answer } from 'common/answer'
 import { ChartPosition } from 'common/chart-position'
 import { formatWithToken } from 'common/util/format'
+import { AnswerColorText } from 'web/components/widgets/answer-color-text'
 import {
   ControlledCarousel,
   useCarousel,
@@ -14,6 +15,7 @@ import { useIsClient } from 'web/hooks/use-is-client'
 import { Col } from '../layout/col'
 import { Row } from '../layout/row'
 import { Tooltip } from '../widgets/tooltip'
+import { getAnswerColor } from './contract/choice'
 
 export const ChartPositionsCarousel = (props: {
   positions: ChartPosition[]
@@ -127,12 +129,12 @@ const ChartPositionCard = (props: {
         </span>
       </Row>
       {answer && (
-        <span
-          className={'mt-1 truncate text-xs'}
-          style={{ color: position.color }}
+        <AnswerColorText
+          color={getAnswerColor(answer)}
+          className="mt-1 truncate text-xs"
         >
           {answer.text}
-        </span>
+        </AnswerColorText>
       )}
       <Tooltip
         className="w-fit"

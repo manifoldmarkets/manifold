@@ -9,6 +9,7 @@ import {
   gameAnswerColorBackfill,
   gameAnswerColors,
   LuminanceBand,
+  pageTextColors,
   pickTeamColor,
   readableTextColor,
   relativeLuminance,
@@ -83,6 +84,33 @@ describe('colour maths', () => {
   it('picks white text on dark colours and black on light ones', () => {
     expect(readableTextColor('#0B2265')).toBe('#FFFFFF')
     expect(readableTextColor('#FFB612')).toBe('#000000')
+  })
+
+  it('makes every team colour readable as text on the page', () => {
+    const contrast = (a: string, b: string) => {
+      const [low, high] = [relativeLuminance(a), relativeLuminance(b)].sort(
+        (x, y) => x - y
+      )
+      return (high + 0.05) / (low + 0.05)
+    }
+    // canvas-0 and canvas-50 in web/styles/globals.css
+    const pages = {
+      light: ['#FDFEFF', '#F4F3FB'],
+      dark: ['#0F1729', '#1E293B'],
+    }
+    const colors = sports.flatMap((sport) =>
+      Object.values(TEAM_PALETTES[sport]!).flat()
+    )
+    for (const color of [...colors, ...VERSUS_COLORS]) {
+      const text = pageTextColors(color)
+      for (const page of pages.light)
+        expect(contrast(text.light, page)).toBeGreaterThanOrEqual(4.5)
+      for (const page of pages.dark)
+        expect(contrast(text.dark, page)).toBeGreaterThanOrEqual(4.5)
+    }
+    // A colour that already reads is left alone.
+    expect(pageTextColors('#00338D').light).toBe('#00338D')
+    expect(pageTextColors('#FFB612').dark).toBe('#FFB612')
   })
 })
 
