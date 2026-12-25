@@ -331,3 +331,104 @@ it.each(['blocked root', 'failed grouped write', 'creator', 'direct tag'])(
     )
   }
 )
+
+// Everyone a comment reaches, with the reason each is told, in order. Bettors
+// who don't follow the market hear about it only if tagged.
+describe('who is told about a comment', () => {
+  const person = (id: string): PrivateUser & { name: string } => ({
+    id,
+    name: id,
+    blockedUserIds: id === 'blocker' ? [sourceUser.id] : [],
+    blockedByUserIds: [],
+    blockedContractIds: [],
+    blockedGroupSlugs: [],
+    notificationPreferences: {
+      ...getDefaultNotificationPreferences(),
+      tagged_user: ['browser'],
+      tagged_all_traders: ['browser'],
+      all_replies_to_my_comments_on_watched_markets: ['browser'],
+      all_comments_on_my_markets: ['browser'],
+      all_comments_on_watched_markets: ['browser'],
+      all_comments_on_contracts_with_shares_in_on_watched_markets: ['browser'],
+    },
+  })
+  const tell = async (
+    followers: string[],
+    bettors: string[],
+    { tagged = [] as string[], replied = [] as string[] } = {}
+  ) => {
+    jest.mocked(getUniqueBettorIds).mockResolvedValue(bettors)
+    map
+      .mockResolvedValueOnce(followers)
+      .mockImplementationOnce(async (_sql, [ids]: [string[]]) =>
+        ids.filter((id) => id !== 'no-account').map(person)
+      )
+    await createCommentOnContractNotification(
+      'comment',
+      sourceUser,
+      'hello',
+      { ...contract, creatorId: 'owner' },
+      Object.fromEntries(
+        replied.map((id) => [
+          id,
+          {
+            repliedToType: 'comment' as const,
+            repliedToAnswerText: undefined,
+            repliedToAnswerId: undefined,
+            bet: undefined,
+          },
+        ])
+      ),
+      tagged,
+      false
+    )
+    return jest
+      .mocked(bulkInsertNotifications)
+      .mock.calls[0][0].map((n) => [n.userId, n.reason])
+  }
+
+  it('tells each person once, for the first reason that applies', async () => {
+    const told = await tell(
+      [
+        'watcher',
+        'fan',
+        'both-1',
+        'both-2',
+        'owner',
+        'creator',
+        'blocker',
+        'no-account',
+        'replied',
+      ],
+      ['not-following', 'both-2', 'tagged', 'creator', 'replied', 'both-1'],
+      {
+        tagged: ['tagged', 'tagged', 'fan'],
+        replied: ['replied', 'replied-not-following'],
+      }
+    )
+    expect(told).toEqual([
+      ['tagged', 'tagged_user'],
+      ['fan', 'tagged_user'],
+      ['replied', 'reply_to_users_comment'],
+      ['owner', 'all_comments_on_my_markets'],
+      ['both-2', 'comment_on_contract_with_users_shares_in'],
+      ['both-1', 'comment_on_contract_with_users_shares_in'],
+      ['watcher', 'comment_on_contract_you_follow'],
+    ])
+  })
+
+  it('tells nobody when nobody follows', async () => {
+    expect(await tell([], ['not-following'])).toEqual([])
+    expect(await tell([], [])).toEqual([])
+  })
+
+  it('looks bettors up once, and loads settings only for people it may tell', async () => {
+    await tell(['both', 'fan'], ['not-following', 'both'], {
+      tagged: [tradersTag],
+    })
+    expect(getUniqueBettorIds).toHaveBeenCalledTimes(1)
+    jest.clearAllMocks()
+    await tell(['both', 'fan'], ['not-following', 'both'])
+    expect(map.mock.calls[1][1][0].sort()).toEqual(['both', 'fan', 'owner'])
+  })
+})
