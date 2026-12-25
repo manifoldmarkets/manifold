@@ -8,9 +8,9 @@ import { formatMoney } from 'common/util/format'
 import { richTextToString } from 'common/util/parse'
 import { WEEK_MS } from 'common/util/time'
 import dayjs from 'dayjs'
-import { debounce } from 'lodash'
+import { debounce, isEqual } from 'lodash'
 import Router from 'next/router'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { FaQuestion, FaUsers } from 'react-icons/fa'
 import { compareTwoStrings } from 'string-similarity'
@@ -59,6 +59,7 @@ import {
   isLinkedCloseTimePending,
   selectLinkedMarket,
   hasManualCloseTime,
+  getMarketDraftSettings,
   restoreMarketDraft,
 } from './utils/linked-market-state'
 
@@ -169,6 +170,8 @@ export function NewContractPanel(props: {
   const [showDraftsModal, setShowDraftsModal] = useState(false)
   const [isSavingDraft, setIsSavingDraft] = useState(false)
   const [deletingDraftId, setDeletingDraftId] = useState<number | null>(null)
+  // Goes up when a draft is loaded, so answers requested before that are ignored.
+  const draftLoads = useRef(0)
 
   // Similar/duplicate contracts detection
   const [similarContracts, setSimilarContracts] = useState<Contract[]>([])
@@ -400,6 +403,7 @@ export function NewContractPanel(props: {
         description: formState.description,
         outcomeType: formState.outcomeType,
         answers: formState.answers,
+        ...getMarketDraftSettings(formState),
         closeDate: formState.closeDate,
         closeHoursMinutes: formState.closeHoursMinutes,
         neverCloses: formState.neverCloses,
@@ -424,10 +428,33 @@ export function NewContractPanel(props: {
 
   const loadDraftFromDb = async (draft: MarketDraft) => {
     try {
-      setFormState((prev) => restoreMarketDraft(prev, draft.data))
+      const restored = restoreMarketDraft(getEmptyFormState(), draft.data)
+      // Drafts have no midpoints. Keep the form's if they are for these ranges.
+      // "Q1" to "Q4" can be of another year, so min and max count too.
+      const rangeKeys = [
+        'outcomeType',
+        'answers',
+        'min',
+        'max',
+        'minString',
+        'maxString',
+      ] as const
+      setFormState((prev) =>
+        rangeKeys.every((key) => isEqual(prev[key], restored[key]))
+          ? { ...restored, midpoints: prev.midpoints }
+          : restored
+      )
       setHasLowConfidenceCloseDate(false)
+      draftLoads.current++
+      const noRanges = { answers: [], midpoints: [] }
+      setDateBuckets(noRanges)
+      setDateThresholds(noRanges)
+      setNumericBuckets(noRanges)
+      setNumericThresholds(noRanges)
       if (draft.data.description && descriptionEditor) {
         setStoredContent(descriptionEditor, draft.data.description)
+      } else {
+        descriptionEditor?.commands.clearContent()
       }
       setShowDraftsModal(false)
       toast.success('Draft loaded')
@@ -603,6 +630,7 @@ export function NewContractPanel(props: {
       return
 
     setIsGeneratingAnswers(true)
+    const load = draftLoads.current
     try {
       const description = descriptionEditor
         ? richTextToString(descriptionEditor.getJSON())
@@ -613,6 +641,7 @@ export function NewContractPanel(props: {
         shouldAnswersSumToOne: formState.shouldAnswersSumToOne ?? false,
         answers: formState.answers,
       })
+      if (load !== draftLoads.current) return
 
       if (result?.answers && result.answers.length > 0) {
         // Append new answers to existing ones
@@ -660,7 +689,7 @@ export function NewContractPanel(props: {
   }
 
   // Debounced handler for regenerating DATE midpoints when answers are edited
-  const regenerateDateMidpoints = async (answers: string[]) => {
+  const regenerateDateMidpoints = async (answers: string[], load: number) => {
     if (
       formState.outcomeType !== 'DATE' ||
       !formState.question ||
@@ -682,7 +711,13 @@ export function NewContractPanel(props: {
         tab: formState.shouldAnswersSumToOne ? 'buckets' : 'thresholds',
       })
 
-      updateField('midpoints', result.midpoints)
+      // By now the ranges can be different, or a draft can be loaded.
+      setFormState((prev) =>
+        prev.outcomeType === 'DATE' && isEqual(prev.answers, answers)
+          ? { ...prev, midpoints: result.midpoints }
+          : prev
+      )
+      if (load !== draftLoads.current) return
 
       // Update cache for current mode
       if (formState.shouldAnswersSumToOne) {
@@ -697,7 +732,11 @@ export function NewContractPanel(props: {
   }
 
   const debouncedRegenerateDateMidpoints = useCallback(
-    debounce((answers: string[]) => regenerateDateMidpoints(answers), 1500),
+    debounce(
+      (answers: string[], load: number) =>
+        regenerateDateMidpoints(answers, load),
+      1500
+    ),
     [
       formState.question,
       formState.minString,
@@ -707,7 +746,10 @@ export function NewContractPanel(props: {
   )
 
   // Debounced handler for regenerating MULTI_NUMERIC midpoints when answers are edited
-  const regenerateNumericMidpoints = async (answers: string[]) => {
+  const regenerateNumericMidpoints = async (
+    answers: string[],
+    load: number
+  ) => {
     if (
       formState.outcomeType !== 'MULTI_NUMERIC' ||
       !formState.question ||
@@ -730,7 +772,13 @@ export function NewContractPanel(props: {
         tab: formState.shouldAnswersSumToOne ? 'buckets' : 'thresholds',
       })
 
-      updateField('midpoints', result.midpoints)
+      // By now the ranges can be different, or a draft can be loaded.
+      setFormState((prev) =>
+        prev.outcomeType === 'MULTI_NUMERIC' && isEqual(prev.answers, answers)
+          ? { ...prev, midpoints: result.midpoints }
+          : prev
+      )
+      if (load !== draftLoads.current) return
 
       // Update cache for current mode
       if (formState.shouldAnswersSumToOne) {
@@ -745,7 +793,11 @@ export function NewContractPanel(props: {
   }
 
   const debouncedRegenerateNumericMidpoints = useCallback(
-    debounce((answers: string[]) => regenerateNumericMidpoints(answers), 1500),
+    debounce(
+      (answers: string[], load: number) =>
+        regenerateNumericMidpoints(answers, load),
+      1500
+    ),
     [
       formState.question,
       formState.min,
@@ -1243,11 +1295,11 @@ export function NewContractPanel(props: {
               updateFieldWithErrorClear('answers', answers)
               // For DATE markets, regenerate midpoints after editing
               if (formState.outcomeType === 'DATE') {
-                debouncedRegenerateDateMidpoints(answers)
+                debouncedRegenerateDateMidpoints(answers, draftLoads.current)
               }
               // For MULTI_NUMERIC markets, regenerate midpoints after editing
               if (formState.outcomeType === 'MULTI_NUMERIC') {
-                debouncedRegenerateNumericMidpoints(answers)
+                debouncedRegenerateNumericMidpoints(answers, draftLoads.current)
               }
               // For POLLs, auto-disable "See results" toggle if user manually adds it
               if (
@@ -1323,6 +1375,7 @@ export function NewContractPanel(props: {
               )
                 return
               setIsGeneratingDateRanges(true)
+              const load = draftLoads.current
               try {
                 const result = await api('generate-ai-date-ranges', {
                   question: formState.question,
@@ -1330,6 +1383,8 @@ export function NewContractPanel(props: {
                   min: formState.minString,
                   max: formState.maxString,
                 })
+
+                if (load !== draftLoads.current) return
 
                 // Cache both buckets and thresholds
                 setDateBuckets({
@@ -1403,6 +1458,7 @@ export function NewContractPanel(props: {
               )
                 return
               setIsGeneratingNumericRanges(true)
+              const load = draftLoads.current
               try {
                 const result = await api('generate-ai-numeric-ranges', {
                   question: formState.question,
@@ -1411,6 +1467,8 @@ export function NewContractPanel(props: {
                   max: formState.max,
                   unit: formState.unit || '',
                 })
+
+                if (load !== draftLoads.current) return
 
                 // Cache both buckets and thresholds
                 setNumericBuckets({
