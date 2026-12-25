@@ -74,6 +74,8 @@ export function AwardBountyButton(props: {
   const { contract, comment, onAward, user, disabled, buttonClassName } = props
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  // Unlike an error in the amount, what the server said can be tried again.
+  const [serverError, setServerError] = useState<string | undefined>(undefined)
   const { bountyLeft } = contract
   const { bountyAwarded } = comment
   const [amount, setAmount] = useState<number | undefined>(bountyLeft)
@@ -85,6 +87,7 @@ export function AwardBountyButton(props: {
   async function onAwardBounty() {
     if (amount) {
       setLoading(true)
+      setError(undefined)
       await api('market/:contractId/award-bounty', {
         contractId: contract.id,
         commentId: comment.id,
@@ -97,6 +100,7 @@ export function AwardBountyButton(props: {
         })
         .catch((e) => {
           setError(e.message)
+          setServerError(e.message)
         })
       setLoading(false)
     }
@@ -133,7 +137,7 @@ export function AwardBountyButton(props: {
           <Button
             size="lg"
             className="w-full"
-            disabled={!!error}
+            disabled={!!error && error !== serverError}
             onClick={onAwardBounty}
             loading={loading}
           >
@@ -153,11 +157,14 @@ export function AddBountyButton(props: {
   const [open, setOpen] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  // Unlike an error in the amount, what the server said can be tried again.
+  const [serverError, setServerError] = useState<string | undefined>(undefined)
   const [amount, setAmount] = useState<number | undefined>(undefined)
 
   async function onAddBounty() {
     if (amount) {
       setIsSubmitting(true)
+      setError(undefined)
       await api('market/:contractId/add-bounty', {
         contractId: contract.id,
         amount: amount,
@@ -165,6 +172,7 @@ export function AddBountyButton(props: {
         .then(() => setOpen(false))
         .catch((e) => {
           setError(e.message)
+          setServerError(e.message)
         })
       setIsSubmitting(false)
     }
@@ -193,7 +201,9 @@ export function AddBountyButton(props: {
             size="lg"
             className="w-full"
             loading={isSubmitting}
-            disabled={isSubmitting || !!error || !amount}
+            disabled={
+              isSubmitting || (!!error && error !== serverError) || !amount
+            }
             onClick={onAddBounty}
           >
             Add {amount ? formatMoney(amount) : ''}
