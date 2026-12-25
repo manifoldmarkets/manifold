@@ -80,7 +80,8 @@ export function ContextualEditorPanel(props: {
   const numAnswersForCost = getAnteAnswerCount(
     answers,
     addAnswersMode,
-    formState.shouldAnswersSumToOne
+    formState.shouldAnswersSumToOne,
+    outcomeType
   )
   const marketCost = outcomeType
     ? getAnte(
