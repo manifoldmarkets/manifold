@@ -1,7 +1,7 @@
 'use client'
 import { GoogleAuthProvider, signInWithCredential } from 'firebase/auth'
 import Script from 'next/script'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useUser } from 'web/hooks/use-user'
 import { isFramedInShellPage } from 'web/lib/native/native-message-source'
 import { auth } from './users'
@@ -30,10 +30,18 @@ const initGSI = () => {
 }
 
 export const GoogleOneTapSetup = () => {
-  useEffect(() => {
-    setTimeout(() => initGSI(), 500)
-  }, [])
+  // Undefined until we know whether they're signed in.
+  const isSignedOut = useUser() === null
+  // Stays true if they then sign in, so Google is set up once per page load.
+  const [isNeeded, setIsNeeded] = useState(false)
 
+  useEffect(() => {
+    if (!isSignedOut || isNeeded) return
+    setIsNeeded(true)
+    setTimeout(() => initGSI(), 500)
+  }, [isSignedOut, isNeeded])
+
+  if (!isNeeded) return null
   return <Script src="https://accounts.google.com/gsi/client" />
 }
 

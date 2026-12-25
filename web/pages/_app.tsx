@@ -210,6 +210,7 @@ function MyApp({ Component, pageProps }: AppProps<ManifoldPageProps>) {
             Skip to main content
           </a>
           <AuthProvider serverUser={pageProps.auth}>
+            <GoogleOneTapSetup />
             <OptimisticEntitlementsProvider>
               <Sweepstakes>
                 <NativeMessageProvider>
@@ -220,8 +221,6 @@ function MyApp({ Component, pageProps }: AppProps<ManifoldPageProps>) {
           </AuthProvider>
         </ThemeProvider>
       )}
-
-      <GoogleOneTapSetup />
 
       {/* Umami, for pageview analytics on https://analytics.umami.is/share/ARwUIC9GWLNyowjq/Manifold%20Markets */}
       <Script
