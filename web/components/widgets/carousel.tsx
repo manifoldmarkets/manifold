@@ -19,7 +19,7 @@ type CarouselProps = {
   labelsParentClassName?: string
   fadeEdges?: boolean
   showArrowsOnHover?: boolean
-  /** Reveal the current link when the route or available choices change. */
+  /** Reveal the current link or selected tab when it or the choices change. */
   revealActiveKey?: string
 } & Omit<JSX.IntrinsicElements['div'], 'children' | 'className'>
 
@@ -49,7 +49,9 @@ export function Carousel(props: CarouselProps) {
   useEffect(() => {
     if (!el || !revealActiveKey) return
     const reveal = () => {
-      const selected = el.querySelector('[aria-current="page"]')
+      const selected = el.querySelector(
+        '[aria-current="page"], [role="tab"][aria-selected="true"]'
+      )
       if (!selected) return
       const chip = selected.getBoundingClientRect()
       const rail = el.getBoundingClientRect()
@@ -63,10 +65,19 @@ export function Carousel(props: CarouselProps) {
           left: (chip.left + chip.right - rail.left - rail.right) / 2,
         })
     }
-    reveal()
-    const changes = new MutationObserver(reveal)
+    // A count that arrives late widens its tab and moves the ones after it.
+    const sizes = new ResizeObserver(reveal)
+    const update = () => {
+      Array.from(el.children).forEach((child) => sizes.observe(child))
+      reveal()
+    }
+    update()
+    const changes = new MutationObserver(update)
     changes.observe(el, { childList: true })
-    return () => changes.disconnect()
+    return () => {
+      changes.disconnect()
+      sizes.disconnect()
+    }
   }, [el, revealActiveKey, arrowWidth])
 
   const showArrows = showArrowsOnHover ? isHovered : !fadeEdges
@@ -110,20 +121,20 @@ export function Carousel(props: CarouselProps) {
         <button
           type="button"
           aria-label="Scroll left"
-          className="hover:bg-ink-100/70 group absolute bottom-0 left-0 top-0 z-10 flex w-10 cursor-pointer select-none items-center justify-center rounded-full transition-colors"
+          className="hover:bg-ink-100/70 absolute bottom-0 left-0 top-0 z-10 flex w-10 cursor-pointer select-none items-center justify-center rounded-full transition-colors"
           onClick={scrollLeft}
         >
-          <ChevronLeftIcon className="text-primary-800 h-7 w-7 transition-colors group-hover:bg-transparent" />
+          <ChevronLeftIcon className="bg-primary-50 text-primary-800 h-7 w-7 rounded-full" />
         </button>
       )}
       {showArrows && !atBack && (
         <button
           type="button"
           aria-label="Scroll right"
-          className="hover:bg-ink-100/70 group absolute bottom-0 right-0 top-0 z-10 flex w-10 cursor-pointer select-none items-center justify-center rounded-full transition-colors"
+          className="hover:bg-ink-100/70 absolute bottom-0 right-0 top-0 z-10 flex w-10 cursor-pointer select-none items-center justify-center rounded-full transition-colors"
           onClick={scrollRight}
         >
-          <ChevronRightIcon className="text-primary-800 h-7 w-7 transition-colors group-hover:bg-transparent" />
+          <ChevronRightIcon className="bg-primary-50 text-primary-800 h-7 w-7 rounded-full" />
         </button>
       )}
     </div>
