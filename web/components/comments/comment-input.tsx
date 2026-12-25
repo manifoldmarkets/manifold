@@ -20,6 +20,7 @@ import toast from 'react-hot-toast'
 import { BiRepost } from 'react-icons/bi'
 import { NewAccountGateNotice } from 'web/components/user/new-account-gate-notice'
 import { useAdminOrMod } from 'web/hooks/use-admin'
+import { contractMentionSuggestion } from 'web/components/editor/contract-mention/contract-mention-suggestion'
 import { Tooltip } from 'web/components/widgets/tooltip'
 import { useAnswer } from 'web/hooks/use-answers'
 import { isBlocked, usePrivateUser, useUser } from 'web/hooks/use-user'
@@ -233,6 +234,19 @@ export function CommentInputTextArea(props: {
     editor.setOptions({
       editorProps: {
         handleKeyDown: (view, event) => {
+          // Enter goes to the market list first, once there is something after
+          // the "%". The list stays active until the end of the line, with or
+          // without a market to pick, so that is no reason not to send.
+          const marketList = contractMentionSuggestion.pluginKey?.get(
+            view.state
+          )
+          if (
+            event.key === 'Enter' &&
+            marketList?.getState(view.state)?.query &&
+            marketList?.props.handleKeyDown?.call(marketList, view, event)
+          )
+            return true
+
           if (
             event.key === 'Enter' &&
             !event.shiftKey &&
