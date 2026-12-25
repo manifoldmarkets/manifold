@@ -555,8 +555,24 @@ export const BuyPanelBody = (
     cancelDismissTimerFn()
   }
 
+  const isUnmounted = useRef(false)
+  useEffect(() => {
+    isUnmounted.current = false
+    return () => {
+      isUnmounted.current = true
+    }
+  }, [])
+
+  // Closes the window this panel is in, a few seconds after a trade. Not if the
+  // user has gone on to a limit order, or closed the window before the trade
+  // was answered: the same window may be open again by then, for the next trade.
   const callOnBuySuccess = useEvent(() => {
-    if (onBuySuccess && !isSharing) {
+    if (
+      onBuySuccess &&
+      !isSharing &&
+      !isUnmounted.current &&
+      betTypeSetting === 'Market'
+    ) {
       onBuySuccess()
     }
   })
