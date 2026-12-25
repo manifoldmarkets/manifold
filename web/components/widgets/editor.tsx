@@ -183,7 +183,10 @@ export function useTextEditor(props: {
     if (!editor) return
     const links = findLinksInContent(editor.getJSON())
     // Look again once these are in, for a link added since.
-    if (fetchingLinks.current) return debouncedAddPreviewIfLinkPresent()
+    if (fetchingLinks.current) {
+      debouncedAddPreviewIfLinkPresent()
+      return
+    }
     fetchingLinks.current = true
     await insertLinkPreviews(editor, links, key)
     fetchingLinks.current = false
