@@ -394,10 +394,14 @@ export function AuthProvider(props: {
 }
 
 const showToast = (manaChange: number, cashChange: number) => {
+  // Mana is shown rounded down, so less than 1 would read +0. A perp order
+  // often gives that little back: it holds a bit more than its fee.
+  const showMana = manaChange > 1 - 1e-9
+  if (!showMana && cashChange <= 0) return
   toast.success(
     <Row className="gap-1">
       <span>Cha-ching! Received</span>
-      {manaChange > 0 && (
+      {showMana && (
         <Row className="items-center justify-center">
           +
           <TokenNumber
