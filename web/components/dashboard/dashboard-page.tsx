@@ -31,6 +31,7 @@ import { Headline } from 'common/news'
 import { type Contract } from 'common/contract'
 import { UserHovercard } from '../user/user-hovercard'
 import clsx from 'clsx'
+import toast from 'react-hot-toast'
 import { useSaveCampaign } from 'web/hooks/use-save-campaign'
 import { referralQuery } from 'common/util/share'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
@@ -96,6 +97,31 @@ export function DashboardPage(props: {
   const [editMode, setEditMode] = useState(editByDefault)
   useWarnUnsavedChanges(editMode)
 
+  const [saving, setSaving] = useState(false)
+  const save = async () => {
+    setSaving(true)
+    try {
+      const data = await updateDashboard({
+        dashboardId: dashboard.id,
+        title: dashboard.title,
+        items: dashboard.items,
+        topics: dashboard.topics,
+      })
+      setEditMode(false)
+      // Don't pull the user back if they went to another page meanwhile
+      if (window.location.pathname !== pathName) return
+      if (data?.updateDashboard) {
+        setDashboard(convertDashboardSqltoTS(data.updateDashboard) as any)
+      }
+      router.replace(pathName)
+    } catch (e) {
+      console.error('error saving dashboard', e)
+      toast.error(e instanceof Error ? e.message : 'Error saving dashboard')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return (
     <>
       {!embeddedInParent && (
@@ -126,7 +152,12 @@ export function DashboardPage(props: {
         </>
       )}
 
-      <Col className={clsx('w-full px-1 sm:px-2', className)}>
+      <Col
+        className={clsx('w-full px-1 sm:px-2', className)}
+        // Anything changed while saving would be lost when the answer comes.
+        // Spread because the installed React types predate `inert`.
+        {...{ inert: saving }}
+      >
         <div className="my-2 sm:mt-4 lg:mt-0">
           {editMode ? (
             <InputWithLimit
@@ -190,6 +221,7 @@ export function DashboardPage(props: {
             )}
             <Button
               color="gray"
+              disabled={saving}
               onClick={() => {
                 // reset to original state
                 setDashboard(fetchedDashboard || initialDashboard)
@@ -199,25 +231,7 @@ export function DashboardPage(props: {
             >
               Cancel
             </Button>
-            <Button
-              disabled={!isValid}
-              onClick={() => {
-                updateDashboard({
-                  dashboardId: dashboard.id,
-                  title: dashboard.title,
-                  items: dashboard.items,
-                  topics: dashboard.topics,
-                }).then((data) => {
-                  if (data?.updateDashboard) {
-                    setDashboard(
-                      convertDashboardSqltoTS(data.updateDashboard) as any
-                    )
-                  }
-                })
-                setEditMode(false)
-                router.replace(pathName.split('?')[0])
-              }}
-            >
+            <Button disabled={!isValid} loading={saving} onClick={save}>
               Save
             </Button>
           </Row>
