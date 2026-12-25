@@ -26,18 +26,8 @@ export function Leaderboard<T extends LeaderboardEntry>(props: {
   columns: LeaderboardColumn<T>[]
   className?: string
   highlightUserId?: string
-  // Names cut to 10 characters (the default); false keeps them whole up to
-  // the column's width.
-  shortNames?: boolean
 }) {
-  const {
-    title,
-    entries,
-    columns,
-    className,
-    highlightUserId,
-    shortNames = true,
-  } = props
+  const { title, entries, columns, className, highlightUserId } = props
 
   return (
     <div className={clsx('w-full', className)}>
@@ -78,11 +68,12 @@ export function Leaderboard<T extends LeaderboardEntry>(props: {
                   <td className="text-ink-600 py-3 text-sm font-medium tabular-nums">
                     {entry.rank ? entry.rank : index + 1}
                   </td>
-                  <td className="py-3">
+                  {/* Takes the room the other columns leave; max-w-0 keeps a
+                      long name from widening the table instead of being cut. */}
+                  <td className="w-full min-w-[9rem] max-w-0 py-3 max-[359px]:min-w-[8rem]">
                     <UserAvatarAndBadge
-                      className="max-[400px]:max-w-[160px] sm:max-w-[200px] xl:max-w-none"
                       user={{ id: entry.userId, ...entry }}
-                      short={shortNames}
+                      fitWidth
                       displayContext="leaderboard"
                     />
                   </td>
@@ -139,7 +130,7 @@ export function LoadingLeaderboard(props: {
                 <td className="text-ink-400 py-3 text-sm tabular-nums">
                   {i + 1}
                 </td>
-                <td className="py-3">
+                <td className="w-full py-3">
                   <div className="flex items-center gap-2">
                     <EmptyAvatar />
                     <div className="bg-ink-200 h-4 w-24 animate-pulse rounded" />
