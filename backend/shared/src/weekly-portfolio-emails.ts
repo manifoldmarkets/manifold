@@ -20,6 +20,7 @@ import {
 import { DIVISION_NAMES } from 'common/leagues'
 import * as numeral from 'numeral'
 import { getContractsDirect } from 'shared/supabase/contracts'
+import { getWeeklyProfits } from 'shared/supabase/portfolio-metrics'
 
 const USERS_TO_EMAIL = 1000
 const WEEKLY_MOVERS_TO_SEND = 6
@@ -100,6 +101,7 @@ export async function sendPortfolioUpdateEmailsToAllUsers() {
     db,
     'week'
   )
+  const usersToWeeklyProfit = await getWeeklyProfits(userIds, pg)
   const allWeeklyMoversContracts = await getContractsDirect(
     uniq(
       Object.values(usersToContractMetrics).flatMap((cms) =>
@@ -121,7 +123,11 @@ export async function sendPortfolioUpdateEmailsToAllUsers() {
     const clearBg = 'rgba(255,255,255,0)'
     const usersMetrics = usersToContractMetrics[privateUser.id]
     // TODO: group the contract metrics by contract token and show both profits
-    const profit = sum(usersMetrics.map((cm) => cm.from?.week.profit ?? 0))
+    // usersMetrics holds only the five best and five worst markets, so their
+    // sum is a last resort for people without a figure of their own.
+    const profit =
+      usersToWeeklyProfit[privateUser.id] ??
+      sum(usersMetrics.map((cm) => cm.from?.week.profit ?? 0))
     const roundedProfit = Math.round(profit) === 0 ? 0 : Math.floor(profit)
     const marketsCreated = usersToContractsCreated?.[privateUser.id] ?? 0
     const performanceData = {
