@@ -1,9 +1,11 @@
 import { CheckIcon, XIcon, PencilIcon } from '@heroicons/react/solid'
 import { Contract, MAX_QUESTION_LENGTH } from 'common/contract'
 import { ReactNode, useState } from 'react'
-import { updateMarket } from 'web/lib/api/api'
+import toast from 'react-hot-toast'
+import { APIError, updateMarket } from 'web/lib/api/api'
 import { IconButton } from '../buttons/button'
 import { ExpandingInput } from '../widgets/expanding-input'
+import { LoadingIndicator } from '../widgets/loading-indicator'
 import clsx from 'clsx'
 import { MOD_ACTION_TEXT_CLASS } from '../moderation/mod-action'
 
@@ -18,15 +20,30 @@ export const EditableQuestionTitle = (props: {
 
   const [isEditing, setEditing] = useState(false)
   const [text, setText] = useState(props.contract.question)
+  const [isSaving, setIsSaving] = useState(false)
+  const canSave = !isSaving && text.trim().length > 0
 
   const edit = () => {
     setEditing(true)
     setText(contract.question)
   }
 
-  const onSave = async (newText: string) => {
-    setEditing(false)
-    await updateMarket({ contractId: contract.id, question: newText })
+  const onSave = async () => {
+    if (!canSave) return
+    setIsSaving(true)
+    try {
+      await updateMarket({ contractId: contract.id, question: text })
+      setEditing(false)
+    } catch (e) {
+      console.error(e)
+      toast.error(
+        e instanceof APIError
+          ? e.message
+          : 'Failed to save question. Try again?'
+      )
+    } finally {
+      setIsSaving(false)
+    }
   }
 
   return isEditing ? (
@@ -37,6 +54,7 @@ export const EditableQuestionTitle = (props: {
         rows={1}
         maxLength={MAX_QUESTION_LENGTH}
         value={text}
+        readOnly={isSaving}
         onChange={(e) => setText(e.target.value || '')}
         // eslint-disable-next-line jsx-a11y/no-autofocus
         autoFocus
@@ -46,20 +64,31 @@ export const EditableQuestionTitle = (props: {
         }
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-            onSave(text)
+            onSave()
           }
         }}
       />
       <IconButton
         aria-label="Save question"
-        onClick={() => onSave(text)}
+        onClick={onSave}
+        disabled={!canSave}
         size="xs"
       >
-        <CheckIcon className="h-4 w-4 text-teal-600" />
+        {isSaving ? (
+          <LoadingIndicator size="sm" />
+        ) : (
+          <CheckIcon
+            className={clsx(
+              'h-4 w-4',
+              canSave ? 'text-teal-600' : 'text-ink-300'
+            )}
+          />
+        )}
       </IconButton>
       <IconButton
         aria-label="Cancel editing question"
         onClick={() => setEditing(false)}
+        disabled={isSaving}
         size="xs"
       >
         <XIcon className="text-scarlet-400 h-4 w-4" />
