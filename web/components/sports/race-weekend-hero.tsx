@@ -910,9 +910,14 @@ function TowerPrice(props: {
         cell.won
           ? 'bg-teal-500 text-white'
           : primary
-          ? 'bg-teal-500/15 text-teal-700 hover:bg-teal-500 hover:text-white'
-          : 'bg-canvas-50 text-ink-600 border-ink-200 border hover:bg-teal-500/20 hover:text-teal-700',
-        cell.closed && !cell.won && 'cursor-default opacity-60'
+          ? 'bg-teal-500/[0.15] text-teal-700'
+          : 'bg-canvas-50 text-ink-600 border-ink-200 border',
+        !cell.won &&
+          (cell.closed
+            ? 'cursor-default opacity-60'
+            : primary
+            ? 'hover:bg-teal-500 hover:text-white'
+            : 'hover:bg-teal-500/20 hover:text-teal-700')
       )}
     >
       {cell.won ? '✓' : pct(cell.prob)}

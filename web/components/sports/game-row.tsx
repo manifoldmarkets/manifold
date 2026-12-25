@@ -491,8 +491,10 @@ function GameCard(props: GameRowProps) {
                         onClick={() => onBet(outcome)}
                         className={clsx(
                           'row-start-3 max-w-full justify-self-center shadow-sm',
+                          !held && '!bg-canvas-0',
                           !held &&
-                            '!bg-canvas-0 hover:!bg-teal-500 hover:!text-white',
+                            canBet &&
+                            'hover:!bg-teal-500 hover:!text-white',
                           game.draw
                             ? '@[22rem]/scoreboard:!w-24 !w-20'
                             : '!w-24',
@@ -514,9 +516,9 @@ function GameCard(props: GameRowProps) {
                           : ''
                       }`}
                       className={clsx(
-                        'focus-visible:ring-primary-500 col-span-2 col-start-1 row-start-3 min-h-[40px] justify-self-center rounded-lg px-2 text-xs font-semibold text-teal-700 hover:bg-teal-500/20 focus-visible:ring-2 disabled:opacity-60',
+                        'focus-visible:ring-primary-500 col-span-2 col-start-1 row-start-3 min-h-[40px] justify-self-center rounded-lg px-2 text-xs font-semibold text-teal-700 focus-visible:ring-2 enabled:hover:bg-teal-500/20 disabled:opacity-60',
                         backsOutcome(stakeOn(game.draw.answerId)) &&
-                          '!bg-teal-500 !text-white hover:!bg-teal-600'
+                          '!bg-teal-500 !text-white enabled:hover:!bg-teal-600'
                       )}
                     >
                       {drawLabel}
@@ -1360,14 +1362,16 @@ export function PriceChip(props: {
         flash === 'down' && '!bg-scarlet-500/30 !text-scarlet-700',
         // Green, like every Yes button: the chip buys YES on this outcome.
         muted
-          ? 'bg-canvas-50 text-ink-600 border-ink-200 border text-xs hover:bg-teal-500/20 hover:text-teal-700'
-          : 'bg-teal-500/15 text-teal-700 hover:bg-teal-500 hover:text-white',
+          ? 'bg-canvas-50 text-ink-600 border-ink-200 border text-xs'
+          : 'bg-teal-500/[0.15] text-teal-700',
+        disabled
+          ? 'cursor-default opacity-60'
+          : muted
+          ? 'hover:bg-teal-500/20 hover:text-teal-700'
+          : 'hover:bg-teal-500 hover:text-white',
         // The price flash wins while it lasts.
-        held &&
-          !flash &&
-          'border-transparent !bg-teal-500 !text-white hover:!bg-teal-600',
-        disabled &&
-          'hover:bg-teal-500/15 cursor-default opacity-60 hover:text-teal-700'
+        held && !flash && 'border-transparent !bg-teal-500 !text-white',
+        held && !flash && !disabled && 'hover:!bg-teal-600'
       )}
     >
       {prefix && (
