@@ -56,6 +56,11 @@ export const LIQUIDITY_TIER_LABELS = liquidityTiers.map((tier) => ({
   value: tier.toString(),
 }))
 
+// These touch each other, so the focused one goes on top: otherwise the next one
+// covers part of its outline.
+const SORT_PILL_CLASS =
+  'relative flex cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm transition-colors focus-visible:z-10'
+
 export function ContractFilters(props: {
   className?: string
   params: SearchParams
@@ -177,7 +182,10 @@ export function ContractFilters(props: {
   return (
     <Col className={clsx('mb-1 mt-2 items-stretch gap-1 ', className)}>
       <LiveRegion message={announcement} />
-      <Carousel fadeEdges labelsParentClassName="-my-1 gap-1 items-center py-1">
+      <Carousel
+        fadeEdges
+        labelsParentClassName="-my-1 -ml-1 min-w-[calc(100%+0.25rem)] gap-1 items-center py-1 pl-1"
+      >
         {isSweeps && !hideSweepsToggle && (
           <SweepsToggle
             sweepsEnabled={true}
@@ -198,7 +206,7 @@ export function ContractFilters(props: {
             aria-checked={sort == 'score'}
             key="score"
             className={clsx(
-              'flex cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm transition-colors',
+              SORT_PILL_CLASS,
               sort == 'score' ? minimalistIndigoSelectedClass : unselectedClass,
               className
             )}
@@ -220,7 +228,7 @@ export function ContractFilters(props: {
             aria-checked={sort == 'freshness-score'}
             key="freshness-score"
             className={clsx(
-              'flex cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm transition-colors',
+              SORT_PILL_CLASS,
               sort == 'freshness-score'
                 ? minimalistIndigoSelectedClass
                 : unselectedClass,
@@ -244,7 +252,7 @@ export function ContractFilters(props: {
             aria-checked={sort == 'newest'}
             key="newest"
             className={clsx(
-              'flex cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-3 py-0.5 text-sm transition-colors',
+              SORT_PILL_CLASS,
               sort == 'newest'
                 ? minimalistIndigoSelectedClass
                 : unselectedClass,
@@ -378,7 +386,7 @@ export function ContractFilters(props: {
       {extraFilterPills && (
         <Carousel
           fadeEdges
-          labelsParentClassName="-my-1 gap-1 items-center py-1"
+          labelsParentClassName="-my-1 -ml-1 min-w-[calc(100%+0.25rem)] gap-1 items-center py-1 pl-1"
         >
           {extraFilterPills}
         </Carousel>
