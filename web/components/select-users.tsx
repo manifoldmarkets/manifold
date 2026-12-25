@@ -49,7 +49,7 @@ export function SelectUsers(props: {
           setFilteredUsers(
             results.filter((user) => {
               return (
-                !selectedUsers.some(({ name }) => name === user.name) &&
+                !selectedUsers.some((selected) => selected.id === user.id) &&
                 !ignoreUserIds.includes(user.id)
               )
             })

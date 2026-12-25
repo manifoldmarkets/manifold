@@ -73,11 +73,7 @@ function NewMessageModal(props: {
             .concat(buildArray(privateUser?.id))
 
           setFilteredUsers(
-            results.filter(
-              (user) =>
-                !users.some(({ name }) => name === user.name) &&
-                !ignoreIds.includes(user.id)
-            )
+            results.filter((user) => !ignoreIds.includes(user.id))
           )
           setIsSearching(false)
         }
