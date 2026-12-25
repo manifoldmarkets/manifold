@@ -2,6 +2,8 @@ import { PGlite } from '@electric-sql/pglite'
 import * as pgPromise from 'pg-promise'
 import { getBalanceChanges } from 'api/get-balance-changes'
 import { AnyBalanceChangeType } from 'common/balance-change'
+import { Contract } from 'common/contract'
+import { getRedemptionBets } from 'common/redeem'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 
 jest.mock('shared/supabase/init', () => ({
@@ -639,6 +641,226 @@ describe('get-balance-changes', () => {
           handler({ userId: ME, after: 0, limit: 10, offset, changeType })
         ).resolves.toEqual([])
       }
+    }
+  })
+
+  // What the profile does: walk down the log from the balance now, so a row
+  // left out or listed twice puts every older balance off.
+  const balancesBefore = (log: AnyBalanceChangeType[], balance: number) =>
+    log.map((c) => (balance -= c.amount))
+  const rowsOf = (log: AnyBalanceChangeType[]) =>
+    log.map((c) => [c.type, c.amount])
+  const insertBets = async (
+    userId: string,
+    contractId: string,
+    bets: Record<string, unknown>[]
+  ) => {
+    for (const bet of bets) {
+      const time = new Date(bet.createdTime as number).toISOString()
+      await insert('contract_bets', {
+        bet_id: bet.id,
+        contract_id: contractId,
+        user_id: userId,
+        answer_id: bet.answerId ?? null,
+        data: { isRedemption: false, ...bet, userId, contractId },
+        created_time: time,
+        updated_time: time,
+      })
+    }
+  }
+  const redemption = (
+    createdTime: number,
+    shares: number,
+    prob: number,
+    loanPayment = 0,
+    answerId?: string
+  ) => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(createdTime)
+    const contract = { id: 'bin', visibility: 'public' } as Contract
+    try {
+      return getRedemptionBets(
+        contract,
+        shares,
+        loanPayment,
+        prob,
+        answerId,
+        ME
+      )
+    } finally {
+      now.mockRestore()
+    }
+  }
+
+  it('lists the redemption of every fill of a limit order', async () => {
+    const [bought, placed, fill1, fill2] = [1, 2, 3, 4].map(nextTime)
+    // Holds 200 YES. An order for 100 NO fills in two trades, and each time
+    // 50 YES and 50 NO are redeemed for 50.
+    await insertBets('maker', 'bin', [
+      {
+        id: 'yes',
+        createdTime: bought,
+        amount: 100,
+        shares: 200,
+        outcome: 'YES',
+      },
+      ...redemption(fill1 + 5, 50, 0.6),
+      ...redemption(fill2 + 5, 50, 0.6),
+      {
+        id: 'order',
+        createdTime: placed,
+        limitProb: 0.6,
+        orderAmount: 40,
+        amount: 40,
+        shares: 100,
+        outcome: 'NO',
+        fills: [
+          { timestamp: fill1, amount: 20, shares: 50 },
+          { timestamp: fill2, amount: 20, shares: 50 },
+        ],
+      },
+    ])
+    const log = await fullLog({ userId: 'maker', after: 0 })
+    expect(rowsOf(log)).toEqual([
+      ['redeem_shares', 50],
+      ['fill_bet', -20],
+      ['redeem_shares', 50],
+      ['fill_bet', -20],
+      ['create_bet', -100],
+    ])
+    // 1000 - 100 - 20 + 50 - 20 + 50
+    expect(balancesBefore(log, 960)).toEqual([910, 930, 880, 900, 1000])
+  })
+
+  it('lists every answer that one trade redeems, with its loan', async () => {
+    const [before, traded, rebalanced] = [1, 2, 3].map(nextTime)
+    const a0 = redemption(traded + 5, 30, 0.5, 8, 'mc-a0')
+    const a1 = redemption(traded + 5, 20, 0.3, 0, 'mc-a1')
+    const rebalance = {
+      createdTime: rebalanced,
+      isRedemption: true,
+      isRebalance: true,
+      loanAmount: -3,
+    }
+    await insertBets('multi', 'mc', [
+      // An old bet that still has its loan on it.
+      {
+        id: 'old',
+        createdTime: before,
+        answerId: 'mc-a2',
+        amount: 60,
+        shares: 90,
+        outcome: 'YES',
+        loanAmount: 7,
+      },
+      // The other answers' part of a trade is a redemption of nothing.
+      ...['mc-a0', 'mc-a1'].map((answerId) => ({
+        id: `none-${answerId}`,
+        createdTime: traded,
+        answerId,
+        amount: 0,
+        shares: 0,
+        outcome: 'NO',
+        isRedemption: true,
+      })),
+      // Two answers redeemed in the same millisecond, read in mixed order.
+      ...a0.flatMap((bet, i) => [bet, a1[i]]),
+      // Each bet of a rebalance pays out, and pays back a loan, by itself.
+      {
+        id: 'reb-a1',
+        answerId: 'mc-a1',
+        amount: -12,
+        shares: -40,
+        outcome: 'NO',
+        ...rebalance,
+      },
+      {
+        id: 'reb-a2',
+        answerId: 'mc-a2',
+        amount: 5,
+        shares: 40,
+        outcome: 'YES',
+        ...rebalance,
+      },
+    ])
+    const log = await fullLog({ userId: 'multi', after: 0 })
+    expect(rowsOf(log).sort()).toEqual(
+      [
+        ['create_bet', -60],
+        ['redeem_shares', 30],
+        ['loan_payment', -8],
+        ['redeem_shares', 20],
+        ['redeem_shares', 12],
+        ['loan_payment', -3],
+        ['redeem_shares', -5],
+        ['loan_payment', -3],
+      ].sort()
+    )
+    // 1000 - 60 + 22 + 20 + 9 - 8
+    expect(balancesBefore(log, 983).at(-1)).toBe(1000)
+  })
+
+  it('lists liquidity added to one answer once', async () => {
+    const [added, answered, addedCash, waited] = [1, 2, 3, 4].map(nextTime)
+    const provide = (
+      id: string,
+      contractId: string,
+      amount: number,
+      createdTime: number
+    ) =>
+      insert('contract_liquidity', {
+        contract_id: contractId,
+        liquidity_id: id,
+        data: {
+          id,
+          userId: 'provider',
+          contractId,
+          answerId: 'mc-a1',
+          amount,
+          createdTime,
+        },
+      })
+    const pay = (
+      id: string,
+      contractId: string,
+      amount: number,
+      createdTime: number,
+      token = 'M$'
+    ) =>
+      insert('txns', {
+        id,
+        amount,
+        category: 'ADD_SUBSIDY',
+        created_time: new Date(createdTime).toISOString(),
+        data: {},
+        from_id: 'provider',
+        from_type: 'USER',
+        to_id: contractId,
+        to_type: 'CONTRACT',
+        token,
+      })
+    // Adding liquidity writes both. Adding an answer writes only a provision.
+    await pay('add', 'mc', 100, added)
+    await provide('add-row', 'mc', 100, added + 300)
+    await provide('answer-cost', 'mc', 100, answered)
+    await pay('add-cash', 'hidden-mc', 40, addedCash, 'CASH')
+    await provide('add-cash-row', 'hidden-mc', 40, addedCash + 2)
+    // This one waited nine seconds for bets on the market.
+    await pay('add-slow', 'mc', 1 / 3, waited)
+    await provide('add-slow-row', 'mc', 1 / 3, waited + 9000)
+    // Neither another market nor another amount is the same payment.
+    await provide('other-market', 'hidden-mc', 1 / 3, waited + 10)
+    await provide('other-amount', 'mc', 30, waited + 20)
+
+    for (const changeType of [undefined, 'ADD_SUBSIDY']) {
+      const log = await fullLog({ userId: 'provider', after: 0, changeType })
+      expect(keysOf(log)).toEqual([
+        'other-amount',
+        'other-market',
+        'add-slow',
+        'add-cash',
+        'answer-cost',
+        'add',
+      ])
     }
   })
 })
