@@ -84,6 +84,7 @@ export const usePerpPositions = (contractId: string, refreshKey = 0) => {
     positions: PerpPositionRow[]
     unsound: PerpPositionRow[]
   } | null>(null)
+  const [failed, setFailed] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -95,6 +96,7 @@ export const usePerpPositions = (contractId: string, refreshKey = 0) => {
       )
         .then((rows) => {
           if (cancelled) return
+          setFailed(false)
           // Rows that fail row-level sanity are kept OUT of `positions` (no
           // consumer can render or price against them) but are NOT discarded:
           // the engine refuses to trade for a user who holds one
@@ -116,7 +118,9 @@ export const usePerpPositions = (contractId: string, refreshKey = 0) => {
             unsound: rows.filter((r) => !isStructurallySoundPositionRow(r)),
           })
         })
-        .catch(() => {})
+        .catch(() => {
+          if (!cancelled) setFailed(true)
+        })
     const cancelBurst =
       refreshKey > 0
         ? scheduleFreshBurst(() => load(true))
@@ -131,5 +135,11 @@ export const usePerpPositions = (contractId: string, refreshKey = 0) => {
 
   // `positions` stays null until the first response so callers can tell
   // "loading" from "no open positions"; `unsound` is empty in both cases.
-  return { positions: state?.positions ?? null, unsound: state?.unsound ?? [] }
+  // `failed` means nothing has arrived yet and the last try went wrong: the
+  // next one follows by itself.
+  return {
+    positions: state?.positions ?? null,
+    unsound: state?.unsound ?? [],
+    failed: failed && !state,
+  }
 }

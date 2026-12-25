@@ -77,6 +77,8 @@ export const PerpPositionPanel = (props: {
   // Shared polled positions from the parent (usePerpPositions). Null while
   // loading.
   positions?: PerpPositionRow[] | null
+  // Nothing has loaded and the last try went wrong (usePerpPositions).
+  positionsFailed?: boolean
   oracleTradingPaused?: boolean
 }) => {
   const { contract, onAction, refreshKey, oracleTradingPaused = false } = props
@@ -142,7 +144,8 @@ export const PerpPositionPanel = (props: {
   }, [contract.id, contract.resolutionTime, user?.id, refresh, refreshKey])
 
   if (!user) return null
-  if (!positions.length && !pastEvents.length) return null
+  if (!positions.length && !pastEvents.length && !props.positionsFailed)
+    return null
 
   const close = async (direction: 'long' | 'short', fraction = 1) => {
     if (oracleTradingPaused) {
@@ -210,6 +213,12 @@ export const PerpPositionPanel = (props: {
 
   return (
     <Col className="gap-3">
+      {props.positionsFailed && (
+        <p className="text-ink-600 text-sm" role="status">
+          We couldn't load your position here, if you have one. We'll keep
+          trying.
+        </p>
+      )}
       {closePending && (
         <p className="text-ink-600 text-xs" role="status">
           Close pending. Your position remains exposed until the next price.
