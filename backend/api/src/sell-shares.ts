@@ -24,13 +24,16 @@ import {
   LoanTrackingRow,
 } from 'shared/helpers/user-contract-loans'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { log } from 'shared/utils'
 import {
   APIError,
   type APIHandler,
   requireSignedInSession,
 } from './helpers/endpoint'
+import {
+  MatchedOrdersChangedError,
+  runTradeTransaction,
+} from './helpers/trade-transaction'
 import { executeNewBetResult } from './place-bet'
 
 const calculateSellResult = (
@@ -224,7 +227,7 @@ const sellSharesMain: APIHandler<'market/:contractId/sell'> = async (
   )
   const simulatedMakerIds = getMakerIdsFromBetResult(simulatedResult)
 
-  const result = await runTransactionWithRetries(async (pgTrans) => {
+  const result = await runTradeTransaction(async (pgTrans) => {
     log(
       `Inside main transaction for user ${uid} selling ${shares} shares on contract id ${contractId}.`
     )
@@ -285,7 +288,7 @@ const sellSharesMain: APIHandler<'market/:contractId/sell'> = async (
     )
     if (!isEqual(simulatedMakerIds, actualMakerIds)) {
       log.warn('Matched limit orders changed from simulated values.')
-      throw new APIError(503, 'Please try betting again.')
+      throw new MatchedOrdersChangedError()
     }
     const betGroupId = randomString(12)
     const betResult = await executeNewBetResult(
