@@ -180,47 +180,13 @@ export function OrderTable(props: {
                 </span>
               </div>
               <div className="px-4 pb-2">
-                <Table>
-                  <thead>
-                    <tr className="text-ink-500 text-xs uppercase tracking-wide">
-                      {!isYou && <th className="pb-2 font-medium"></th>}
-                      <th className="pb-2 font-medium">Outcome</th>
-                      <th className="pb-2 font-medium">
-                        {isPseudoNumeric ? 'Value' : 'Prob'}
-                      </th>
-                      <th className="pb-2 font-medium">Amount</th>
-                      <th className="pb-2 font-medium">
-                        <Row className="items-center justify-between gap-2">
-                          <span>Expires</span>
-                          {isYou &&
-                            answerBets.length > 1 &&
-                            answerBets.some(
-                              (b) => !b.isCancelled && b.amount < b.orderAmount
-                            ) && (
-                              <Button
-                                loading={isCancelling}
-                                size="2xs"
-                                color="gray-outline"
-                                onClick={onCancel}
-                              >
-                                Cancel all
-                              </Button>
-                            )}
-                        </Row>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-ink-100 divide-y">
-                    {answerBets.map((bet) => (
-                      <OrderRow
-                        key={bet.id}
-                        bet={bet}
-                        contract={contract}
-                        isYou={!!isYou}
-                      />
-                    ))}
-                  </tbody>
-                </Table>
+                {/* Its own table, so that its "Cancel all" button cancels
+                    this answer's orders and no others. */}
+                <OrderTable
+                  limitBets={answerBets}
+                  contract={contract}
+                  isYou={isYou}
+                />
               </div>
             </Col>
           )
