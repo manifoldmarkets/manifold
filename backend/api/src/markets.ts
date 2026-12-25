@@ -4,7 +4,7 @@ import {
 } from 'shared/supabase/init'
 import { Column } from 'common/supabase/utils'
 import { toLiteMarket } from 'common/api/market-types'
-import { type APIHandler } from './helpers/endpoint'
+import { APIError, type APIHandler } from './helpers/endpoint'
 import {
   join,
   orderBy,
@@ -33,7 +33,11 @@ const getBeforeValue = async <T extends Column<'contracts'>>(
     return pg.oneOrNone(
       `select ${sortColumn} from contracts where id = $1`,
       [beforeId],
-      (r) => (r ? new Date(r[sortColumn]).toISOString() : undefined)
+      (r) => {
+        if (!r)
+          throw new APIError(404, `Could not find market with id: ${beforeId}`)
+        return new Date(r[sortColumn]).toISOString()
+      }
     )
   } else {
     return undefined
