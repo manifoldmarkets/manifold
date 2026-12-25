@@ -95,8 +95,8 @@ export const UserLikedContractsButton = memo(
                     className="ml-2 h-5 w-5 shrink-0 cursor-pointer"
                     onClick={() => {
                       unreact(contract.id, 'contract', 'like')
-                      setLikedContent(
-                        filteredLikedContent.filter((c) => c.id !== contract.id)
+                      setLikedContent((liked) =>
+                        liked?.filter((c) => c.id !== contract.id)
                       )
                       setLikedContentCount(likedContentCount - 1)
                     }}
