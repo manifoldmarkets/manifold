@@ -1,5 +1,6 @@
 import { Contract } from 'common/contract'
 import { Comment } from 'common/comment'
+import { linkifyEnd } from 'web/components/editor/utils'
 import { useTextEditor } from 'web/components/widgets/editor'
 import { MAX_COMMENT_LENGTH } from 'common/comment'
 import { Col } from 'web/components/layout/col'
@@ -36,13 +37,7 @@ export const EditCommentModal = (props: {
   const submitComment = async () => {
     if (!editor || editor.isEmpty || isSubmitting) return
     setIsSubmitting(true)
-    editor.commands.focus('end')
-    // if last item is text, try to linkify it by adding and deleting a space
-    if (editor.state.selection.empty) {
-      editor.commands.insertContent(' ')
-      const endPos = editor.state.selection.from
-      editor.commands.deleteRange({ from: endPos - 1, to: endPos })
-    }
+    linkifyEnd(editor)
 
     const content = editor.getJSON()
 

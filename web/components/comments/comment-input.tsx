@@ -28,6 +28,7 @@ import { api, APIError } from 'web/lib/api/api'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { track } from 'web/lib/service/analytics'
 import { safeLocalStorage } from 'web/lib/util/local'
+import { linkifyEnd } from '../editor/utils'
 import { CommentOnAnswer } from '../feed/comment-on-answer'
 import { Row } from '../layout/row'
 import { Avatar } from '../widgets/avatar'
@@ -101,13 +102,7 @@ export function CommentInput(props: {
       setIsSubmitting(false)
       return
     }
-    editor.commands.focus('end')
-    // if last item is text, try to linkify it by adding and deleting a space
-    if (editor.state.selection.empty) {
-      editor.commands.insertContent(' ')
-      const endPos = editor.state.selection.from
-      editor.commands.deleteRange({ from: endPos - 1, to: endPos })
-    }
+    linkifyEnd(editor)
 
     try {
       const clearInput = () => {
