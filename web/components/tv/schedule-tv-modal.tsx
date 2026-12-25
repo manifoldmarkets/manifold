@@ -206,7 +206,11 @@ export function ScheduleTVModal(props: {
               <ModActionBadge />
               Featured
             </Row>
-            <ShortToggle on={isFeatured} setOn={(on) => setIsFeatured(on)} />
+            <ShortToggle
+              on={isFeatured}
+              setOn={(on) => setIsFeatured(on)}
+              ariaLabel="Featured"
+            />
           </Row>
         )}
 
