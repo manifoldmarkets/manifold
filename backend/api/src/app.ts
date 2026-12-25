@@ -93,6 +93,21 @@ const RETRYABLE_PG_ERROR_CODES = new Set([
 const isRetryablePgError = (error: any) =>
   typeof error?.code === 'string' && RETRYABLE_PG_ERROR_CODES.has(error.code)
 
+// What express.json() throws for a body it can't take: too large, not JSON, or
+// in an encoding it doesn't know. `expose` marks errors that are the caller's.
+const isRequestBodyError = (error: any) =>
+  error?.expose === true && typeof error.type === 'string'
+
+const getRequestBodyErrorMessage = (error: any) => {
+  if (error.type === 'entity.too.large')
+    return `That is too long to send. The limit is ${Math.floor(
+      error.limit / 1024
+    )} KB.`
+  if (error.type === 'entity.parse.failed')
+    return `The request body is not valid JSON: ${error.message}`
+  return error.message
+}
+
 export const apiErrorHandler: ErrorRequestHandler = (
   error,
   _req,
@@ -112,6 +127,13 @@ export const apiErrorHandler: ErrorRequestHandler = (
         output.details = error.details
       }
       res.status(error.code).json(output)
+    }
+  } else if (isRequestBodyError(error)) {
+    log.info(`Refused request body (${error.type}); returning ${error.status}.`)
+    if (!res.headersSent) {
+      res
+        .status(error.status)
+        .json({ message: getRequestBodyErrorMessage(error) })
     }
   } else if (isRetryablePgError(error)) {
     // The transaction was aborted and rolled back — nothing was committed, and a
@@ -169,8 +191,9 @@ Object.entries(handlers).forEach(([path, handler]) => {
 
   const apiRoute = [
     url,
-    express.json(),
+    // Before the body is parsed, so that a browser can read why it was refused.
     allowCorsUnrestricted,
+    express.json(),
     cache,
     typedEndpoint(path as any, handler as any),
     apiErrorHandler,
