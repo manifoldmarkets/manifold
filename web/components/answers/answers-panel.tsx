@@ -484,6 +484,8 @@ export const EditAnswerModal = (props: {
           buttonClass={clsx(buttonClass('sm', 'gray-outline'), 'h-full')}
           buttonContent={() => (
             <div
+              role="img"
+              aria-label="Color"
               className="h-5 w-5 rounded-full"
               style={{ background: color }}
             />
@@ -803,6 +805,7 @@ export function AnswerComponent(props: {
               feedReason={feedReason}
             />
             <DropdownMenu
+              ariaLabel="Answer options"
               closeOnClick
               buttonContent={
                 <DotsVerticalIcon className="h-5 w-5" aria-hidden />

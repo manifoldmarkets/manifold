@@ -264,7 +264,7 @@ export function HeaderActions(props: {
         eventTrackingName="copy market link"
         trackingInfo={{ contractId: contract.id }}
       />
-      <DropdownMenu items={dropdownItems} />
+      <DropdownMenu ariaLabel="Market options" items={dropdownItems} />
       <ContractInfoDialog
         contract={contract}
         user={user}

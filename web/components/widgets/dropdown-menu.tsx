@@ -38,6 +38,8 @@ export type DropdownItem = {
 export default function DropdownMenu(props: {
   items: DropdownItem[]
   className?: string
+  /** the button's name for screen readers, when it shows only an icon */
+  ariaLabel?: string
   /** usually an icon */
   buttonContent?: ReactNode | ((open: boolean) => ReactNode)
   buttonDisabled?: boolean
@@ -52,6 +54,7 @@ export default function DropdownMenu(props: {
   const {
     items,
     className,
+    ariaLabel = 'Open options',
     buttonContent,
     buttonDisabled,
     buttonClass,
@@ -76,7 +79,7 @@ export default function DropdownMenu(props: {
             )}
             disabled={buttonDisabled}
           >
-            <span className="sr-only">Open options</span>
+            <span className="sr-only">{ariaLabel}</span>
             {!buttonContent ? (
               <DotsHorizontalIcon className="h-5 w-5" aria-hidden="true" />
             ) : typeof buttonContent === 'function' ? (

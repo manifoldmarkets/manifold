@@ -69,6 +69,7 @@ export function FeedDropdown(props: {
 
   return (
     <DropdownMenu
+      ariaLabel="Market options"
       items={feedCardOptions}
       buttonContent={<DotsVerticalIcon className={clsx('h-5 w-5')} />}
       menuWidth={'w-60'}
