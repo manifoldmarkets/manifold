@@ -1,5 +1,12 @@
 'use client'
-import { createContext, ReactNode, useEffect, useRef, useState } from 'react'
+import {
+  createContext,
+  ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { pickBy } from 'lodash'
 import { onIdTokenChanged, User as FirebaseUser } from 'firebase/auth'
 import { auth, firebaseLogout } from 'web/lib/firebase/users'
@@ -115,11 +122,17 @@ export function AuthProvider(props: {
   const committedUserId = useRef(user?.id)
   committedUserId.current = user?.id
 
-  const authUser = !user
-    ? user
-    : !privateUser
-    ? privateUser
-    : { user, privateUser, authLoaded }
+  // The same object until something in it changes: every component that reads
+  // the user renders again when this does.
+  const authUser = useMemo(
+    () =>
+      !user
+        ? user
+        : !privateUser
+        ? privateUser
+        : { user, privateUser, authLoaded },
+    [user, privateUser, authLoaded]
+  )
 
   useEffect(() => {
     if (serverUser === undefined) {
@@ -300,8 +313,12 @@ export function AuthProvider(props: {
             sawFbUser.current = false
             nativeSignOut()
           }
-          // Clear local storage only if we were signed in, otherwise we'll clear referral info
-          if (safeLocalStorage?.getItem(CACHED_USER_KEY))
+          // Clear local storage only if we were signed in, otherwise we'll clear referral info.
+          // The cached user alone doesn't tell: safeLocalStorage drops everything when it's full.
+          if (
+            committedUserId.current ||
+            safeLocalStorage?.getItem(CACHED_USER_KEY)
+          )
             clearLocalStoragePreservingNativeInfo()
         }
       },
