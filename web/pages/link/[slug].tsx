@@ -50,7 +50,7 @@ export default function ClaimPage(props: {
       <SEO
         title="Send Mana"
         description="Send mana to anyone via link!"
-        url="/send"
+        url={`/link/${link.slug}`}
       />
       <div className="mx-auto max-w-xl px-2">
         <Row className="items-center justify-between">

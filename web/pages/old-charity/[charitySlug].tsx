@@ -112,7 +112,11 @@ function CharityPage(props: {
       trackPageView={'charity slug page'}
       trackPageProps={{ charityName: charity.name }}
     >
-      <SEO title={name} description={description} url="/browse" />
+      <SEO
+        title={name}
+        description={description}
+        url={`/old-charity/${charity.id}`}
+      />
       {showConfetti && <FullscreenConfetti />}
 
       <Col className="mx-1 w-full items-center sm:px-0">
