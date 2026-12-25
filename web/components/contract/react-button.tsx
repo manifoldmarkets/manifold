@@ -24,7 +24,8 @@ import { Avatar } from '../widgets/avatar'
 import { LoadingIndicator } from '../widgets/loading-indicator'
 import { Tooltip } from '../widgets/tooltip'
 import { UserLink } from '../widgets/user-link'
-import { api } from 'web/lib/api/api'
+import { api, APIError } from 'web/lib/api/api'
+import { firebaseLogin } from 'web/lib/firebase/users'
 
 const LIKES_SHOWN = 3
 
@@ -101,7 +102,8 @@ export const ReactButton = memo(function ReactButton(props: {
       ? reactions.filter((l: Reaction) => l.user_id != user?.id).length
       : 0) + (reacted ? 1 : 0)
 
-  const disabled = props.disabled || !user
+  // Undefined means we don't know yet if they are signed in.
+  const disabled = props.disabled || user === undefined
   const isMe = contentCreatorId === user?.id
   const [modalOpen, setModalOpen] = useState(false)
 
@@ -144,7 +146,18 @@ export const ReactButton = memo(function ReactButton(props: {
   }
 
   function handleReacted(liked: boolean) {
-    onReact(liked)
+    onReact(liked).catch((e) => {
+      console.error(e)
+      // It wasn't saved, so take it back.
+      setReacted(!liked)
+      if (liked) props.onUnreact?.()
+      else props.onReact?.()
+      toast.error(
+        e instanceof APIError
+          ? e.message
+          : `Failed to ${liked ? 'save' : 'remove'} your ${reactionType}`
+      )
+    })
   }
 
   const likeLongPress = useLongTouch(
@@ -155,7 +168,10 @@ export const ReactButton = memo(function ReactButton(props: {
     },
     () => {
       if (!disabled) {
-        if (isMe && reactionType === 'like') {
+        if (!user) {
+          // Rejects when they close the sign-in window, or it is blocked.
+          firebaseLogin().catch((e) => console.error(e))
+        } else if (isMe && reactionType === 'like') {
           toast("Of course you'd like yourself", { icon: '🙄' })
         } else {
           handleReacted(!reacted)
