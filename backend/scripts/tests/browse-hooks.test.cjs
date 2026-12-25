@@ -900,7 +900,7 @@ test('the notification bell resumes from the newest HTTP row after a live delive
 
 // The unread message badge, over a made-up API that has `chats` unread chats.
 function messageBadgeFixture() {
-  const f = { calls: [], chats: 1, path: '/home', auth: {} }
+  const f = { calls: [], waiting: 0, chats: 1, path: '/home', auth: {} }
   const newMessageAt = '2026-01-01T00:00:00Z'
   const answers = {
     'get-channel-memberships': () => ({
@@ -915,7 +915,9 @@ function messageBadgeFixture() {
     'client-common/lib/api': {
       apiWithAuth: async (path) => {
         f.calls.push(path)
+        f.waiting++
         await new Promise((resolve) => setTimeout(resolve, 5))
+        f.waiting--
         return answers[path]()
       },
     },
@@ -962,7 +964,11 @@ function messageBadgeFixture() {
   // As on a real page: one badge in the sidebar and one in the bottom bar.
   f.badges = () =>
     [0, 1].map(() => useUnseenPrivateMessageChannels(false).unseenChannels)
-  f.settle = () => act(() => new Promise((r) => setTimeout(r, 40)))
+  // Until every request is answered: an answer can lead to the next request.
+  f.settle = async () => {
+    do await act(() => new Promise((r) => setTimeout(r, 10)))
+    while (f.waiting)
+  }
   f.takeCalls = () => f.calls.splice(0).sort()
   return f
 }
