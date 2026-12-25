@@ -548,7 +548,7 @@ export const QRModal = (props: {
         <div className="from-primary-600 to-primary-500 bg-gradient-to-r px-6 py-5">
           <h2 className="text-lg font-semibold text-white">Receive Mana</h2>
           <p className="text-sm text-white/70">
-            Share this QR code to receive mana from {user.name}
+            Anyone who scans this code can send mana to {user.name}
           </p>
         </div>
 
