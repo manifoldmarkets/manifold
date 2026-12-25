@@ -322,6 +322,8 @@ export default function Leagues(props: LeaguesProps) {
                 fadeEdges={!isMobile}
                 showArrowsOnHover={!isMobile}
                 labelsParentClassName="-mb-px gap-1"
+                // Your division too: its "You" label changes the tab's width.
+                revealActiveKey={`${division}-${userDivision}`}
               >
                 {divisions.map((div) => {
                   const isSelected = div === division
@@ -330,6 +332,7 @@ export default function Leagues(props: LeaguesProps) {
                     <button
                       key={div}
                       onClick={() => onSetDivision(div)}
+                      aria-current={isSelected ? 'page' : undefined}
                       className={clsx(
                         'flex shrink-0 items-center gap-2 border-b-2 px-4 py-2 text-sm font-medium transition-colors',
                         isSelected
