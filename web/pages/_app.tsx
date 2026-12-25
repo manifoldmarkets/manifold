@@ -210,7 +210,6 @@ function MyApp({ Component, pageProps }: AppProps<ManifoldPageProps>) {
             Skip to main content
           </a>
           <AuthProvider serverUser={pageProps.auth}>
-            <GoogleOneTapSetup />
             <OptimisticEntitlementsProvider>
               <Sweepstakes>
                 <NativeMessageProvider>
@@ -218,6 +217,8 @@ function MyApp({ Component, pageProps }: AppProps<ManifoldPageProps>) {
                 </NativeMessageProvider>
               </Sweepstakes>
             </OptimisticEntitlementsProvider>
+            {/* After the page, so the page's own effects run first. */}
+            <GoogleOneTapSetup />
           </AuthProvider>
         </ThemeProvider>
       )}

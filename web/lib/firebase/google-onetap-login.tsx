@@ -1,8 +1,8 @@
 'use client'
 import { AUTH_COOKIE_NAME } from 'common/envs/constants'
 import { GoogleAuthProvider, signInWithCredential } from 'firebase/auth'
-import Script from 'next/script'
-import { useEffect, useState } from 'react'
+import { handleClientScriptLoad } from 'next/script'
+import { useEffect, useRef } from 'react'
 import { useUser } from 'web/hooks/use-user'
 import { isFramedInShellPage } from 'web/lib/native/native-message-source'
 import { getCookie } from 'web/lib/util/cookie'
@@ -34,20 +34,22 @@ const initGSI = () => {
 export const GoogleOneTapSetup = () => {
   const user = useUser()
   // Stays true if they then sign in, so Google is set up once per page load.
-  const [isNeeded, setIsNeeded] = useState(false)
+  const isLoaded = useRef(false)
 
   useEffect(() => {
-    if (user || isNeeded) return
+    if (user || isLoaded.current) return
     // Undefined means Firebase hasn't said yet, which can take seconds on
     // phones and in Safari. The cookie is there while someone is signed in, so
     // without one, load now rather than make the prompt late.
     if (user === undefined && getCookie(AUTH_COOKIE_NAME)) return
-    setIsNeeded(true)
+    isLoaded.current = true
+    // Not <Script>: on a slow device that would ask for the script well after
+    // the timer starts, leaving it less of the half second to arrive in.
+    handleClientScriptLoad({ src: 'https://accounts.google.com/gsi/client' })
     setTimeout(() => initGSI(), 500)
-  }, [user, isNeeded])
+  }, [user])
 
-  if (!isNeeded) return null
-  return <Script src="https://accounts.google.com/gsi/client" />
+  return null
 }
 
 export const GoogleOneTapLogin = (props: { className?: string }) => {

@@ -24,11 +24,12 @@ const SET_UP_MS = 600
 
 let page: ReturnType<typeof openPage>
 let user: typeof SIGNED_IN | null | undefined
-let scriptOnPage: boolean
-let timesSetUp: number
+let timesAskedFor: number
+let askedAt: number
+let setUpAt: number[]
 
-const mount = async (cookie: string) => {
-  Object.assign(page.document, { cookie })
+const mount = async (cookie?: string) => {
+  if (cookie !== undefined) Object.assign(page.document, { cookie })
   const { GoogleOneTapSetup } = (await import(ONE_TAP)) as {
     GoogleOneTapSetup: FunctionComponent
   }
@@ -41,9 +42,9 @@ const mount = async (cookie: string) => {
 
 beforeEach(() => {
   user = undefined
-  scriptOnPage = false
-  timesSetUp = 0
-  const initialize = () => void timesSetUp++
+  timesAskedFor = 0
+  setUpAt = []
+  const initialize = () => void setUpAt.push(performance.now())
   page = openPage({
     setUp: (window) => {
       window.google = { accounts: { id: { initialize } } }
@@ -52,11 +53,10 @@ beforeEach(() => {
   standIn({
     'firebase/auth': {},
     'next/script': {
-      default: () => {
-        scriptOnPage = true
-        return null
+      handleClientScriptLoad: () => {
+        timesAskedFor++
+        askedAt = performance.now()
       },
-      __esModule: true,
     },
     'web/hooks/use-user': { useUser: () => user },
     'web/lib/firebase/users': { auth: {} },
@@ -72,40 +72,55 @@ afterEach(async () => {
 
 it('is not loaded for someone signed in, nor while the cookie says they may be', async () => {
   const become = await mount(`theme=dark; ${AUTH_COOKIE}`)
-  assert.equal(scriptOnPage, false)
+  assert.equal(timesAskedFor, 0)
   await become(SIGNED_IN)
   await wait(SET_UP_MS)
-  assert.equal(scriptOnPage, false)
-  assert.equal(timesSetUp, 0)
+  assert.equal(timesAskedFor, 0)
+  assert.equal(setUpAt.length, 0)
 })
 
 it('does not wait for Firebase when there is no auth cookie', async () => {
   const become = await mount('theme=dark')
-  assert.equal(scriptOnPage, true)
+  assert.equal(timesAskedFor, 1)
   await wait(SET_UP_MS)
-  assert.equal(timesSetUp, 1)
+  assert.equal(setUpAt.length, 1)
+  // The script gets the whole half second to arrive. Timers may be 1 ms early.
+  assert.ok(setUpAt[0] - askedAt >= 499)
   // Firebase answers seconds later on a phone.
   await become(null)
   await wait(SET_UP_MS)
-  assert.equal(timesSetUp, 1)
+  assert.equal(timesAskedFor, 1)
+  assert.equal(setUpAt.length, 1)
 })
 
 it('is loaded when the cookie was left by a session that has ended', async () => {
   const become = await mount(AUTH_COOKIE)
   await become(null)
-  assert.equal(scriptOnPage, true)
+  assert.equal(timesAskedFor, 1)
   await wait(SET_UP_MS)
-  assert.equal(timesSetUp, 1)
+  assert.equal(setUpAt.length, 1)
 })
 
 it('is loaded on signing out, and set up only once per page load', async () => {
   const become = await mount(AUTH_COOKIE)
   await become(SIGNED_IN)
   await become(null)
-  assert.equal(scriptOnPage, true)
+  assert.equal(timesAskedFor, 1)
   await wait(SET_UP_MS)
   await become(SIGNED_IN)
   await become(null)
   await wait(SET_UP_MS)
-  assert.equal(timesSetUp, 1)
+  assert.equal(timesAskedFor, 1)
+  assert.equal(setUpAt.length, 1)
+})
+
+// A market embedded in <iframe sandbox="allow-scripts">.
+it('leaves the page alone where cookies cannot be used', async () => {
+  const refuse = () => {
+    throw new Error('The document is sandboxed')
+  }
+  Object.defineProperty(page.document, 'cookie', { get: refuse, set: refuse })
+  await mount()
+  await wait(SET_UP_MS)
+  assert.equal(setUpAt.length, 1)
 })
