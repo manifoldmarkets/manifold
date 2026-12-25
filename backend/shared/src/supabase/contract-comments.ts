@@ -84,7 +84,7 @@ export async function getCommentThread(
       where cc.comment_id = $1 and cc.contract_id = $2
     `,
     [commentId, contractId],
-    convertContractComment
+    (r) => (r ? convertContractComment(r) : null)
   )
   if (!comment) {
     return {
@@ -105,7 +105,7 @@ export async function getCommentThread(
       where cc.comment_id = $1 and cc.contract_id = $2
     `,
           [parentId, contractId],
-          convertContractComment
+          (r) => (r ? convertContractComment(r) : null)
         )
       : comment
 
