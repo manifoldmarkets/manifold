@@ -442,7 +442,14 @@ export const resolveMarketHelper = async (
     contractId: resolvedContract.id,
   })
 
-  await revalidateStaticProps(contractPath(resolvedContract))
+  try {
+    await revalidateStaticProps(contractPath(resolvedContract))
+  } catch (error) {
+    // The market is resolved and can't be again: still tell its traders.
+    log.error(`Revalidating resolved market ${resolvedContract.id} failed`, {
+      error,
+    })
+  }
   const userIdToContractMetric = keyBy(
     updatedContractMetrics.filter((m) =>
       answerId ? m.answerId === answerId : m.answerId == null
