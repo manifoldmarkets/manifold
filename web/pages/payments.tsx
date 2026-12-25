@@ -384,7 +384,7 @@ export const PaymentsModal = (props: {
         {/* Body */}
         <Col className="gap-5 p-6">
           {!canSend && (
-            <div className="bg-scarlet-50 dark:bg-scarlet-900/20 border-scarlet-200 dark:border-scarlet-800 text-scarlet-700 dark:text-scarlet-400 rounded-lg border px-4 py-3 text-sm">
+            <div className="bg-scarlet-50 border-scarlet-200 text-scarlet-700 rounded-lg border px-4 py-3 text-sm">
               {cannotSendMessage}
             </div>
           )}
@@ -475,7 +475,7 @@ export const PaymentsModal = (props: {
 
           {/* Error Message */}
           {error && (
-            <div className="bg-scarlet-50 dark:bg-scarlet-900/20 border-scarlet-200 dark:border-scarlet-800 text-scarlet-600 dark:text-scarlet-400 rounded-lg border px-4 py-3 text-sm">
+            <div className="bg-scarlet-50 border-scarlet-200 text-scarlet-600 rounded-lg border px-4 py-3 text-sm">
               {error}
             </div>
           )}
