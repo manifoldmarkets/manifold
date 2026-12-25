@@ -175,6 +175,8 @@ export const EditChartAnnotationsButton = (props: {
   const { pointerMode, setPointerMode, modAction } = props
   return (
     <Button
+      aria-label="Add chart annotation"
+      aria-pressed={pointerMode === 'annotate'}
       color={pointerMode === 'annotate' ? 'yellow' : 'gray-white'}
       onClick={() => {
         setPointerMode(pointerMode === 'annotate' ? 'zoom' : 'annotate')

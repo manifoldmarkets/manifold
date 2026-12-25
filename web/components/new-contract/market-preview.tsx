@@ -570,6 +570,9 @@ export function MarketPreview(props: {
                 noTap
               >
                 <button
+                  aria-label={
+                    visibility === 'unlisted' ? 'Make public' : 'Make unlisted'
+                  }
                   onClick={() => onToggleVisibility()}
                   className="transition-opacity hover:opacity-70"
                 >
@@ -1087,6 +1090,7 @@ export function MarketPreview(props: {
                               0
                             )
                           }}
+                          aria-label={`Remove answer ${i + 1}`}
                           className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 rounded-full border p-1 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                         >
                           <XIcon className="h-5 w-5" aria-hidden="true" />
@@ -1179,6 +1183,7 @@ export function MarketPreview(props: {
                                 0
                               )
                             }}
+                            aria-label={`Remove answer ${i + 1}`}
                             className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 absolute -right-1 -top-1 rounded-full border p-0.5 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                           >
                             <XIcon className="h-3 w-3" aria-hidden="true" />
@@ -1474,6 +1479,7 @@ export function MarketPreview(props: {
                               0
                             )
                           }}
+                          aria-label={`Remove option ${i + 1}`}
                           className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 rounded-full border p-1 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                         >
                           <XIcon className="h-5 w-5" aria-hidden="true" />
@@ -1766,6 +1772,7 @@ export function MarketPreview(props: {
                                   )
                                 }
                               }}
+                              aria-label={`Remove range ${i + 1}`}
                               className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 rounded-full border p-1 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                             >
                               <XIcon className="h-5 w-5" aria-hidden="true" />
@@ -1816,6 +1823,7 @@ export function MarketPreview(props: {
                                     )
                                   }
                                 }}
+                                aria-label={`Remove range ${i + 1}`}
                                 className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 absolute -right-1 -top-1 rounded-full border p-0.5 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                               >
                                 <XIcon className="h-3 w-3" aria-hidden="true" />
@@ -2145,6 +2153,7 @@ export function MarketPreview(props: {
                                   )
                                 }
                               }}
+                              aria-label={`Remove range ${i + 1}`}
                               className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 rounded-full border p-1 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                             >
                               <XIcon className="h-5 w-5" aria-hidden="true" />
@@ -2195,6 +2204,7 @@ export function MarketPreview(props: {
                                     )
                                   }
                                 }}
+                                aria-label={`Remove range ${i + 1}`}
                                 className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 absolute -right-1 -top-1 rounded-full border p-0.5 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                               >
                                 <XIcon className="h-3 w-3" aria-hidden="true" />
@@ -2393,6 +2403,7 @@ function BinaryProbabilitySection(props: {
         </span>
         {isEditable && onProbabilityChange && (
           <button
+            aria-label="Set starting probability"
             onClick={() => setIsModalOpen(true)}
             className="text-ink-500 hover:text-ink-700"
           >

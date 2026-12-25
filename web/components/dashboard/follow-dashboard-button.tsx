@@ -23,6 +23,8 @@ export function FollowDashboardButton(props: {
   return (
     <Tooltip text={'Bookmark'} placement={ttPlacement}>
       <Button
+        aria-label="Bookmark"
+        aria-pressed={!!isFollowing}
         onClick={(e) => {
           e.preventDefault()
           followDashboard({ dashboardId: dashboardId }).then((result) => {

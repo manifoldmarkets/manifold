@@ -412,6 +412,7 @@ export const PaymentsModal = (props: {
                   </Col>
                 </Row>
                 <button
+                  aria-label={`Remove ${toUser.name}`}
                   onClick={() => {
                     setToUsers([])
                     setRemovedToUser(true)

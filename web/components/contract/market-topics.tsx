@@ -111,6 +111,7 @@ export function MarketTopics(props: TopicRowProps) {
         ))}
         {user && canEdit && (
           <button
+            aria-label={topics.length ? 'Edit topics' : undefined}
             onClick={(e) => {
               e.preventDefault()
               e.stopPropagation()
