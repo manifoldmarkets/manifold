@@ -7,7 +7,9 @@ import { ConfirmationButton } from '../buttons/confirmation-button'
 import { Col } from '../layout/col'
 import { Input } from '../widgets/input'
 import { Title } from '../widgets/title'
-import { api } from 'web/lib/api/api'
+import { api, APIError } from 'web/lib/api/api'
+
+const CONFIRMATION = 'delete my account'
 
 export function DeleteYourselfButton(props: { username: string }) {
   const { username } = props
@@ -18,6 +20,7 @@ export function DeleteYourselfButton(props: { username: string }) {
   }
 
   const [deleteAccountConfirmation, setDeleteAccountConfirmation] = useState('')
+  const [isDeleting, setIsDeleting] = useState(false)
 
   return (
     <ConfirmationButton
@@ -29,30 +32,30 @@ export function DeleteYourselfButton(props: { username: string }) {
       }}
       submitBtn={{
         label: 'Delete account',
-        color:
-          deleteAccountConfirmation == 'delete my account' ? 'red' : 'gray',
+        color: deleteAccountConfirmation == CONFIRMATION ? 'red' : 'gray',
+        isSubmitting: isDeleting,
       }}
       onSubmitWithSuccess={async () => {
-        if (deleteAccountConfirmation == 'delete my account') {
-          toast
-            .promise(deleteAccount(), {
-              loading: 'Deleting account...',
-              success: () => {
-                router.push('/')
-                return 'Account deleted'
-              },
-              error: () => {
-                return 'Failed to delete account'
-              },
-            })
-            .then(() => {
-              return true
-            })
-            .catch(() => {
-              return false
-            })
+        if (deleteAccountConfirmation != CONFIRMATION) {
+          toast.error(`Type '${CONFIRMATION}' to confirm`)
+          return false
         }
-        return false
+        setIsDeleting(true)
+        try {
+          await toast.promise(deleteAccount(), {
+            loading: 'Deleting account...',
+            success: 'Account deleted',
+            error: (e) =>
+              e instanceof APIError ? e.message : 'Failed to delete account',
+          })
+          router.push('/')
+          return true
+        } catch (e) {
+          console.error(e)
+          return false
+        } finally {
+          setIsDeleting(false)
+        }
       }}
     >
       <Col>
@@ -68,7 +71,7 @@ export function DeleteYourselfButton(props: { username: string }) {
         </div>
         <Input
           type="text"
-          placeholder="Type 'delete my account' to confirm"
+          placeholder={`Type '${CONFIRMATION}' to confirm`}
           className="w-full"
           value={deleteAccountConfirmation}
           onChange={(e) => setDeleteAccountConfirmation(e.target.value)}
