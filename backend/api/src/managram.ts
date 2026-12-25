@@ -11,7 +11,7 @@ import {
   UserUpdate,
 } from 'shared/supabase/users'
 import { insertTxns } from 'shared/txn/run-txn'
-import { getUser, getUsers } from 'shared/utils'
+import { getUser, getUsers, log } from 'shared/utils'
 import {
   APIError,
   type APIHandler,
@@ -210,9 +210,19 @@ export const managram: APIHandler<'managram'> = onlyUsersWhoCanPerformAction(
       })
     }, [fromId, ...toIds])
 
+    // The mana has moved. An error from here on would tell the sender that the
+    // send failed, and trying again would send it twice.
     await Promise.all(
       toIds.map((toId) =>
-        createManaPaymentNotification(fromUser, toId, amount, message, token)
+        createManaPaymentNotification(
+          fromUser,
+          toId,
+          amount,
+          message,
+          token
+        ).catch((error) =>
+          log.error('Failed to notify about a mana payment', { toId, error })
+        )
       )
     )
 
