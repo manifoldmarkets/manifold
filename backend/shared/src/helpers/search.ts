@@ -2,7 +2,7 @@ import { log } from 'shared/utils'
 
 export const constructPrefixTsQuery = (term: string) => {
   const sanitized = term
-    .replace(/'/g, "''")
+    .replace(/'/g, ' ') // a quote starts a quoted word in to_tsquery's syntax
     .replace(/[!&|():*<>]/g, '')
     .trim()
   log(`Term: "${sanitized}"`)
@@ -12,10 +12,7 @@ export const constructPrefixTsQuery = (term: string) => {
 }
 
 export const constructIlikeQuery = (term: string) => {
-  const sanitized = term
-    .replace(/'/g, "''")
-    .replace(/[_%()<>]/g, '')
-    .trim()
+  const sanitized = term.replace(/[_%()<>]/g, '').trim()
 
   if (sanitized === '') return ''
   return '%' + sanitized + '%' // ideally we'd do prefix but many groups have leading emojis
