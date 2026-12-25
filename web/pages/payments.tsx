@@ -13,7 +13,7 @@ import { Modal } from 'web/components/layout/modal'
 import { SelectUsers } from 'web/components/select-users'
 import { DisplayUser } from 'common/api/user-types'
 import { AmountInput } from 'web/components/widgets/amount-input'
-import { api } from 'web/lib/api/api'
+import { api, APIError } from 'web/lib/api/api'
 import { useUser } from 'web/hooks/use-user'
 import { ENV_CONFIG, isAdminId } from 'common/envs/constants'
 import { uniq } from 'lodash'
@@ -355,6 +355,7 @@ export const PaymentsModal = (props: {
   const [amount, setAmount] = useState<number | undefined>(defaultAmount)
   const [message, setMessage] = useState(defaultMessage)
   const [loading, setLoading] = useState(false)
+  const [isSlow, setIsSlow] = useState(false)
   const [error, setError] = useState('')
   const [toUsers, setToUsers] = useState<DisplayUser[]>([])
   const [removedToUser, setRemovedToUser] = useState(false)
@@ -365,11 +366,29 @@ export const PaymentsModal = (props: {
     if (toUser) setToUsers([toUser])
   }, [toUser])
 
+  // Closing the dialog doesn't stop a send, and a dialog opened again could send
+  // the same mana twice. So it stays open until the send succeeds or fails. The
+  // request itself never times out, so after a while let people out anyway.
+  const canClose = !loading || isSlow
+  useEffect(() => {
+    if (!loading) return
+    const timeout = setTimeout(() => setIsSlow(true), 30_000)
+    return () => {
+      clearTimeout(timeout)
+      setIsSlow(false)
+    }
+  }, [loading])
+
   const canSubmit =
     canSend && amount && (amount >= 10 || isAdmin) && toUsers.length > 0
 
   return (
-    <Modal open={show} setOpen={setShow} size="sm">
+    <Modal
+      open={show}
+      setOpen={(open) => canClose && setShow(open)}
+      hideCloseButton={!canClose}
+      size="sm"
+    >
       <Col className="bg-canvas-0 overflow-hidden rounded-xl shadow-xl">
         {/* Header */}
         <div className="from-primary-600 to-primary-500 bg-gradient-to-r px-6 py-5">
@@ -479,13 +498,20 @@ export const PaymentsModal = (props: {
               {error}
             </div>
           )}
+          {isSlow && (
+            <p role="status" className="text-ink-600 text-sm">
+              This is taking longer than usual. The mana may still be sent, so
+              check your payments before you try again.
+            </p>
+          )}
         </Col>
 
         {/* Footer */}
         <div className="border-ink-100 dark:border-ink-300 flex items-center justify-between border-t px-6 py-4">
           <button
             onClick={() => setShow(false)}
-            className="text-ink-600 hover:text-ink-800 text-sm font-medium transition-colors"
+            disabled={!canClose}
+            className="text-ink-600 enabled:hover:text-ink-800 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
           >
             Cancel
           </button>
@@ -505,8 +531,14 @@ export const PaymentsModal = (props: {
                 setError('')
                 setShow(false)
                 onSuccess?.(amount)
-              } catch (e: any) {
-                setError(e.message)
+              } catch (e) {
+                // Only a refusal means that nothing was sent. The API can also
+                // break (500), or its answer get lost, after the mana has moved.
+                setError(
+                  e instanceof APIError && e.code !== 500
+                    ? e.message
+                    : 'Something went wrong. The mana may have been sent, so check your payments before you try again.'
+                )
                 console.error(e)
               }
               setLoading(false)
