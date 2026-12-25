@@ -218,7 +218,11 @@ function NotificationsContent(props: {
                     {unseenChannels.length}
                   </div>
                 ) : undefined,
-              content: <PrivateMessagesList />,
+              content: (
+                <div className="px-2">
+                  <PrivateMessagesList />
+                </div>
+              ),
             },
             {
               title: 'Mentions',
