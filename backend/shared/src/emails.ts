@@ -18,6 +18,7 @@ import {
 } from 'common/util/format'
 import { formatNumericProbability } from 'common/pseudo-numeric'
 import { inferPriceDecimals } from 'common/perps/format'
+import { emailAddress } from './helpers/email-address'
 import { sendTemplateEmail, sendTextEmail } from './send-email'
 import { contractUrl, getPrivateUser, getUser, log } from 'shared/utils'
 import { getContractOGProps } from 'common/contract-seo'
@@ -266,7 +267,7 @@ export const sendBulkEmails = async (
     data.append('subject', subject)
     data.append('template', template)
     chunk.forEach(([recipientEmail, details]) => {
-      data.append('to', `${details.name} <${recipientEmail}>`)
+      data.append('to', emailAddress(details.name, recipientEmail))
     })
     data.append(
       'recipient-variables',
@@ -515,7 +516,7 @@ export const sendNewAnswerEmail = async (
   const marketUrl = `https://${DOMAIN}/${creatorUsername}/${slug}`
 
   const subject = `New answer on ${question}`
-  const from = `${name} <info@manifold.markets>`
+  const from = emailAddress(name, 'info@manifold.markets')
 
   return await sendTemplateEmail(
     privateUser.email,
@@ -712,7 +713,10 @@ export const sendNewPrivateMarketEmail = async (
       groupName,
     },
     {
-      from: `${creatorName} on Manifold <no-reply@manifold.markets>`,
+      from: emailAddress(
+        `${creatorName} on Manifold`,
+        'no-reply@manifold.markets'
+      ),
     }
   )
 }
