@@ -8,12 +8,12 @@ import {
   PERP_TAKER_FEE_IMPACT_MAX,
   PERP_TAKER_FEE_BPS_DEFAULT,
 } from 'common/perps/fees'
+import { toFullMarket } from './full-market'
 import {
   createMarketProps,
   createPerpSchema,
   LiteMarket,
   placePerpTradeSchema,
-  toFullMarket,
   toLiteMarket,
   toUltraLiteMarket,
 } from './market-types'
