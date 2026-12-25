@@ -89,7 +89,6 @@ export default function CalibrationPage(props: {
       <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
         <div className="from-primary-100/30 via-canvas-0 to-canvas-0 dark:from-primary-900/10 absolute inset-0 bg-gradient-to-b" />
         <div className="bg-primary-200/20 dark:bg-primary-800/5 absolute -right-64 -top-64 h-[600px] w-[600px] rounded-full blur-3xl" />
-        <div className="bg-yes-200/20 dark:bg-yes-800/5 absolute -bottom-32 -left-32 h-[400px] w-[400px] rounded-full blur-3xl" />
       </div>
 
       <Col className="mx-auto max-w-4xl px-4 py-8 sm:px-6 lg:px-8">
@@ -147,7 +146,7 @@ export default function CalibrationPage(props: {
                   major outlets still presented conflicting headlines, which led
                   to the{' '}
                   <a
-                    className="text-primary-600 dark:text-primary-400 decoration-primary-600/30 dark:decoration-primary-400/30 hover:decoration-primary-600 dark:hover:decoration-primary-400 underline transition-colors"
+                    className="text-primary-600 decoration-primary-600/30 hover:decoration-primary-600 underline transition-colors"
                     target="_blank"
                     href="https://www.theguardian.com/world/2023/oct/19/israel-accuses-bbc-of-modern-blood-libel-over-reporting-of-hospital-strike"
                   >
@@ -174,7 +173,7 @@ export default function CalibrationPage(props: {
                 <p className="text-ink-600 text-sm leading-relaxed">
                   Manifold{' '}
                   <a
-                    className="text-primary-600 dark:text-primary-400 decoration-primary-600/30 dark:decoration-primary-400/30 hover:decoration-primary-600 dark:hover:decoration-primary-400 underline transition-colors"
+                    className="text-primary-600 decoration-primary-600/30 hover:decoration-primary-600 underline transition-colors"
                     target="_blank"
                     href="https://firstsigma.substack.com/p/midterm-elections-forecast-comparison-analysis"
                   >
@@ -191,7 +190,7 @@ export default function CalibrationPage(props: {
         {/* Resources Section */}
         <section>
           <div className="border-ink-200 dark:border-ink-300 from-canvas-0 to-canvas-50 hover:shadow-ink-900/5 group relative overflow-hidden rounded-2xl border bg-gradient-to-br p-6 transition-all duration-300 hover:shadow-lg">
-            <div className="from-primary-200/40 to-yes-200/40 dark:from-primary-800/20 dark:to-yes-800/20 absolute -right-8 -top-8 h-24 w-24 rounded-full bg-gradient-to-br blur-2xl transition-transform duration-300 group-hover:scale-150" />
+            <div className="from-primary-200/40 dark:from-primary-800/20 absolute -right-8 -top-8 h-24 w-24 rounded-full bg-gradient-to-br blur-2xl transition-transform duration-300 group-hover:scale-150" />
             <div className="relative">
               <h2 className="text-ink-900 mb-2 text-lg font-semibold">
                 Additional Resources
@@ -199,7 +198,7 @@ export default function CalibrationPage(props: {
               <p className="text-ink-600 text-sm leading-relaxed">
                 See more{' '}
                 <a
-                  className="text-primary-600 dark:text-primary-400 decoration-primary-600/30 dark:decoration-primary-400/30 hover:decoration-primary-600 dark:hover:decoration-primary-400 font-medium underline transition-colors"
+                  className="text-primary-600 decoration-primary-600/30 hover:decoration-primary-600 font-medium underline transition-colors"
                   target="_blank"
                   href="https://wasabipesto.com/manifold/markets/"
                 >
@@ -362,7 +361,7 @@ function CalibrationCard(props: {
 function MethodologyStep(props: { number: number; children: React.ReactNode }) {
   return (
     <li className="flex gap-3">
-      <span className="bg-primary-100 text-primary-700 dark:bg-primary-900/50 dark:text-primary-300 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold">
+      <span className="bg-primary-100 text-primary-700 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold">
         {props.number}
       </span>
       <span className="pt-0.5">{props.children}</span>
@@ -374,19 +373,17 @@ function BrierScoreBadge(props: { score: number }) {
   const displayScore = Math.round(props.score * 1e5) / 1e5
 
   return (
-    <div className="border-yes-200 dark:border-yes-800/50 bg-yes-50 dark:bg-yes-900/20 flex items-center gap-2 rounded-full border px-3 py-1.5">
-      <div className="bg-yes-500 h-2 w-2 animate-pulse rounded-full" />
+    <div className="flex items-center gap-2 rounded-full border border-teal-200 bg-teal-50 px-3 py-1.5">
+      <div className="h-2 w-2 animate-pulse rounded-full bg-teal-500" />
       <div className="flex items-center gap-1.5">
-        <span className="text-yes-700 dark:text-yes-300 text-sm font-semibold">
+        <span className="text-sm font-semibold text-teal-700">
           {displayScore}
         </span>
         <InfoTooltip
           text="Brier score: Mean squared error of forecasted probability vs true outcome. Closer to 0 is better. A score between 0.1 and 0.2 is excellent."
-          className="text-yes-600 dark:text-yes-400"
+          className="text-teal-700"
         >
-          <span className="text-yes-600 dark:text-yes-400 cursor-help text-xs">
-            Brier
-          </span>
+          <span className="cursor-help text-xs text-teal-700">Brier</span>
         </InfoTooltip>
       </div>
     </div>
