@@ -26,17 +26,16 @@ export const getDashboardProps = async (
     .map((item) => item.slug)
     .slice(0, 20) // preload just the first n questions
 
-  const previews = await fetchLinkPreviews(links)
-  const fullContracts = await getContracts(db, questionSlugs, 'slug')
+  const [previews, fullContracts, headlines] = await Promise.all([
+    fetchLinkPreviews(links),
+    getContracts(db, questionSlugs, 'slug'),
+    api('headlines', removeUndefinedProps({ slug: endpointProps?.slug })),
+  ])
   const contracts = fullContracts.map((c) =>
     // remove some heavy fields that are not needed for the cards
     removeUndefinedProps(omit(c, 'description', 'coverImageUrl'))
   )
 
-  const headlines = await api(
-    'headlines',
-    removeUndefinedProps({ slug: endpointProps?.slug })
-  )
   if (endpointProps?.topSlug) {
     const topSlug = endpointProps.topSlug
     headlines.unshift({

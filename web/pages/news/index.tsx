@@ -41,10 +41,8 @@ export async function getStaticProps() {
 
     const db = await initSupabaseAdmin()
 
-    const [previews, fullContracts] = await Promise.all([
-      fetchLinkPreviews(links),
-      getContracts(db, questionSlugs, 'slug'),
-    ])
+    const previews = await fetchLinkPreviews(links)
+    const fullContracts = await getContracts(db, questionSlugs, 'slug')
     const contracts = fullContracts.map((c) =>
       // remove some heavy fields that are not needed for the cards
       removeUndefinedProps(omit(c, 'description', 'coverImageUrl'))
