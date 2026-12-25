@@ -20,7 +20,11 @@ export function TVPage(props: {
   // Set when the stream shows the live election board instead of a market.
   electionMap?: ElectionMapProps | null
 }) {
-  const schedule = useTVSchedule(props.schedule, props.scheduleId)
+  const schedule = useTVSchedule(
+    props.schedule,
+    // /tv/schedule is the list of events, not the id of one.
+    props.scheduleId === 'schedule' ? null : props.scheduleId
+  )
 
   const contractsList = props.contracts.concat(
     useContracts(
