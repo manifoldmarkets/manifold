@@ -53,9 +53,15 @@ function UnseenNotificationsBubble(props: { privateUser: PrivateUser }) {
       .length + unseenChannels.length
 
   useEffect(() => {
-    if (pathname?.endsWith('notifications')) {
-      setLastSeenTime(Date.now())
-    }
+    // Up to the newest one we know of, not up to now: there can be newer ones
+    // that haven't loaded.
+    if (pathname?.endsWith('notifications') && unseenNotificationGroups.length)
+      setLastSeenTime((prev) =>
+        Math.max(
+          prev,
+          ...unseenNotificationGroups.map((ng) => ng.latestCreatedTime)
+        )
+      )
   }, [pathname, unseenNotifs])
 
   if (unseenNotifs === 0) {

@@ -872,9 +872,11 @@ test('a failed notifications request is reported, keeps a cached list and can be
     }
     const page = await mount(() => useNotifications('bob', api, useCachedState))
     assert.equal(page.value.error, false)
+    assert.equal(page.value.loaded, false)
 
     await act(async () => requests[0].reject(new Error('offline')))
     assert.equal(page.value.error, true)
+    assert.equal(page.value.loaded, false, 'even with a cached list')
     assert.deepEqual(page.value.notifications, cache)
 
     await act(async () => page.value.retry())
@@ -883,6 +885,7 @@ test('a failed notifications request is reported, keeps a cached list and can be
 
     await act(async () => requests[1].resolve([loaded]))
     assert.equal(page.value.error, false)
+    assert.equal(page.value.loaded, true)
     assert.deepEqual(
       Array.from(page.value.notifications, (n) => n.id),
       ['loaded', ...(cache ?? []).map((n) => n.id)]
