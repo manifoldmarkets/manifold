@@ -102,7 +102,7 @@ export function PerpExplainerModal(props: {
           {showHubLink && (
             <Link
               href="/perps"
-              className="text-primary-600 dark:text-primary-400 text-sm hover:underline"
+              className="text-primary-600 text-sm hover:underline"
             >
               All perpetual markets →
             </Link>
@@ -155,7 +155,7 @@ export function PerpExplainerContent(props: {
             </h2>
             <Link
               href="/perps"
-              className="text-primary-600 hover:text-primary-500 dark:text-primary-400 shrink-0 text-sm"
+              className="text-primary-600 hover:text-primary-500 shrink-0 text-sm"
             >
               All perpetual markets →
             </Link>

@@ -990,7 +990,7 @@ export default function PerpsPage(props: { perps: Contract[] }) {
                 onClick={showExplainer}
                 aria-haspopup="dialog"
                 aria-expanded={explainerOpen}
-                className="text-primary-600 hover:text-primary-500 dark:text-primary-400 underline decoration-dotted underline-offset-4"
+                className="text-primary-600 hover:text-primary-500 underline decoration-dotted underline-offset-4"
               >
                 How perps work
               </button>
@@ -1949,7 +1949,7 @@ const Terminal = (props: {
       <Row className="flex-wrap items-start justify-between gap-3">
         <Col className="min-w-0 gap-1">
           <Row className="items-baseline gap-3">
-            <span className="text-primary-600 dark:text-primary-400 font-mono text-xl font-bold">
+            <span className="text-primary-600 font-mono text-xl font-bold">
               {getPerpTicker(contract)}
             </span>
             <span className="text-ink-900 truncate text-lg font-medium">
@@ -1977,7 +1977,7 @@ const Terminal = (props: {
         </Col>
         <Link
           href={contractPath(contract)}
-          className="text-primary-600 hover:text-primary-500 dark:text-primary-400 flex shrink-0 items-center gap-1 text-sm"
+          className="text-primary-600 hover:text-primary-500 flex shrink-0 items-center gap-1 text-sm"
         >
           Full market page
           <ExternalLinkIcon className="h-4 w-4" />
@@ -2288,13 +2288,13 @@ const WatchRow = (props: {
       className={clsx(
         WATCH_GRID,
         'px-3 py-2 text-left transition-colors',
-        selected ? 'bg-primary-50 dark:bg-primary-900/20' : 'hover:bg-canvas-50'
+        selected ? 'bg-primary-50' : 'hover:bg-canvas-50'
       )}
     >
       <span
         className={clsx(
           'truncate font-mono text-sm font-bold',
-          selected ? 'text-primary-600 dark:text-primary-400' : 'text-ink-900'
+          selected ? 'text-primary-600' : 'text-ink-900'
         )}
       >
         {getPerpTicker(contract)}
@@ -2363,7 +2363,7 @@ const RelatedMarkets = (props: {
             Related
           </span>
         )}
-        <span className="text-primary-600 dark:text-primary-400 font-mono text-xs font-bold">
+        <span className="text-primary-600 font-mono text-xs font-bold">
           {getPerpTicker(perp)}
         </span>
         <span className="text-ink-500 truncate text-xs">
@@ -2398,7 +2398,7 @@ const RelatedMarkets = (props: {
       </Col>
       <Link
         href={createUrl}
-        className="text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20 border-ink-200 dark:border-ink-300 flex items-center justify-center gap-1 border-t px-3 py-2 text-sm font-medium"
+        className="text-primary-600 hover:bg-primary-50 border-ink-200 dark:border-ink-300 flex items-center justify-center gap-1 border-t px-3 py-2 text-sm font-medium"
       >
         <PlusIcon className="h-4 w-4" />
         Create a market about {topicLabel(primaryTopic)}
@@ -2842,7 +2842,7 @@ const PerpsIntroduction = (props: {
         type="button"
         onClick={props.onLearn}
         aria-haspopup="dialog"
-        className="text-primary-600 hover:text-primary-500 dark:text-primary-400 min-h-[44px] self-start text-sm font-medium hover:underline"
+        className="text-primary-600 hover:text-primary-500 min-h-[44px] self-start text-sm font-medium hover:underline"
       >
         Learn how perps work →
       </button>
@@ -2915,7 +2915,7 @@ const MarketParameters = (props: { contract: PerpContract }) => {
         <span className="text-ink-400 text-[11px] font-medium uppercase tracking-wider">
           This market
         </span>
-        <span className="text-primary-600 dark:text-primary-400 font-mono text-xs font-bold">
+        <span className="text-primary-600 font-mono text-xs font-bold">
           {getPerpTicker(contract)}
         </span>
       </Row>
