@@ -180,8 +180,10 @@ export const useSortedPrivateMessageMemberships = (
       })
   }, [userId, forChannelId])
   return {
-    channels: channelMemberships?.channels,
-    memberIdsByChannelId: channelMemberships?.memberIdsByChannelId,
+    ...(channelMemberships ?? {
+      channels: undefined,
+      memberIdsByChannelId: undefined,
+    }),
     confirmedEmpty: emptyKey === key,
   }
 }
