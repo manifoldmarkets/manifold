@@ -513,7 +513,8 @@ export async function sendJobAlert(
           { ...notifications.get(m.user.userId)!, data: undefined },
           message.title,
           plainBody,
-        ])
+        ]),
+        { throwOnFailure: true }
       )
     } catch (error) {
       uncertain = true

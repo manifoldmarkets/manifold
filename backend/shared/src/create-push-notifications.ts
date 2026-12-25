@@ -1,5 +1,5 @@
 import { createHash } from 'crypto'
-import { Expo, ExpoPushMessage } from 'expo-server-sdk'
+import { Expo, ExpoPushMessage, ExpoPushTicket } from 'expo-server-sdk'
 
 import { Notification } from 'common/notification'
 import { PrivateUser } from 'common/user'
@@ -21,8 +21,12 @@ const tokenRef = (token: string | undefined) =>
     ? `sha256:${createHash('sha256').update(token).digest('hex').slice(0, 8)}`
     : '(none)'
 
+// A request the push service refuses is logged and skipped: callers store
+// on-site notifications and send emails after this, and those must still go
+// out. Pass throwOnFailure to be told instead.
 export const createPushNotifications = async (
-  userAndNotification: [PrivateUser, Notification, string, string][]
+  userAndNotification: [PrivateUser, Notification, string, string][],
+  options: { throwOnFailure?: boolean } = {}
 ) => {
   const pg = createSupabaseDirectClient()
   const expo = createExpoClient()
@@ -62,7 +66,18 @@ export const createPushNotifications = async (
   // Pushes Expo accepted (ok tickets), returned for callers that report it.
   let accepted = 0
   for (const chunk of chunks) {
-    const tickets = await expo.sendPushNotificationsAsync(chunk)
+    let tickets: ExpoPushTicket[]
+    try {
+      tickets = await expo.sendPushNotificationsAsync(chunk)
+    } catch (error) {
+      if (options.throwOnFailure) throw error
+      // The message only: the error's details can list push tokens.
+      log.error(`Failed to send ${chunk.length} push notifications`, {
+        error: String(error),
+      })
+      messageOffset += chunk.length
+      continue
+    }
 
     const values: {
       id: string
