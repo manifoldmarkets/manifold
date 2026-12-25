@@ -192,6 +192,29 @@ Object.entries(handlers).forEach(([path, handler]) => {
   }
 })
 
+// MCP clients read JSON-RPC. Without this, a body that express.json() refuses is
+// answered with Express's own page, which holds a stack trace unless NODE_ENV is
+// production. Codes as the MCP library uses them.
+const mcpErrorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
+  // `expose` marks errors that are the caller's. One in a compressed body has no
+  // `type`.
+  const isBodyError = error?.expose === true
+  if (isBodyError) {
+    const reason = error.type ?? error.message
+    log.info(`Refused MCP body (${reason}); returning ${error.status}.`)
+  } else log.error(error)
+  if (res.headersSent) return
+  const code = !isBodyError
+    ? -32603
+    : error.type === 'entity.parse.failed'
+    ? -32700
+    : -32000
+  const message = isBodyError ? error.message : 'Internal server error'
+  res
+    .status(isBodyError ? error.status : 500)
+    .json({ jsonrpc: '2.0', error: { code, message }, id: null })
+}
+
 // Add MCP POST endpoint. The handler is unauthenticated (it wraps already-public
 // read-only tools), so rate-limit by client IP to prevent abuse / DoS. Limits
 // are intentionally generous for legitimate MCP sessions while bounding cost.
@@ -207,7 +230,8 @@ app.post(
     metricName: 'mcp/rate_limit',
   }),
   express.json({ limit: '256kb' }),
-  handleMcpRequest
+  handleMcpRequest,
+  mcpErrorHandler
 )
 
 addOldRoutes(app)
