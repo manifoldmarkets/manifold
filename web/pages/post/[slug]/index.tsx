@@ -54,8 +54,10 @@ export async function getStaticProps(props: { params: { slug: string } }) {
     if (!postData) {
       return { notFound: true }
     }
-    const creator = await getUserById(postData.creatorId)
-    const comments = await getCommentsOnPost(postData.id)
+    const [creator, comments] = await Promise.all([
+      getUserById(postData.creatorId),
+      getCommentsOnPost(postData.id),
+    ])
     const watched: string[] = []
     const skipped: string[] = []
 
