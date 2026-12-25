@@ -198,7 +198,7 @@ export function UserBetsTable(props: { user: User }) {
       ...metricsByContract,
       ...missingMetrics,
     }
-  }, [JSON.stringify(contracts), metricsByContract])
+  }, [contracts, metricsByContract])
 
   const queriedContracts = query
     ? contracts?.filter((c) =>

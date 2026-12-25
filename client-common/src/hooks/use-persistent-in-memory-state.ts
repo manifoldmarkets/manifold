@@ -9,8 +9,9 @@ export function isFunction<T>(
   return typeof value === 'function'
 }
 export const usePersistentInMemoryState = <T>(initialValue: T, key: string) => {
+  // A function, so that the stored JSON is parsed on the first render only.
   const [state, setState] = useState<T>(
-    safeJsonParse(store[key]) ?? initialValue
+    () => safeJsonParse(store[key]) ?? initialValue
   )
 
   useEffect(() => {
