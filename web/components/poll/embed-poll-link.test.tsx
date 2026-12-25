@@ -3,7 +3,6 @@
 //   node -r ./test-register.cjs --test components/poll/embed-poll-link.test.tsx
 import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
-import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { PollContract } from 'common/contract'
 import { restoreModules, standIn } from 'web/lib/native/test-page'
