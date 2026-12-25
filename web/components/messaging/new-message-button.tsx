@@ -144,18 +144,18 @@ function NewMessageModal(props: {
             {users.map((user) => (
               <div
                 key={user.id}
-                className="bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 animate-in fade-in slide-in-from-left-2 flex items-center gap-1.5 rounded-full py-1 pl-1 pr-2 text-sm font-medium duration-150"
+                className="bg-primary-100 text-primary-700 animate-in fade-in slide-in-from-left-2 flex items-center gap-1.5 rounded-full py-1 pl-1 pr-2 text-sm font-medium duration-150"
               >
                 <Avatar
                   username={user.username}
                   avatarUrl={user.avatarUrl}
                   size="2xs"
-                  className="ring-primary-200 dark:ring-primary-700 ring-1"
+                  className="ring-primary-200 ring-1"
                 />
                 <span className="max-w-[120px] truncate">{user.name}</span>
                 <button
                   onClick={() => removeUser(user.id)}
-                  className="hover:bg-primary-200 dark:hover:bg-primary-800 -mr-0.5 rounded-full p-0.5 transition-colors"
+                  className="hover:bg-primary-200 -mr-0.5 rounded-full p-0.5 transition-colors"
                 >
                   <XIcon className="h-3.5 w-3.5" />
                 </button>
@@ -199,7 +199,7 @@ function NewMessageModal(props: {
                     filteredUsers.map((user) => (
                       <MenuItem key={user.id}>
                         <button
-                          className="hover:bg-primary-50 dark:hover:bg-primary-900/20 data-[focus]:bg-primary-50 dark:data-[focus]:bg-primary-900/20 flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors"
+                          className="hover:bg-primary-50 data-[focus]:bg-primary-50 flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors"
                           onClick={() => addUser(user)}
                         >
                           <Avatar
