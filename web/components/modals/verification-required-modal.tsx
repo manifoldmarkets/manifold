@@ -54,12 +54,7 @@ export function VerificationRequiredModal({
   }
 
   return (
-    <Modal
-      ariaLabel="Identity verification"
-      open={open}
-      setOpen={handleClose}
-      size="sm"
-    >
+    <Modal open={open} setOpen={handleClose} size="sm">
       <Col className={MODAL_CLASS}>
         {isUnavailable ? (
           <UnavailableContent onClose={handleClose} action={action} />
@@ -96,9 +91,9 @@ function VerifyContent({
   return (
     <>
       <ShieldCheckIcon className="text-primary-500 mx-auto h-16 w-16" />
-      <div className="text-primary-700 text-center text-2xl font-semibold">
+      <h2 className="text-primary-700 text-center text-2xl font-semibold">
         {isFlagged ? 'Verification Needed' : 'Verification Required'}
-      </div>
+      </h2>
       <div className="text-ink-600 text-center">
         {isFlagged
           ? `Your account has been flagged for review. To ${action}, please complete identity verification. If verification succeeds, your bonus eligibility will be reinstated.`
@@ -142,9 +137,9 @@ function UnavailableContent({
   return (
     <>
       <XCircleIcon className="text-scarlet-500 mx-auto h-16 w-16" />
-      <div className="text-scarlet-600 text-center text-2xl font-semibold">
+      <h2 className="text-scarlet-600 text-center text-2xl font-semibold">
         Not Eligible
-      </div>
+      </h2>
       <div className="text-ink-600 text-center">
         You can't {action} on this account.
       </div>

@@ -35,7 +35,8 @@ export function ModActionTag(props: { admin?: boolean; className?: string }) {
       )}
     >
       <ModActionIcon admin={admin} className="h-3.5 w-3.5" />
-      {admin ? 'Admin' : 'Mod'}
+      {/* spaces so that it reads as a separate word; they take no room here */}
+      {admin ? ' Admin ' : ' Mod '}
     </span>
   )
 }
