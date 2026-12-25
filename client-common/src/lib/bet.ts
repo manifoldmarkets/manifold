@@ -9,7 +9,12 @@ import { calculateCpmmMultiArbitrageBet } from 'common/calculate-cpmm-arbitrage'
 import { sumBy } from 'lodash'
 import { addObjects } from 'common/util/object'
 import { computeCpmmBet } from 'common/new-bet'
-import { MAX_CPMM_PROB, MIN_CPMM_PROB } from 'common/contract'
+import {
+  MAX_CPMM_PROB,
+  MAX_STONK_PROB,
+  MIN_CPMM_PROB,
+  MIN_STONK_PROB,
+} from 'common/contract'
 import { TRADE_TERM } from 'common/envs/constants'
 import { isMultiCpmm, MarketContract } from 'common/contract'
 const DEFAULT_SLIPPAGE = 0.1
@@ -48,10 +53,15 @@ export const getLimitBetReturns = (
       }
   const prob = getCpmmProbability(cpmmState.pool, cpmmState.p)
   const slippage = slippageProtection ? DEFAULT_SLIPPAGE : 1
+  // The server stops a bet on a stock earlier, unless it comes with a limit.
+  const [minProb, maxProb] =
+    contract.outcomeType === 'STONK' && !slippageProtection
+      ? [MIN_STONK_PROB, MAX_STONK_PROB]
+      : [MIN_CPMM_PROB, MAX_CPMM_PROB]
   const floatLimitProb = Math.max(
-    MIN_CPMM_PROB,
+    minProb,
     Math.min(
-      MAX_CPMM_PROB,
+      maxProb,
       outcome === 'YES' ? prob + slippage : prob - slippage
     )
   )
@@ -122,12 +132,15 @@ export const getLimitBetReturns = (
         : err?.message) ??
       `An error occurred during ${TRADE_TERM} calculation, try again.`
   }
-  const remainingMatched = limitProb
-    ? ((orderAmount ?? 0) - amount) /
-      (outcome === 'YES' ? limitProb : 1 - limitProb)
-    : 0
+  // What a limit order can't buy yet waits, and is bought later at the limit
+  // price. What a quick bet can't buy is never spent.
+  const isLimitOrder = manualLimitProb !== undefined
+  const limitPrice = outcome === 'YES' ? limitProb : 1 - limitProb
+  const remainingMatched =
+    isLimitOrder && limitPrice > 0 ? (orderAmount - amount) / limitPrice : 0
   const currentPayout = shares + remainingMatched
-  const currentReturn = betAmount ? (currentPayout - betAmount) / betAmount : 0
+  const spent = isLimitOrder ? orderAmount : amount
+  const currentReturn = spent ? (currentPayout - spent) / spent : 0
 
   return {
     orderAmount,
