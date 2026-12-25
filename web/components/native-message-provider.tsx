@@ -1,5 +1,4 @@
-import { app } from 'web/lib/firebase/init'
-import { setFirebaseUserViaJson } from 'common/firebase-auth'
+import { setFirebaseUserViaJson } from 'web/lib/firebase/set-user-via-json'
 import { getSourceUrl, Notification } from 'common/notification'
 import {
   handlePushNotificationPermissionStatus,
@@ -115,7 +114,7 @@ export const NativeMessageProvider = (props: { children: React.ReactNode }) => {
         // retry collapses to a no-op.
         const apply = async () => {
           if (auth.currentUser?.email === user.email) return
-          await setFirebaseUserViaJson(user, app, true)
+          await setFirebaseUserViaJson(user)
         }
         const next = fbUserHandoffChain.current.then(apply, apply)
         fbUserHandoffChain.current = next

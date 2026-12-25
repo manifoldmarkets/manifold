@@ -81,9 +81,6 @@ const mount = async (
 
   standIn({
     'next/router': { useRouter: () => router },
-    'common/firebase-auth': {
-      setFirebaseUserViaJson: async (user: unknown) => void signedIn.push(user),
-    },
     'common/notification': { getSourceUrl: () => '/home' },
     'web/hooks/use-native-quest-sync': {
       useNativeQuestSync: (...args: unknown[]) => void questSyncs.push(args),
@@ -92,7 +89,9 @@ const mount = async (
     'web/lib/api/api': {
       api: async (...args: unknown[]) => void apiCalls.push(args),
     },
-    'web/lib/firebase/init': { app: {} },
+    'web/lib/firebase/set-user-via-json': {
+      setFirebaseUserViaJson: async (user: unknown) => void signedIn.push(user),
+    },
     'web/lib/firebase/users': { auth: { currentUser: null } },
     'web/lib/service/analytics': {
       track: (...args: unknown[]) => void tracked.push(args),
