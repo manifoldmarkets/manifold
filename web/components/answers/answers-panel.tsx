@@ -460,7 +460,7 @@ export const EditAnswerModal = (props: {
   }
 
   return (
-    <Modal open={open} setOpen={setOpen}>
+    <Modal ariaLabel="Edit answer" open={open} setOpen={setOpen}>
       <Col className={clsx('bg-canvas-50 gap-2 rounded-md p-4')}>
         <span className={'font-semibold'}>Title</span>
         <Row className={'gap-1'}>
@@ -898,7 +898,7 @@ function AnswerOrdersButton(props: {
       <button className={buttonClassName} onClick={() => setOpen(true)}>
         Your Orders
       </button>
-      <Modal open={open} setOpen={setOpen} size="sm">
+      <Modal ariaLabel="Your Orders" open={open} setOpen={setOpen} size="sm">
         <Col className={clsx(MODAL_CLASS, SCROLLABLE_MODAL_CLASS)}>
           <YourOrders
             contract={contract}

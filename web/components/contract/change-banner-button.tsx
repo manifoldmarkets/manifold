@@ -96,7 +96,13 @@ const ChangeBannerModal = (props: {
   const src = contract.coverImageUrl
 
   return (
-    <Modal open={open} setOpen={setOpen} size="xl" className="!m-0">
+    <Modal
+      ariaLabel="Banner"
+      open={open}
+      setOpen={setOpen}
+      size="xl"
+      className="!m-0"
+    >
       <div className="flex flex-col items-center gap-2">
         {src != undefined ? (
           <>

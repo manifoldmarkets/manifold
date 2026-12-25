@@ -2342,6 +2342,7 @@ export function MarketPreview(props: {
       {/* Topics Modal */}
       {isEditable && onUpdateGroups && (
         <Modal
+          ariaLabel="Edit topics"
           open={isTopicsModalOpen}
           setOpen={handleSetTopicsModal}
           size="md"

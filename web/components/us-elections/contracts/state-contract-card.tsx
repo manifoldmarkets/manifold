@@ -134,6 +134,7 @@ export function ChooseStateButton(props: {
         Choose state
       </button>
       <Modal
+        ariaLabel="Choose state"
         open={openStateSelectModal}
         setOpen={setOpenStateSelectModal}
         className={MODAL_CLASS}

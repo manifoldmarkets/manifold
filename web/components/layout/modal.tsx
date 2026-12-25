@@ -1,7 +1,7 @@
 import { Dialog, DialogBackdrop, DialogPanel } from '@headlessui/react'
 import { XIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
-import { CSSProperties, ReactNode, useEffect, useRef } from 'react'
+import { CSSProperties, ReactNode, useEffect, useRef, useState } from 'react'
 import { useVisualViewport } from 'web/hooks/use-visual-viewport'
 
 export const MODAL_CLASS = // card color and spacing
@@ -18,6 +18,7 @@ export function Modal(props: {
   position?: 'center' | 'top' | 'bottom'
   className?: string
   onClose?: () => void
+  // The dialog's name for screen readers. Without it, its first heading is used.
   ariaLabel?: string
   hideCloseButton?: boolean
   adaptToKeyboard?: boolean
@@ -82,12 +83,19 @@ export function Modal(props: {
     wasOpenRef.current = open
   }, [open, onClose])
 
+  const [panel, setPanel] = useState<HTMLElement | null>(null)
+  const [heading, setHeading] = useState<string>()
+  // Checked on every render: the heading can appear after the dialog opens.
+  useEffect(() => {
+    setHeading(panel?.querySelector('h1, h2, h3')?.textContent || undefined)
+  })
+
   return (
     <Dialog
       className="text-ink-1000 relative z-50 focus:outline-none"
       open={open}
       onClose={setOpen ?? (() => {})}
-      aria-label={ariaLabel}
+      aria-label={ariaLabel ?? heading}
       // prevent modal from re-opening from bubbled event if Modal is child of the open button
       onClick={(e: any) => e.stopPropagation()}
     >
@@ -113,6 +121,7 @@ export function Modal(props: {
               positionClass,
               className
             )}
+            ref={setPanel}
           >
             {children}
 

@@ -52,7 +52,12 @@ export function NumericBetButton(props: {
       >
         Higher
       </Button>
-      <Modal open={open} setOpen={setOpen} size="md">
+      <Modal
+        ariaLabel={`Bet on ${contract.question}`}
+        open={open}
+        setOpen={setOpen}
+        size="md"
+      >
         <Col className={'bg-canvas-0 p-3'}>
           <NumericBetPanel contract={contract} mode={direction} />
         </Col>

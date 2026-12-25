@@ -2781,6 +2781,7 @@ const Suggestions = () => {
         </Col>
       </div>
       <Modal
+        ariaLabel="Hide this suggestion?"
         open={!!pendingHide}
         setOpen={(open) => {
           if (!open) {

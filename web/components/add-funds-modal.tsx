@@ -44,6 +44,7 @@ export function AddFundsModal(props: {
 
   return (
     <Modal
+      ariaLabel="Buy mana"
       open={open}
       setOpen={setOpen}
       size="lg"

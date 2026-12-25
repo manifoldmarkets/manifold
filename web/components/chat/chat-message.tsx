@@ -181,7 +181,11 @@ export const MultiUserModal = (props: {
 }) => {
   const { showUsers, setShowUsers, otherUsers } = props
   return (
-    <Modal open={showUsers} setOpen={setShowUsers}>
+    <Modal
+      ariaLabel="Users who joined the chat"
+      open={showUsers}
+      setOpen={setShowUsers}
+    >
       <Col className={clsx(MODAL_CLASS)}>
         {otherUsers?.map((user) => (
           <Row

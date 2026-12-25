@@ -104,6 +104,7 @@ export const ManaEarnedBreakdown = (props: {
 
   return (
     <Modal
+      ariaLabel={`Mana earned by ${user.name}`}
       className={clsx(MODAL_CLASS)}
       open={showDialog}
       setOpen={(open) => setShowDialog(open)}

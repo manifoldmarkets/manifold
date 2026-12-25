@@ -68,7 +68,12 @@ export function AddBoostButton(props: {
       />
 
       {showAnalytics && (
-        <Modal open={showAnalytics} setOpen={setShowAnalytics} size="md">
+        <Modal
+          ariaLabel="Boost Analytics"
+          open={showAnalytics}
+          setOpen={setShowAnalytics}
+          size="md"
+        >
           <Col className="bg-canvas-0 gap-4 rounded-lg p-6">
             <Row className="items-center gap-2 text-xl font-semibold">
               <BsRocketTakeoff className="h-6 w-6" />
@@ -196,7 +201,12 @@ function BoostPurchaseModal(props: {
 
   return (
     <>
-      <Modal open={open} setOpen={setOpen} size="sm">
+      <Modal
+        ariaLabel="Boost this market"
+        open={open}
+        setOpen={setOpen}
+        size="sm"
+      >
         <Col className="bg-canvas-0 gap-4 rounded-lg p-6">
           <Row className="items-center gap-2 text-xl font-semibold">
             <BsRocketTakeoff className="h-6 w-6" />

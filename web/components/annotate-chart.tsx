@@ -45,7 +45,7 @@ export const AnnotateChartModal = (props: {
   }
 
   return (
-    <Modal open={open} setOpen={setOpen}>
+    <Modal ariaLabel="Add chart annotation" open={open} setOpen={setOpen}>
       <Col className={clsx(MODAL_CLASS)}>
         <Row className={'mt-1 w-full items-start justify-start'}>
           <span className={'text-primary-700 text-xl'}>
@@ -160,7 +160,7 @@ export const ReadChartAnnotationModal = (props: {
   const author = useDisplayUserById(user_id || creator_id || undefined)
 
   return (
-    <Modal open={open} setOpen={setOpen}>
+    <Modal ariaLabel="Chart annotation" open={open} setOpen={setOpen}>
       <Col className={clsx(MODAL_CLASS)}>
         <Col className={'w-full'}>
           <Row className={' justify-between'}>

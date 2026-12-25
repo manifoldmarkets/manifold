@@ -694,6 +694,7 @@ function CommunityTab({
 
       {showAdd && (
         <Modal
+          ariaLabel="Add questions"
           open
           setOpen={(o) => {
             if (!o) setShowAdd(false)

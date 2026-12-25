@@ -114,7 +114,12 @@ function PostBoostPurchaseModal(props: {
 
   return (
     <>
-      <Modal open={open} setOpen={setOpen} size="sm">
+      <Modal
+        ariaLabel="Boost this post"
+        open={open}
+        setOpen={setOpen}
+        size="sm"
+      >
         <Col className="bg-canvas-0 gap-4 rounded-lg p-6">
           <Row className="items-center gap-2 text-xl font-semibold">
             <BsRocketTakeoff className="h-6 w-6" />
