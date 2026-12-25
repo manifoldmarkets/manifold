@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { CommentWithTotalReplies, ContractComment } from 'common/comment'
 import { Contract, MarketContract } from 'common/contract'
-import { groupBy, isEqual, keyBy, orderBy, uniq, uniqBy } from 'lodash'
+import { every, groupBy, isEqual, keyBy, orderBy, uniq, uniqBy } from 'lodash'
 import { memo, useCallback, useEffect, useState } from 'react'
 import { usePrivateUser, useUser } from 'web/hooks/use-user'
 import { ContractMention } from './contract/contract-mention'
@@ -91,6 +91,12 @@ const ACTIVITY_TYPES = [
 
 const PRESET_BET_AMOUNTS = [500, 1000, 10000]
 
+// What the custom amount box shows for an amount. It is empty for a preset.
+const getCustomAmountString = (amount: number | undefined) =>
+  amount === undefined || PRESET_BET_AMOUNTS.includes(amount)
+    ? ''
+    : String(amount)
+
 export function SiteActivity(props: { className?: string }) {
   const { className } = props
   const privateUser = usePrivateUser()
@@ -136,25 +142,22 @@ export function SiteActivity(props: { className?: string }) {
 
   // State to manage the custom input value within the dropdown
   const [customAmountString, setCustomAmountString] = useState<string>(
-    PRESET_BET_AMOUNTS.includes(minBetAmount ?? 0)
-      ? ''
-      : minBetAmount !== undefined
-      ? String(minBetAmount)
-      : ''
+    getCustomAmountString(minBetAmount)
   )
 
   const updateActivityState = useCallback(
     (newState: Partial<ActivityState>) => {
+      // The same filters make the same request, which is not sent again, so a
+      // list cleared here would never be filled.
+      const unchanged = every(newState, (value, key) =>
+        isEqual(value, activityState[key as keyof ActivityState])
+      )
+      if (unchanged) return
       setOffset(0)
       setAllData(undefined)
-      setTimeout(() => {
-        setActivityState((prevState) => ({
-          ...prevState,
-          ...newState,
-        }))
-      }, 100)
+      setActivityState((prevState) => ({ ...prevState, ...newState }))
     },
-    [setActivityState, setOffset]
+    [activityState, setActivityState, setOffset]
   )
 
   // Update filter mode when switching between different filtering options
@@ -189,7 +192,9 @@ export function SiteActivity(props: { className?: string }) {
   )
 
   useEffect(() => {
-    if (data) {
+    // Wait for loading to end rather than for data to change: it does not
+    // change when the filters go back to what they were before an answer came.
+    if (data && !loading) {
       setAllData((prev) => {
         if (!prev) return data
         // Ensure offset is 0 when setting initial data after a filter change
@@ -211,17 +216,11 @@ export function SiteActivity(props: { className?: string }) {
         }
       })
     }
-  }, [data])
+  }, [data, loading])
 
   // Update custom amount string if minBetAmount changes externally or via presets
   useEffect(() => {
-    setCustomAmountString(
-      PRESET_BET_AMOUNTS.includes(minBetAmount ?? 0)
-        ? ''
-        : minBetAmount !== undefined
-        ? String(minBetAmount)
-        : ''
-    )
+    setCustomAmountString(getCustomAmountString(minBetAmount))
   }, [minBetAmount])
 
   const { bets, comments, newContracts, relatedContracts } = allData ?? {
@@ -342,6 +341,12 @@ export function SiteActivity(props: { className?: string }) {
                           setCustomAmountString(e.target.value)
                         }}
                         onBlur={() => {
+                          // Leaving the box as it was is not a choice of "Any"
+                          if (
+                            customAmountString ===
+                            getCustomAmountString(minBetAmount)
+                          )
+                            return
                           // Parse and apply the filter when input loses focus
                           const value = parseInt(customAmountString)
                           const newAmount =
