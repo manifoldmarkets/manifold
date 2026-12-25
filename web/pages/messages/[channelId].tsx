@@ -242,6 +242,7 @@ export const PrivateChat = (props: {
           </span>
         )}
         <DropdownMenu
+          ariaLabel="Chat options"
           className={'ml-auto [&_button]:p-4'}
           menuWidth={'w-44'}
           buttonContent={<DotsVerticalIcon className="h-5 w-5" />}

@@ -321,6 +321,7 @@ function SocialPostCardContent({
             {user && !post.removed && (
               <div className="text-ink-600 ml-auto shrink-0">
                 <DropdownMenu
+                  ariaLabel="Post options"
                   closeOnClick
                   items={[
                     {

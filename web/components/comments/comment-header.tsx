@@ -496,6 +496,7 @@ function DotMenu(props: {
             aria-hidden="true"
           />
         }
+        ariaLabel="Comment options"
         items={buildArray(
           {
             name: 'Copy link',

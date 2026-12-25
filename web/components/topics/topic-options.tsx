@@ -98,6 +98,7 @@ export function TopicOptions(props: {
   return (
     <>
       <DropdownMenu
+        ariaLabel="Topic options"
         closeOnClick={true}
         items={groupOptionItems}
         buttonContent={<DotsVerticalIcon className={clsx('h-5 w-5')} />}
