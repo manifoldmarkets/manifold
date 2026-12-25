@@ -309,7 +309,13 @@ export function NotificationsList(props: {
     markAllAsSeen,
     pinnedNotifications,
   } = props
-  const [page, setPage] = useState(0)
+  const [queryPage, setPage] = useState(0)
+  // The tabs share one page number in the URL, so it can be past the end here.
+  const lastPage = Math.max(
+    0,
+    Math.ceil((groupedNotifications?.length ?? 0) / NOTIFICATIONS_PER_PAGE) - 1
+  )
+  const page = Math.min(queryPage, lastPage)
   const user = useUser()
   const [pinnedExpanded, setPinnedExpanded] = usePersistentLocalState(
     true,
