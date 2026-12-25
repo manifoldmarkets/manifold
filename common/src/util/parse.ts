@@ -68,7 +68,7 @@ export const extensions = [
   Mention.extend({ name: 'contract-mention' }), // market %mention
   Iframe.extend({
     renderText: ({ node }) =>
-      '[embed]' + node.attrs.src ? `(${node.attrs.src})` : '',
+      '[embed]' + (node.attrs.src ? `(${node.attrs.src})` : ''),
   }),
   skippableComponent('gridCardsComponent', '[markets]'),
   skippableComponent('linkPreview', '[link preview]'),
