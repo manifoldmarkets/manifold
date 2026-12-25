@@ -161,7 +161,14 @@ function BetTooltipContent(props: {
         {amountLabel}: {formatAmount(Math.abs(bet.amount))}
       </div>
       {bet.limitProb !== undefined && (
-        <div>Limit: {formatPercent(bet.limitProb)}</div>
+        <div>
+          Limit:{' '}
+          {formatPercent(
+            versusAnswer
+              ? versusSideProb(bet.outcome, bet.limitProb)
+              : bet.limitProb
+          )}
+        </div>
       )}
       <div>
         {isLimitOrder ? 'Shares filled' : 'Shares'}:{' '}
