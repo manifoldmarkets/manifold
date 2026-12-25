@@ -13,6 +13,8 @@ export const getSeenMarketIds: APIHandler<'get-seen-market-ids'> = async (
 ) => {
   const { contractIds, since } = body
   const types = body.types ?? (['page', 'promoted', 'card'] as const)
+  // An empty list is a syntax error in the SQL below.
+  if (!contractIds.length || !types.length) return []
   const pg = createSupabaseDirectClient()
   const columns = types.map((t) => VIEW_COLUMNS[t]).join(', ')
   return await pg.map(
