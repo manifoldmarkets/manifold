@@ -17,6 +17,7 @@ export type MarketJsonLdInput = {
   resolution?: string // 'YES' | 'NO' | 'MKT' | 'CANCEL'
   outcomeType: string
   probability?: number // Current prob for binary
+  expectedValue?: string // Formatted current value for numeric
   uniqueBettorCount: number
   answers?: Array<{ text: string; prob: number; resolution?: string }>
   coverImageUrl?: string
@@ -264,12 +265,12 @@ function formatMarketAnswer(input: MarketJsonLdInput): {
     (outcomeType === 'PSEUDO_NUMERIC' || outcomeType === 'NUMBER') &&
     !resolution
   ) {
-    if (input.probability == null) return null
+    if (!input.expectedValue) return null
     return {
       key: 'suggestedAnswer',
       answer: {
         '@type': 'Answer',
-        text: `The current median estimate is ${input.probability} according to Manifold Markets prediction market (as of ${dateLabel}).`,
+        text: `The current median estimate is ${input.expectedValue} according to Manifold Markets prediction market (as of ${dateLabel}).`,
         url: input.url,
         dateModified: isoDate,
         author: MANIFOLD_ORG,
