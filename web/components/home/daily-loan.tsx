@@ -1,4 +1,6 @@
 import { useState, useCallback } from 'react'
+import { clearAPIGetterCache } from 'client-common/hooks/use-api-getter'
+import { removePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { User } from 'common/user'
 import { canTakeLoans } from 'common/loans'
 import { LoansModal } from 'web/components/profile/loans-modal'
@@ -101,6 +103,9 @@ export function DailyLoan(props: {
       handleClaimFreeLoan()
     } else {
       // Brown chest - open daily free loan modal
+      // What was owed when it was last open may have been paid back since.
+      clearAPIGetterCache('get-total-loan-amount')
+      removePersistentInMemoryState('get-total-loan-amount')
       setShowFreeLoanModal(true)
     }
   }, [canClaimFreeLoan, isClaiming, handleClaimFreeLoan, userCanTakeLoans])
