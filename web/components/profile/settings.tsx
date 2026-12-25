@@ -59,7 +59,13 @@ export const AccountSettings = (props: {
           on={betWarnings}
           setOn={(enabled) => {
             setBetWarnings(enabled)
-            api('me/update', { optOutBetWarnings: !enabled })
+            api('me/update', { optOutBetWarnings: !enabled }).catch((e) => {
+              console.error(e)
+              setBetWarnings(!enabled)
+              toast.error(
+                `Couldn't save ${TRADE_TERM} warnings. Please try again.`
+              )
+            })
           }}
         />
       </div>
