@@ -15,6 +15,7 @@ const SuperBanControl = (props: {
   const [showConfirmModal, setShowConfirmModal] = useState(false)
   const [showSummaryModal, setShowSummaryModal] = useState(false)
   const [summaryMessage, setSummaryMessage] = useState('')
+  const [banned, setBanned] = useState(false)
   const [loading, setLoading] = useState(false)
 
   const setConfirmModal = (open: boolean) => {
@@ -26,6 +27,9 @@ const SuperBanControl = (props: {
   const setSummaryModal = (open: boolean) => {
     setShowSummaryModal(open)
     onModalOpenChange?.(open || showConfirmModal || loading)
+    // Not before the summary is closed: a list may drop this user's row, and
+    // the summary with it.
+    if (!open && banned) onBan?.()
   }
 
   async function handleSuperBan() {
@@ -34,15 +38,13 @@ const SuperBanControl = (props: {
     onModalOpenChange?.(true)
     setShowConfirmModal(false)
     try {
-      const message = await superBanUser(userId)
-      setSummaryMessage(message)
-      setShowSummaryModal(true)
-      onBan?.()
+      setSummaryMessage(await superBanUser(userId))
+      setBanned(true)
     } catch (error) {
-      console.error('Superban failed:', error)
-      // On error, close everything
-      onModalOpenChange?.(false)
+      setSummaryMessage((error as Error).message)
+      setBanned(false)
     } finally {
+      setShowSummaryModal(true)
       setLoading(false)
     }
   }
