@@ -1,3 +1,4 @@
+import type { GetServerSideProps } from 'next'
 import { useRouter } from 'next/router'
 import { useState } from 'react'
 import { SEO } from 'web/components/SEO'
@@ -8,7 +9,7 @@ import {
   getManalink,
   getNumClaims,
 } from 'web/lib/supabase/manalinks'
-import { ManalinkCard } from 'web/components/manalink-card'
+import { linkClaimed, ManalinkCard } from 'web/components/manalink-card'
 import { useUser } from 'web/hooks/use-user'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { Row } from 'web/components/layout/row'
@@ -16,10 +17,10 @@ import { Button } from 'web/components/buttons/button'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { Page } from 'web/components/layout/page'
 import { formatMoney } from 'common/util/format'
-import { redirectIfLoggedOut } from 'web/lib/firebase/server-auth'
 import { initSupabaseAdmin } from 'web/lib/supabase/admin-db'
 
-export const getServerSideProps = redirectIfLoggedOut('/', async (ctx) => {
+// Open to signed-out visitors: a link can be sent to people with no account.
+export const getServerSideProps: GetServerSideProps = async (ctx) => {
   const slug = ctx.params?.slug
   if (!slug || typeof slug !== 'string') {
     return { notFound: true }
@@ -33,7 +34,7 @@ export const getServerSideProps = redirectIfLoggedOut('/', async (ctx) => {
     return { notFound: true }
   }
   return { props: { link, numClaims } }
-})
+}
 
 export default function ClaimPage(props: {
   link: ManalinkInfo
@@ -44,10 +45,13 @@ export default function ClaimPage(props: {
   const router = useRouter()
   const [claiming, setClaiming] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  const isGone = linkClaimed(link, numClaims)
 
   return (
     <Page trackPageView={'manalink slug page'}>
       <SEO
+        // Whoever has the link can claim it, so keep it out of search results.
+        shouldIgnore
         title="Send Mana"
         description="Send mana to anyone via link!"
         url="/send"
@@ -70,13 +74,13 @@ export default function ClaimPage(props: {
         <Row className="items-center">
           <Button
             onClick={async () => {
+              if (user == null) {
+                // They stay on this page, and the button then claims.
+                await firebaseLogin().catch((e) => console.error(e))
+                return
+              }
               setClaiming(true)
               try {
-                if (user == null) {
-                  await firebaseLogin()
-                  setClaiming(false)
-                  return
-                }
                 if (user?.id == link.creatorId) {
                   throw new Error("You can't claim your own manalink.")
                 }
@@ -90,12 +94,14 @@ export default function ClaimPage(props: {
               }
               setClaiming(false)
             }}
-            disabled={claiming}
+            disabled={claiming || isGone || user === undefined}
             size="lg"
           >
-            {user
+            {isGone
+              ? 'This link can no longer be claimed'
+              : user
               ? `Claim ${ENV_CONFIG.moneyMoniker}${link.amount}`
-              : 'Login to claim'}
+              : 'Sign in or sign up to claim'}
           </Button>
         </Row>
       </div>
