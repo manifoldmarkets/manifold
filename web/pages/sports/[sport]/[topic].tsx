@@ -13,7 +13,11 @@ import {
 import { Col } from 'web/components/layout/col'
 import { QueryUncontrolledTabs } from 'web/components/layout/tabs'
 import { GameFeed } from 'web/components/sports/schedule-list'
-import { SportMarkets, SportsShell } from 'web/components/sports/sports-shell'
+import {
+  NoGames,
+  SportMarkets,
+  SportsShell,
+} from 'web/components/sports/sports-shell'
 import {
   ownTopicSlugs,
   shownCount,
@@ -180,7 +184,7 @@ export default function SportTopicPage(props: { seo: TopicSeo | null }) {
     hides,
     sportsByKey
   )
-  const lookingPastBlocked = useLoadPastBlocked({
+  const { looking: lookingPastBlocked, retry } = useLoadPastBlocked({
     feed: `${topic?.sport ?? ''}/${topic?.id ?? ''}`,
     shown: shownCount(games, weekends),
     loaded: schedule?.games.length ?? 0,
@@ -218,7 +222,7 @@ export default function SportTopicPage(props: { seo: TopicSeo | null }) {
   }
 
   const hasGames = schedule
-    ? shownCount(games, weekends) > 0 || lookingPastBlocked
+    ? shownCount(games, weekends) > 0 || lookingPastBlocked || !!retry
     : undefined
   const showLeague = uniq(games.map((g) => g.league)).length > 1
   const info = topic && topicInfo(topic, sport)
@@ -283,7 +287,21 @@ export default function SportTopicPage(props: { seo: TopicSeo | null }) {
                           loadMore={loadMore}
                           refreshing={refreshing}
                           showLeague={showLeague}
-                          empty={markets}
+                          empty={
+                            retry ? (
+                              <Col className="gap-6">
+                                <NoGames
+                                  sport={info}
+                                  sports={[]}
+                                  counts={{}}
+                                  retry={retry}
+                                />
+                                {markets}
+                              </Col>
+                            ) : (
+                              markets
+                            )
+                          }
                         />
                       </div>
                     ),
