@@ -105,7 +105,7 @@ const getReplyInfo = async (
     }>(
       `select user_id, data
       from contract_comments where contract_id = $1
-        and (coalesce(data->>'replyToCommentId', '') = $2
+        and (data->>'replyToCommentId' = $2
             or comment_id = $2)
       order by created_time asc`,
       [contract.id, comment.replyToCommentId]
