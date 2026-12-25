@@ -117,6 +117,22 @@ export function calculateCpmmShares(
   if (betAmount === 0) return 0
 
   const { YES: y, NO: n } = pool
+
+  // At p = 0.5, YES * NO stays fixed, and a mana of the outcome buys
+  // a + own * a / (other + a) shares (own is the outcome's side). The general
+  // form below takes the difference of two numbers the size of the pool, so
+  // it is off by up to one spacing of the pool (Ṁ0.002 at Ṁ1e13), however few
+  // shares are bought; this form has no subtraction. It is the same function,
+  // so it is used only where the pool stays valid (other + a > 0, finite
+  // sides); elsewhere the general form fails as it always has.
+  // calculateCpmmAmountToBuySharesFixedP is its inverse.
+  if (p === 0.5) {
+    const own = betChoice === 'YES' ? y : n
+    const other = betChoice === 'YES' ? n : y
+    if (other + betAmount > 0 && isFinite(own) && isFinite(other))
+      return betAmount + (own * betAmount) / (other + betAmount)
+  }
+
   const k = y ** p * n ** (1 - p)
 
   return betChoice === 'YES'
@@ -274,15 +290,36 @@ export function calculateCpmmAmountToBuySharesFixedP(
   const { YES: y, NO: n } = state.pool
 
   if (floatingEqual(state.p, 0.5)) {
-    if (outcome === 'YES') {
-      // https://www.wolframalpha.com/input?i=%28y%2Bb-s%29%5E0.5+*+%28n%2Bb%29%5E0.5+%3D+y+%5E+0.5+*+n+%5E+0.5%2C+solve+b
-      return (
-        (shares - y - n + Math.sqrt(4 * n * shares + (y + n - shares) ** 2)) / 2
-      )
-    }
-    return (
-      (shares - y - n + Math.sqrt(4 * y * shares + (y + n - shares) ** 2)) / 2
+    // Buying s YES shares for a mana leaves the pool at (y + a - s, n + a),
+    // and p = 0.5 keeps YES * NO fixed:
+    //   (y + a - s)(n + a) = y n  <=>  a^2 + b a - d / 4 = 0,
+    // with b = y + n - s and d = 4 n s. For NO the sides swap: the pool goes
+    // to (y + a, n + a - s), and d = 4 y s.
+    // https://www.wolframalpha.com/input?i=%28y%2Bb-s%29%5E0.5+*+%28n%2Bb%29%5E0.5+%3D+y+%5E+0.5+*+n+%5E+0.5%2C+solve+b
+    // The cost is the larger root, (r - b) / 2 with r = sqrt(b^2 + d). Written
+    // that way, a b large and positive next to d (shares of a long shot priced
+    // against its deep side, or a few shares from a big pool) cancels almost
+    // every digit of r - b: the cost came out wrong by as much as the pool's
+    // size times 1e-16, so a trade could be credited shares it never paid
+    // for. Multiplying through by (r + b) gives the same root as
+    // d / (2 (b + r)), with no subtraction; each form is used where it doesn't
+    // subtract. b itself takes the shares off the side they come out of before
+    // adding the other side: when that side holds about the shares, the
+    // subtraction is exact, and the other side, a long shot's shallow one, isn't
+    // rounded away first. For negative shares (a sale priced as a negative
+    // purchase) d < 0 and b^2 + d cancels in turn; the same quantity is
+    // ((other + s) + own)^2 - 4 own s, a sum of positives. Together these keep
+    // the cost within a few ulps of the exact root
+    // (calculate-cpmm-fixed-p-precision.test.ts). If an intermediate overflows,
+    // the old form's Infinity or NaN comes back, not a price of 0.
+    const own = outcome === 'YES' ? y : n
+    const other = outcome === 'YES' ? n : y
+    const b = own - shares + other
+    const d = 4 * other * shares
+    const r = Math.sqrt(
+      shares >= 0 ? b * b + d : (other + shares + own) ** 2 - 4 * own * shares
     )
+    return b > 0 && isFinite(r) ? d / (2 * (b + r)) : (r - b) / 2
   }
 
   // A NaN p only comes from a degenerate pool. Fail the way this always has
