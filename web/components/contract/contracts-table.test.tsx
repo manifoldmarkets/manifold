@@ -2,6 +2,7 @@
 //   node -r ./test-register.cjs --test components/contract/contracts-table.test.tsx
 import assert from 'node:assert/strict'
 import { after, beforeEach, test } from 'node:test'
+import { useState } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { Contract } from 'common/contract'
 import { restoreModules, standIn } from 'web/lib/native/test-page'
@@ -20,6 +21,7 @@ const columns = [
 
 let reads: string[] = []
 let position: Record<string, unknown> | undefined
+let arrivesLater = false
 
 for (const ext of ['.svg', '.css']) {
   require.extensions[ext] = (module) => {
@@ -30,7 +32,9 @@ standIn({
   'web/hooks/use-saved-contract-metrics': {
     useSavedContractMetrics: (c: Contract) => {
       reads.push(c.id)
-      return position
+      const [loaded, setLoaded] = useState(!arrivesLater)
+      if (!loaded) setLoaded(true)
+      return loaded ? position : undefined
     },
   },
   'web/hooks/use-contract': { useLiveContract: (c: Contract) => c },
@@ -48,6 +52,7 @@ const { ContractRow } = require('./contracts-table') as {
 beforeEach(() => {
   reads = []
   position = undefined
+  arrivesLater = false
 })
 after(restoreModules)
 
@@ -86,4 +91,19 @@ test('with no position yet, only the market shows', () => {
   )
   assert.match(html, /Will it rain\?/)
   assert.equal(actions(html), 1)
+})
+
+test('the position can arrive after the first render', () => {
+  arrivesLater = true
+  position = { payout: 1234, profit: 56, totalShares: { YES: 789 } }
+  // Like the traders column, whose content uses a hook.
+  const Traders = () => <b>{useState('an action')[0]}</b>
+  const html = renderToStaticMarkup(
+    <ContractRow
+      contract={contract}
+      columns={[{ header: 'Traders', width: 'w-12', content: Traders }]}
+      showPosition
+    />
+  )
+  assert.equal(actions(html), 3)
 })

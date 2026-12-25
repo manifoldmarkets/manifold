@@ -369,7 +369,9 @@ function SavedPosition(props: {
               key={contract.id + column.header + '-mobile'}
               className={clsx(faded && 'text-ink-500', 'flex', column.width)}
             >
-              {column.content({ contract })}
+              {/* Not a plain call: it may use hooks, and the first render stops
+              above. */}
+              <column.content contract={contract} />
             </div>
           ))}
         </Row>
