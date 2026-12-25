@@ -74,9 +74,18 @@ export function Carousel(props: CarouselProps) {
     update()
     const changes = new MutationObserver(update)
     changes.observe(el, { childList: true })
-    return () => {
+    // Once someone moves the row, leave it where they put it.
+    const stop = () => {
       changes.disconnect()
       sizes.disconnect()
+    }
+    const rowAndArrows = el.parentElement?.parentElement
+    rowAndArrows?.addEventListener('pointerdown', stop)
+    rowAndArrows?.addEventListener('wheel', stop, { passive: true })
+    return () => {
+      stop()
+      rowAndArrows?.removeEventListener('pointerdown', stop)
+      rowAndArrows?.removeEventListener('wheel', stop)
     }
   }, [el, revealActiveKey, arrowWidth])
 
