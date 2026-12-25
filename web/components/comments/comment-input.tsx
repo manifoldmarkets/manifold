@@ -20,6 +20,7 @@ import toast from 'react-hot-toast'
 import { BiRepost } from 'react-icons/bi'
 import { NewAccountGateNotice } from 'web/components/user/new-account-gate-notice'
 import { useAdminOrMod } from 'web/hooks/use-admin'
+import { contractMentionSuggestion } from 'web/components/editor/contract-mention/contract-mention-suggestion'
 import { Tooltip } from 'web/components/widgets/tooltip'
 import { useAnswer } from 'web/hooks/use-answers'
 import { isBlocked, usePrivateUser, useUser } from 'web/hooks/use-user'
@@ -28,7 +29,6 @@ import { api, APIError } from 'web/lib/api/api'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { track } from 'web/lib/service/analytics'
 import { safeLocalStorage } from 'web/lib/util/local'
-import { contractMentionSuggestion } from '../editor/contract-mention/contract-mention-suggestion'
 import { CommentOnAnswer } from '../feed/comment-on-answer'
 import { Row } from '../layout/row'
 import { Avatar } from '../widgets/avatar'
@@ -234,6 +234,19 @@ export function CommentInputTextArea(props: {
     editor.setOptions({
       editorProps: {
         handleKeyDown: (view, event) => {
+          // Enter goes to the market list first, once there is something after
+          // the "%". The list stays active until the end of the line, with or
+          // without a market to pick, so that is no reason not to send.
+          const marketList = contractMentionSuggestion.pluginKey?.get(
+            view.state
+          )
+          if (
+            event.key === 'Enter' &&
+            marketList?.getState(view.state)?.query &&
+            marketList?.props.handleKeyDown?.call(marketList, view, event)
+          )
+            return true
+
           if (
             event.key === 'Enter' &&
             !event.shiftKey &&
@@ -243,17 +256,7 @@ export function CommentInputTextArea(props: {
             // emoji list is closed
             !emojiMenuActive(view)
           ) {
-            // The market list stays active to the end of the line, with or
-            // without a market to pick. Send unless it takes the key.
-            const marketList = contractMentionSuggestion.pluginKey?.get(
-              view.state
-            )
-            const picked = marketList?.props.handleKeyDown?.call(
-              marketList,
-              view,
-              event
-            )
-            if (!picked) submit?.(commentTypes[0])
+            submit?.(commentTypes[0])
             event.preventDefault()
             return true
           }

@@ -68,6 +68,7 @@ const enter = async (
   const submit = t.mock.fn()
   const Message = () => (
     <CommentInputTextArea
+      autoFocus={false}
       user={null}
       editor={useTextEditor({ size: 'sm' })}
       submit={submit}
@@ -121,4 +122,5 @@ test('Enter sends if no market was found', { skip }, async (t) => {
 test('Enter sends a percentage', { skip }, async (t) => {
   assert.equal(await enter(t, 'I am 100 %'), 'sent')
   assert.equal(await enter(t, 'I am 100 %, on the front'), 'sent')
+  assert.equal(await enter(t, 'you are at what %'), 'sent')
 })
