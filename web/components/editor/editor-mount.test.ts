@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { getSchema } from '@tiptap/core'
 import type { Content, Editor, Extensions, JSONContent } from '@tiptap/core'
 import { editorExtensions } from 'web/components/widgets/editor'
 
@@ -116,7 +117,7 @@ for (const [format, heading] of Object.entries({
   API: { type: 'heading', text: 'Forecast' },
 })) {
   test(
-    `editing a small comment saves its ${format} heading as a paragraph`,
+    `a small editor without headings saves a ${format} one as a paragraph`,
     { skip },
     (t) => {
       const { withEditor, enter, close } = setUp(editorExtensions(true))
@@ -252,3 +253,34 @@ test('stored documents in a real editor view', { skip }, async (t) => {
     assert.ok(shown.text.endsWith('xbottom'), shown.text.slice(-40))
   })
 })
+
+test(
+  'an edit box keeps the headings and rules of its comment',
+  { skip },
+  (t) => {
+    const stored = doc(
+      { type: 'heading', attrs: { level: 2 }, content: [text('Forecast')] },
+      paragraph(text('Expect rain')),
+      { type: 'horizontalRule' },
+      {
+        type: 'blockquote',
+        content: [{ type: 'heading', attrs: { level: 3 } }],
+      }
+    )
+    const { withEditor, enter, close } = setUp(
+      editorExtensions(true, undefined, stored as Content)
+    )
+    t.after(close)
+    // saved as it was opened
+    const saved = withEditor(enter(stored), (editor) => editor.getJSON())
+    assert.equal(JSON.stringify(saved), JSON.stringify(stored))
+
+    const names = (content: unknown) =>
+      getSchema(editorExtensions(true, undefined, content as Content)).nodes
+    // Other comments still have neither.
+    for (const plain of [undefined, '', doc(paragraph(text('heading')))]) {
+      assert.ok(!names(plain).heading)
+      assert.ok(!names(plain).horizontalRule)
+    }
+  }
+)

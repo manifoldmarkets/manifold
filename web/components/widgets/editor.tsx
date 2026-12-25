@@ -23,7 +23,12 @@ import {
   DisplayMention,
   createDisplayMention,
 } from '../editor/user-mention/mention-extension'
-import { generateReact, insertContent, toEditorContent } from '../editor/utils'
+import {
+  generateReact,
+  hasNodeType,
+  insertContent,
+  toEditorContent,
+} from '../editor/utils'
 import { Linkify } from './linkify'
 
 import { useEvent } from 'client-common/hooks/use-event'
@@ -40,14 +45,21 @@ import { safeLocalStorage } from 'web/lib/util/local'
 
 // What the editor can hold. Exported for the tests in components/editor,
 // which check stored rich text against this list rather than a copy of it.
+//
+// The simple editor has no headings or rules, but a comment written in
+// Markdown through the API can. An editor opened on `stored` text that has
+// them keeps them: otherwise saving any edit would turn the headings into
+// plain lines and delete the rules.
 export const editorExtensions = (
   simple = false,
-  priorityUserIds?: string[]
-): Extensions =>
-  nodeViewMiddleware([
+  priorityUserIds?: string[],
+  stored?: Content
+): Extensions => {
+  const has = (type: string) => !simple || hasNodeType(stored, type)
+  return nodeViewMiddleware([
     StarterKit.configure({
-      heading: simple ? false : { levels: [1, 2, 3, 4] },
-      horizontalRule: simple ? false : {},
+      heading: has('heading') ? { levels: [1, 2, 3, 4] } : false,
+      horizontalRule: has('horizontalRule') ? {} : false,
     }),
     simple ? DisplayImage : BasicImage,
     EmojiExtension,
@@ -63,6 +75,7 @@ export const editorExtensions = (
     TiptapSpoiler.configure({ class: 'rounded-sm bg-ink-200' }),
     Upload,
   ])
+}
 
 // also see tailwind.config.js
 const proseClass = (size: 'sm' | 'md' | 'lg') =>
@@ -133,7 +146,7 @@ export function useTextEditor(props: {
   })
 
   const extensions = [
-    ...editorExtensions(simple, priorityUserIds),
+    ...editorExtensions(simple, priorityUserIds, defaultValue),
     Placeholder.configure({
       placeholder,
       emptyEditorClass:
