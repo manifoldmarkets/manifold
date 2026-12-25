@@ -256,8 +256,8 @@ export function ChangeBadge(props: {
       className={clsx(
         'inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs font-medium tabular-nums',
         up
-          ? 'bg-teal-600/10 text-teal-600'
-          : 'text-scarlet-500 bg-scarlet-500/10',
+          ? 'bg-teal-600/10 text-teal-700'
+          : 'text-scarlet-700 bg-scarlet-500/10',
         className
       )}
       title="Change in the last 24 hours"
