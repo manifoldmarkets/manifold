@@ -9,13 +9,14 @@ export const useMutation = <T extends Array<unknown>, R>(
   }
 ) => {
   const { onSuccess, onError } = options ?? {}
-  const [isLoading, setLoading] = useState(false)
+  // A second call can start before the first is done.
+  const [running, setRunning] = useState(0)
   const [error, setError] = useState<unknown | null>(null)
   const [data, setData] = useState<R | null>(null)
 
   const mutate = useCallback(
     async (...props: T) => {
-      setLoading(true)
+      setRunning((n) => n + 1)
       setError(null)
       try {
         const data = await fn(...props)
@@ -26,11 +27,11 @@ export const useMutation = <T extends Array<unknown>, R>(
         setError(error)
         onError?.(error)
       } finally {
-        setLoading(false)
+        setRunning((n) => n - 1)
       }
     },
     [fn, onError, onSuccess]
   )
 
-  return { mutate, data, isLoading, error }
+  return { mutate, data, isLoading: running > 0, error }
 }
