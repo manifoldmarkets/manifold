@@ -65,6 +65,9 @@ export function ResolutionPanel(props: {
     Math.round(getProbability(contract) * 100)
   )
 
+  // Without a percent the market would pay out at its current one.
+  const isUnfinished = !outcome || (outcome === 'MKT' && prob === undefined)
+
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
 
@@ -168,7 +171,7 @@ export function ResolutionPanel(props: {
             color={getResolveButtonColor(outcome)}
             label={getResolveButtonLabel(outcome, prob)}
             marketTitle={contract.question}
-            disabled={!outcome}
+            disabled={isUnfinished}
             onResolve={resolve}
             isSubmitting={isSubmitting}
           />
@@ -176,7 +179,7 @@ export function ResolutionPanel(props: {
         {inModal && (
           <Button
             color={getResolveButtonColor(outcome)}
-            disabled={!outcome || isSubmitting}
+            disabled={isUnfinished || isSubmitting}
             loading={isSubmitting}
             onClick={resolve}
           >
