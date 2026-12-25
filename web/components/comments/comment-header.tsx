@@ -490,6 +490,9 @@ function DotMenu(props: {
       />
       <DropdownMenu
         menuWidth={isMod ? 'w-44' : 'w-36'}
+        // Padding for an easier tap, on the sides where nothing else is
+        // clickable. The margins cancel it, so nothing moves.
+        buttonClass="-my-1 -mr-2 py-1 pr-2"
         buttonContent={
           <DotsHorizontalIcon
             className="mt-[0.12rem] h-4 w-4"

@@ -72,7 +72,10 @@ export default function DropdownMenu(props: {
           <MenuButton
             className={clsx(
               'text-ink-500 hover:text-ink-800 flex items-center',
-              buttonClass
+              // Room for a finger around the bare dots. The margins cancel the
+              // padding, so nothing moves; none on the left, where a neighbor
+              // may touch the dots.
+              buttonClass ?? (!buttonContent && '-my-0.5 -mr-1 py-0.5 pr-1')
             )}
             disabled={buttonDisabled}
           >
