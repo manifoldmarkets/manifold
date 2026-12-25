@@ -7,7 +7,12 @@ import {
   contractPath,
   dayProbChange,
 } from 'common/contract'
-import { getMaxSharesOutcome } from 'common/contract-metric'
+import {
+  ContractMetric,
+  getMaxSharesOutcome,
+  getMostToWin,
+  isSummary,
+} from 'common/contract-metric'
 import {
   ENV_CONFIG,
   SPICE_MARKET_TOOLTIP,
@@ -27,7 +32,7 @@ import { removeEmojis } from 'common/util/string'
 import Link from 'next/link'
 import { FaArrowDown, FaArrowUp } from 'react-icons/fa6'
 import { useLiveContract } from 'web/hooks/use-contract'
-import { useSavedContractMetrics } from 'web/hooks/use-saved-contract-metrics'
+import { useAllSavedContractMetrics } from 'web/hooks/use-saved-contract-metrics'
 import { useUser } from 'web/hooks/use-user'
 import { track } from 'web/lib/service/analytics'
 import { SpiceCoin } from 'web/public/custom-components/spiceCoin'
@@ -144,11 +149,12 @@ export function ContractsTable(props: {
 
 function PositionRow(props: {
   contract: Contract
-  savedMetric: NonNullable<ReturnType<typeof useSavedContractMetrics>>
+  savedMetric: ContractMetric
+  mostToWin: number
   columns: ColumnFormat[]
 }) {
-  const { contract, savedMetric, columns } = props
-  const { payout, totalShares = {}, profit, from } = savedMetric
+  const { contract, savedMetric, mostToWin, columns } = props
+  const { payout, profit, from } = savedMetric
   const dayChange = from?.day.profit ?? 0
   const maxSharesOutcome = getMaxSharesOutcome(savedMetric)
   return (
@@ -166,9 +172,7 @@ function PositionRow(props: {
         </Col>
         <Col className="col-span-1">
           <span className="">
-            {maxSharesOutcome
-              ? formatMoney(totalShares[maxSharesOutcome] ?? 0)
-              : 0}{' '}
+            {maxSharesOutcome ? formatMoney(mostToWin) : 0}{' '}
             {maxSharesOutcome && contract.mechanism === 'cpmm-1' && (
               <span>{maxSharesOutcome}</span>
             )}
@@ -332,8 +336,10 @@ function SavedPosition(props: {
   faded?: boolean
 }) {
   const { contract, columns, faded } = props
-  const savedMetric = useSavedContractMetrics(contract)
-  if (!savedMetric) return null
+  const metrics = useAllSavedContractMetrics(contract)
+  const savedMetric = metrics?.find(isSummary)
+  if (!metrics || !savedMetric) return null
+  const mostToWin = getMostToWin(contract, metrics)
   const maxSharesOutcome = getMaxSharesOutcome(savedMetric)
 
   return (
@@ -347,9 +353,7 @@ function SavedPosition(props: {
           </Col>
           <Col className="w-24 shrink-0 ">
             <span className="">
-              {maxSharesOutcome
-                ? formatMoney(savedMetric.totalShares[maxSharesOutcome] ?? 0)
-                : 0}{' '}
+              {maxSharesOutcome ? formatMoney(mostToWin) : 0}{' '}
               {maxSharesOutcome && contract.mechanism === 'cpmm-1' && (
                 <>
                   <span className="sm:hidden">
@@ -382,6 +386,7 @@ function SavedPosition(props: {
         <PositionRow
           contract={contract}
           savedMetric={savedMetric}
+          mostToWin={mostToWin}
           columns={columns}
         />
       </Col>
