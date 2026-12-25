@@ -230,6 +230,17 @@ const showPrecision = (x: number, sigfigs: number) =>
   // convert back to number for weird formatting reason
   `${Number(x.toPrecision(sigfigs))}`
 
+const SUFFIXES = ['', 'k', 'm', 'b', 't', 'q']
+
+const showWithSuffix = (num: number, sigfigs: number) => {
+  const i = Math.floor(Math.log10(Math.abs(num)) / 3)
+  const numStr = showPrecision(num / Math.pow(10, 3 * i), sigfigs)
+  // Rounding can carry into the next suffix: 999,999 is 1m, not 1000k
+  if (Math.abs(Number(numStr)) === 1000 && SUFFIXES[i + 1])
+    return `${Number(numStr) / 1000}${SUFFIXES[i + 1]}`
+  return `${numStr}${SUFFIXES[i] ?? ''}`
+}
+
 // Eg 1234567.89 => 1.23M; 5678 => 5.68K
 export function formatLargeNumber(num: number, sigfigs = 2): string {
   const absNum = Math.abs(num)
@@ -241,11 +252,7 @@ export function formatLargeNumber(num: number, sigfigs = 2): string {
   if (absNum < 1000) return showPrecision(num, 3)
   if (absNum < 10000) return showPrecision(num, 4)
 
-  const suffix = ['', 'k', 'm', 'b', 't', 'q']
-  const i = Math.floor(Math.log10(absNum) / 3)
-
-  const numStr = showPrecision(num / Math.pow(10, 3 * i), sigfigs)
-  return `${numStr}${suffix[i] ?? ''}`
+  return showWithSuffix(num, sigfigs)
 }
 
 export function shortFormatNumber(num: number): string {
@@ -254,11 +261,7 @@ export function shortFormatNumber(num: number): string {
   if (num < 100 && num > -100) return showPrecision(num, 2)
   if (num < 1000 && num > -1000) return showPrecision(num, 3)
 
-  const suffix = ['', 'k', 'm', 'b', 't', 'q']
-  const i = Math.floor(Math.log10(Math.abs(num)) / 3)
-
-  const numStr = showPrecision(num / Math.pow(10, 3 * i), 2)
-  return `${numStr}${suffix[i] ?? ''}`
+  return showWithSuffix(num, 2)
 }
 
 export function maybePluralize(
