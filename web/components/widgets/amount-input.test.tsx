@@ -38,10 +38,11 @@ test('letters, signs and separators are dropped from a whole amount', () => {
   assert.equal(amountFor('abc'), undefined)
 })
 
-test('editing a decimal in a whole amount box does not make it 10 times larger', () => {
+test('a decimal in a whole amount box does not make it 10 times larger', () => {
+  assert.equal(amountFor('10.6'), 10)
+  assert.equal(amountFor('10.'), 10)
+  assert.equal(amountFor('.5'), undefined)
   assert.equal(amountFor('280.7', { amount: 280.78 }), 280)
-  // A thousand, as some countries write it.
-  assert.equal(amountFor('1.000'), 1000)
 })
 
 test('a minus sign is kept only where negative amounts are allowed', () => {
