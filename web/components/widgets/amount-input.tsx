@@ -65,22 +65,23 @@ export function AmountInput(
 
   const parse = allowFloat ? parseFloat : parseInt
 
-  // The decimal box is a number input, where browsers accept 1e3 for 1000.
+  // The decimal box is a number input, where browsers accept 1e3 for 1000. A
+  // whole number box keeps the point while someone types, and the amount leaves
+  // out what follows it: without the point, 10.6 would become 106.
   const bannedChars = new RegExp(
-    `[^\\d${allowFloat ? '.e' : ''}${allowNegative ? '-' : ''}]`,
+    `[^\\d.${allowFloat ? 'e' : ''}${allowNegative ? '-' : ''}]`,
     'g'
   )
 
   useEffect(() => {
-    if (amount !== parse(amountString))
+    // A lone "." or "-" is no amount yet, but more may follow: leave it there.
+    const typed = parse(amountString)
+    if (amount !== (isNaN(typed) ? undefined : typed))
       setAmountString(formatAmountString(amount))
   }, [amount])
 
   const onAmountChange = (str: string) => {
-    // A whole number box can hold a decimal the page put there. Editing 280.78
-    // must not make it 2807.
-    const hadDecimal = !allowFloat && amountString.includes('.')
-    const s = (hadDecimal ? str.split('.')[0] : str).replace(bannedChars, '')
+    const s = str.replace(bannedChars, '')
     if (s !== amountString) {
       setAmountString(s)
       const amount = parse(s)
