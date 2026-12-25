@@ -6,6 +6,10 @@ import { apiWithoutAuth } from '../lib/api'
 import { APIError } from 'common/api/utils'
 import { BaseApiCallOptions } from 'common/util/api'
 const promiseCache: Record<string, Promise<unknown> | undefined> = {}
+// Answers by request, so a list that is mounted again, as after Back, has every
+// row's data from its first render. (The promises above can't be read during a
+// render.) Kept only for endpoints that answer everyone the same.
+const answers: Record<string, unknown> = {}
 
 // Forgets every cached read of `path`, or those whose props `matches`:
 // the next read of each asks the server again.
@@ -14,7 +18,7 @@ export function clearAPIGetterCache<P extends APIPath>(
   matches?: (props: APIParams<P>) => boolean
 ) {
   const prefix = `${path}-`
-  for (const key of Object.keys(promiseCache)) {
+  for (const key of Object.keys({ ...promiseCache, ...answers })) {
     if (!key.startsWith(prefix)) continue
     if (matches) {
       let props: APIParams<P> | undefined
@@ -26,6 +30,7 @@ export function clearAPIGetterCache<P extends APIPath>(
       if (!props || !matches(props)) continue
     }
     delete promiseCache[key]
+    delete answers[key]
   }
 }
 
@@ -46,7 +51,8 @@ export const useAPIGetterWithCall = <P extends APIPath>(
   apiCall: apiWithoutAuth<P>, // we pass the auth from web or mani in the call so it doesn't have to be referenced in this hook
   ignoreDependencies?: string[],
   overrideKey?: string,
-  enabled = true
+  enabled = true,
+  sameForEveryone = false
 ) => {
   const propsString = JSON.stringify(props)
   const propsStringToTriggerRefresh = JSON.stringify(
@@ -71,7 +77,8 @@ export const useAPIGetterWithCall = <P extends APIPath>(
     `${overrideKey ?? path}-data-key`
   )
   // Data restored on mount can be another item's, such as the last market's.
-  // Without an overrideKey, it is shown only if it came from this same request.
+  // Without an overrideKey, it is shown only if it came from this same request;
+  // if not, this request's own last answer is, if there is one.
   // Data this component has already shown or loaded itself stays on screen
   // while new props load.
   const [ownsData, setOwnsData] = useState(dataKey === key)
@@ -100,6 +107,7 @@ export const useAPIGetterWithCall = <P extends APIPath>(
         setData(result)
         setDataKey(key)
         setOwnsData(true)
+        if (sameForEveryone) answers[key] = result
       }
     } catch (error) {
       // Cache only successful reads. Every subscriber handles the rejection,
@@ -137,7 +145,7 @@ export const useAPIGetterWithCall = <P extends APIPath>(
   }
 
   return {
-    data: showData ? data : undefined,
+    data: showData ? data : (answers[key] as APIResponse<P> | undefined),
     error,
     refresh,
     refreshFresh,

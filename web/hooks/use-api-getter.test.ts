@@ -2,6 +2,7 @@
 //   node -r ./test-register.cjs --test hooks/use-api-getter.test.ts
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
+import { isSameForEveryone } from 'client-common/lib/api'
 import {
   mountComponent,
   openPage,
@@ -17,11 +18,13 @@ type Hook = (
   apiCall: (path: string, props: Topics) => Promise<string>,
   ignoreDependencies?: string[],
   overrideKey?: string,
-  enabled?: boolean
+  enabled?: boolean,
+  sameForEveryone?: boolean
 ) => { data: string | undefined; error: unknown; refresh: () => Promise<void> }
 
 let closePage: () => void
 let useGetter: Hook
+let clearCache: (path: string) => void
 let answer: Record<string, (ok: boolean) => void>
 
 beforeEach(async () => {
@@ -33,6 +36,7 @@ beforeEach(async () => {
   )
   const hooks = await import('client-common/hooks/use-api-getter')
   useGetter = hooks.useAPIGetterWithCall as unknown as Hook
+  clearCache = hooks.clearAPIGetterCache as unknown as typeof clearCache
   answer = {}
 })
 
@@ -50,7 +54,11 @@ const api = (_path: string, { contractId }: Topics) =>
 
 const show = async (
   contractId: string | undefined,
-  opts: { overrideKey?: string; enabled?: boolean } = {}
+  opts: {
+    overrideKey?: string
+    enabled?: boolean
+    sameForEveryone?: boolean
+  } = {}
 ) => {
   const view = { contractId, seen: [] as (string | undefined)[] }
   const { rerender } = await mountComponent(() => {
@@ -60,7 +68,8 @@ const show = async (
       api,
       undefined,
       opts.overrideKey,
-      opts.enabled
+      opts.enabled,
+      opts.sameForEveryone
     )
     view.seen.push(data)
     return null
@@ -95,6 +104,66 @@ test('the same request shows its data at once when mounted again', async () => {
   await unmountAll()
   const again = await show('a')
   assert.equal(again.view.seen[0], 'topics of a')
+})
+
+const shared = { sameForEveryone: true }
+const showList = async () => {
+  await show('a', shared)
+  await settled(() => answer.a(true))
+  await show('b', shared)
+  await settled(() => answer.b(true))
+  await unmountAll()
+}
+
+test('every row of a list has its data at once when mounted again', async () => {
+  await showList()
+  assert.equal((await show('a', shared)).view.seen[0], 'topics of a')
+  assert.equal((await show('b', shared)).view.seen[0], 'topics of b')
+  assert.equal((await show('c', shared)).view.seen[0], undefined)
+})
+
+test('a row keeps its data while it is asked for again', async () => {
+  await showList()
+  let refresh = async () => {}
+  const seen: (string | undefined)[] = []
+  await mountComponent(() => {
+    const got = useGetter(
+      'topics',
+      { contractId: 'a' },
+      async () => 'newer topics of a',
+      undefined,
+      undefined,
+      true,
+      true
+    )
+    refresh = got.refresh
+    seen.push(got.data)
+    return null
+  })
+  await settled(() => refresh())
+  assert.deepEqual([...new Set(seen)], ['topics of a', 'newer topics of a'])
+})
+
+test('a cleared answer is gone', async () => {
+  await showList()
+  clearCache('topics')
+  assert.equal((await show('a', shared)).view.seen[0], undefined)
+})
+
+test('answers are kept by row only where everyone gets the same one', async () => {
+  await show('a')
+  await settled(() => answer.a(true))
+  await show('b')
+  await settled(() => answer.b(true))
+  await unmountAll()
+  assert.equal((await show('a')).view.seen[0], undefined)
+
+  assert.ok(isSameForEveryone('market/:contractId/groups'))
+  assert.ok(isSameForEveryone('get-user-portfolio'))
+  assert.ok(!isSameForEveryone('get-contract-voters')) // needs sign-in
+  assert.ok(!isSameForEveryone('get-market-loan-max')) // the same, though cached
+  assert.ok(!isSameForEveryone('get-posts')) // depends on who asks
+  assert.ok(!isSameForEveryone('get-perp-positions')) // must not be cached
 })
 
 test('data already on screen stays while new props load', async () => {
