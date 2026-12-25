@@ -67,6 +67,8 @@ export const createCommentOnContractNotification = async (
     [sourceContract.id],
     (r) => r.follow_id
   )
+  // Checked once for every bettor and every follower.
+  const followerIdSet = new Set(followerIds)
   // People following the comment's Yap thread. Those who have not muted it
   // get Yap's one grouped in-app alert. Muting the thread turns that alert off
   // and nothing else: the market's alerts are the market's, and a muted
@@ -113,6 +115,11 @@ export const createCommentOnContractNotification = async (
 
   const needNotFollowContractReasons = ['tagged_user', 'tagged_all_traders']
 
+  const allBettorIds = await getUniqueBettorIds(sourceContract.id, pg)
+  // Bettors who don't follow the market are not told about its comments, so
+  // don't load their settings.
+  const bettorIds = allBettorIds.filter((id) => followerIdSet.has(id))
+
   // Users reached only through @traders get their own preference, so they can
   // keep these pings without the push alerts they want for direct tags.
   let allTradersTaggedUserIds: string[] = []
@@ -122,13 +129,11 @@ export const createCommentOnContractNotification = async (
       isAdminId(sourceUser.id) ||
       isModId(sourceUser.id))
   ) {
-    const allBettors = await getUniqueBettorIds(sourceContract.id, pg)
     const allVoters = await getUniqueVoterIds(sourceContract.id, pg)
-    allTradersTaggedUserIds = uniq(allBettors.concat(allVoters)).filter(
+    allTradersTaggedUserIds = uniq(allBettorIds.concat(allVoters)).filter(
       (id) => !taggedUserIds.includes(id)
     )
   }
-  const bettorIds = await getUniqueBettorIds(sourceContract.id, pg)
 
   const allRelevantUserIds = uniq([
     ...followerIds,
@@ -160,7 +165,7 @@ export const createCommentOnContractNotification = async (
       !privateUser ||
       sourceUser.id == userId ||
       userIsBlocked(privateUser, sourceUser.id) ||
-      (!followerIds.some((id) => id === userId) &&
+      (!followerIdSet.has(userId) &&
         !needNotFollowContractReasons.includes(reason))
     )
       return
