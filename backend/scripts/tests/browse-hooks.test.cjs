@@ -609,6 +609,169 @@ test('disabled rollout keeps the original browse pagination and sitemap entries 
   }
 })
 
+// Classic Browse's own state and results code at a URL, on a device with these
+// saved filters. The widgets and other hooks around it are stand-ins.
+function classicSearch({ search = '', saved = {}, api = async () => [] } = {}) {
+  const store = new Map([['browse-local-state', JSON.stringify(saved)]])
+  const router = {
+    isReady: true,
+    pathname: '/browse',
+    query: Object.fromEntries(new URLSearchParams(search)),
+    replace: (url) => (router.url = url),
+  }
+  const memory = load(
+    'client-common/src/hooks/use-persistent-in-memory-state.ts',
+    {
+      react: React,
+      'common/util/json': json,
+      'client-common/hooks/use-event': useEvent,
+    }
+  )
+  const lodash = { ...require('lodash'), debounce: (update) => update }
+  const block = ({ children }) => children ?? null
+  const real = {
+    react: React,
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    lodash,
+    'client-common/hooks/use-event': useEvent,
+    'client-common/hooks/use-safe-layout-effect': {
+      useSafeLayoutEffect: React.useLayoutEffect,
+    },
+    'client-common/hooks/use-persistent-in-memory-state': memory,
+    'common/search-request-coordination': load(
+      'common/src/search-request-coordination.ts',
+      {}
+    ),
+    'common/util/array': load('common/src/util/array.ts', { lodash }),
+    'web/hooks/use-debounced-effect': {
+      useDebouncedEffect: (effect, _ms, deps) => React.useEffect(effect, deps),
+    },
+    'web/hooks/use-persistent-local-state': load(
+      'web/hooks/use-persistent-local-state.ts',
+      {
+        react: React,
+        'common/util/json': json,
+        'web/lib/util/local': {
+          safeLocalStorage: {
+            getItem: (key) => store.get(key) ?? null,
+            setItem: (key, value) => store.set(key, value),
+          },
+        },
+        'client-common/hooks/use-persistent-in-memory-state': memory,
+        'client-common/hooks/use-event': useEvent,
+        'web/hooks/use-is-client': { useIsClient: () => true },
+      }
+    ),
+    'web/hooks/use-persistent-query-state': load(
+      'web/hooks/use-persistent-query-state.ts',
+      {
+        react: React,
+        lodash,
+        'next/router': { useRouter: () => router },
+        'client-common/hooks/use-persistent-in-memory-state': memory,
+      }
+    ),
+    'web/lib/api/api': { api, searchGroups: async () => ({ lite: [] }) },
+    'web/hooks/use-ab-test': {
+      isABTestAssignmentCurrent: () => true,
+      useABTestAssignment: () => ({ variant: 'control' }),
+    },
+    'web/hooks/use-api-getter': { useAPIGetter: () => ({}) },
+    './sweepstakes-provider': { useSweepstakes: () => ({ prefersPlay: true }) },
+    './layout/col': { Col: block },
+    './layout/row': { Row: block },
+  }
+  const standIn = new Proxy({}, { get: () => () => null })
+  const { Search, useSearchQueryState, useSearchResults } = load(
+    'web/components/search.tsx',
+    new Proxy(real, {
+      get: (_, id) => real[id] ?? standIn,
+      getOwnPropertyDescriptor: () => ({ configurable: true, value: standIn }),
+    }),
+    { ...globals, console, setTimeout, clearTimeout }
+  )
+  return {
+    Search,
+    useSearchResults,
+    useParams: () =>
+      useSearchQueryState({ persistPrefix: 'browse', useUrlParams: true }),
+    urlParams: () =>
+      Object.fromEntries(new URL(router.url, window.origin).searchParams),
+  }
+}
+
+test('a search on classic Browse keeps the saved filters on Back and in its link', async () => {
+  const saved = { f: 'open', s: 'newest', referrer: 'someone' }
+  const page = classicSearch({ saved })
+  const browse = await mount(page.useParams)
+  await act(async () => browse.value[1]({ q: 'rain' }))
+  const { q, f, s, referrer } = page.urlParams()
+  assert.deepEqual([q, f, s], ['rain', 'open', 'newest'])
+  assert.equal(referrer, undefined, 'only search settings go in the URL')
+
+  const back = await mount(
+    classicSearch({ search: new URLSearchParams({ q, f, s }), saved }).useParams
+  )
+  assert.equal(back.value[0].f, 'open')
+  assert.equal(back.value[0].s, 'newest')
+
+  // Choosing the defaults is a choice too.
+  await act(async () => browse.value[1]({ f: 'all', s: 'score' }))
+  assert.equal(page.urlParams().f, 'all')
+  assert.equal(page.urlParams().s, 'score')
+})
+
+test('a link to classic Browse wins over the saved filters', async () => {
+  const saved = { f: 'open', s: 'newest' }
+  const page = classicSearch({ search: 'f=closed', saved })
+  const browse = await mount(page.useParams)
+  await act(async () => browse.value[1]({ q: 'rain' }))
+  for (const { q, f, s } of [browse.value[0], page.urlParams()])
+    assert.deepEqual([q, f, s], ['rain', 'closed', 'score'])
+})
+
+test('a new search of posts replaces the last one, a page at a time', async () => {
+  const calls = []
+  const post = (_, id) => ({ id: `post-${id}` })
+  const { useSearchResults } = classicSearch({
+    api: async (_name, { term, limit, offset }) => {
+      calls.push([term, offset])
+      return term ? [{ id: 'rain' }] : Array.from({ length: limit }, post)
+    },
+  })
+  const searchParams = { q: '', s: 'score', f: 'all', ct: 'POSTS', tf: '' }
+  const probe = await mount(() =>
+    useSearchResults({
+      persistPrefix: 'browse',
+      searchParams: { ...searchParams, gids: '' },
+      isReady: true,
+    })
+  )
+  assert.equal(probe.value.posts.length, 20)
+  searchParams.q = 'rain'
+  await probe.rerender()
+  assert.deepEqual(
+    probe.value.posts.map((p) => p.id),
+    ['rain']
+  )
+  assert.equal(probe.value.shouldLoadMore, false)
+  assert.deepEqual(calls, [
+    ['', 0],
+    ['rain', 0],
+  ])
+})
+
+test('a topic with no questions says so', async () => {
+  const { Search } = classicSearch()
+  await mount(
+    () =>
+      React.createElement(Search, { persistPrefix: 'topic', topicSlug: 'new' }),
+    true
+  )
+  assert.match(document.body.textContent, /No questions yet/)
+  assert.doesNotMatch(document.body.textContent, /No more results/)
+})
+
 for (const sort of ['score', 'newest']) {
   test(`failed ${sort} page retries the same cursor and preserves existing results`, async () => {
     const calls = []
