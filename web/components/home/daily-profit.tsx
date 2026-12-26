@@ -387,8 +387,10 @@ export function ProfitChangeTable(props: {
         <div className="mt-2">
           <Pagination
             page={page}
-            pageSize={rowsPerSection * 2}
-            totalItems={contracts.length}
+            // Each page shows up to rowsPerSection gains and as many losses,
+            // so the longer of the two lists decides how many pages there are.
+            pageSize={rowsPerSection}
+            totalItems={Math.max(positive.length, negative.length)}
             setPage={setPage}
           />
         </div>
