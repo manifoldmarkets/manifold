@@ -19,11 +19,13 @@ export default function DashboardPage() {
         url="/dashboard"
       />
       <Col className="w-full max-w-2xl">
-        <Row className="mb-3 mt-1 items-start justify-between">
+        <Row className="mb-3 mt-1 items-start justify-between px-4">
           <h1 className="text-primary-700 text-2xl">Dashboards</h1>
           {user && <CreateDashboardButton />}
         </Row>
-        <DashboardSearch />
+        <div className="px-4">
+          <DashboardSearch />
+        </div>
       </Col>
     </Page>
   )
