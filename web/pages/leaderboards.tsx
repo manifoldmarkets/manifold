@@ -15,6 +15,7 @@ import { useEffect, useState } from 'react'
 import { SEO } from 'web/components/SEO'
 import { BETTORS } from 'common/user'
 import { useUser } from 'web/hooks/use-user'
+import { Carousel } from 'web/components/widgets/carousel'
 import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import { getUserReferralsInfo } from 'common/supabase/referrals'
 import { db } from 'web/lib/supabase/db'
@@ -234,7 +235,7 @@ export default function Leaderboards() {
 
         {/* Type Tabs */}
         <div className="border-ink-200 border-b">
-          <Row className="-mb-px gap-1">
+          <Carousel labelsParentClassName="-mb-px gap-1">
             {LEADERBOARD_TYPES.map((t) => {
               const isSelected = t.value === type
               return (
@@ -242,7 +243,7 @@ export default function Leaderboards() {
                   key={t.value}
                   onClick={() => setType(t.value)}
                   className={clsx(
-                    'border-b-2 px-4 py-2 text-sm font-medium transition-colors',
+                    'shrink-0 border-b-2 px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-offset-[-2px]',
                     isSelected
                       ? 'border-primary-500 text-primary-600'
                       : 'text-ink-500 hover:text-ink-700 border-transparent'
@@ -252,7 +253,7 @@ export default function Leaderboards() {
                 </button>
               )
             })}
-          </Row>
+          </Carousel>
         </div>
 
         {/* Leaderboard Table */}
