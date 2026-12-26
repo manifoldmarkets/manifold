@@ -17,6 +17,7 @@ export const EditableModNote = ({
   onSave,
 }: EditableModNoteProps) => {
   const [isEditing, setEditing] = useState(false)
+  const [isSaving, setSaving] = useState(false)
   const [modNote, setModNote] = useState(initialNote)
 
   const edit = () => {
@@ -24,12 +25,16 @@ export const EditableModNote = ({
   }
 
   const handleSave = async () => {
+    if (isSaving) return
+    setSaving(true)
     try {
       await onSave(reportId, modNote)
       setEditing(false)
     } catch (e) {
       console.error(e)
       toast.error("Couldn't save the note. Try again?")
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -47,6 +52,7 @@ export const EditableModNote = ({
         maxLength={200}
         value={modNote}
         onChange={(e) => setModNote(e.target.value || '')}
+        readOnly={isSaving}
         autoFocus
       />
       <IconButton
@@ -59,6 +65,7 @@ export const EditableModNote = ({
       <IconButton
         aria-label="Cancel editing moderator note"
         onClick={handleCancel}
+        disabled={isSaving}
         className="p-1"
       >
         <XIcon className="text-scarlet-400 h-4 w-4" />
