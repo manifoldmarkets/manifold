@@ -447,7 +447,8 @@ function CommentStatus(props: {
   )
     return (
       <>
-        predicted
+        {' '}
+        predicted{' '}
         <OutcomeLabel
           outcome={commenterPositionOutcome}
           answer={answer}
