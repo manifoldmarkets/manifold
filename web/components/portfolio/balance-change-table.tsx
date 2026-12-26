@@ -247,6 +247,7 @@ export const BalanceChangeTable = (props: { user: User }) => {
         </Row>
         {hasCashouts && (
           <DropdownMenu
+            ariaLabel="More options"
             items={[
               {
                 name: `View ${maybePluralize('redemption', cashouts.length)} ${

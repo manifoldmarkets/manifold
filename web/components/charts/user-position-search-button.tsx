@@ -41,6 +41,7 @@ export const UserPositionSearchButton = (props: {
     <Row className={'flex-row-reverse items-center'}>
       {!searchUsers && displayUser ? (
         <DropdownMenu
+          ariaLabel="Change or clear user positions"
           buttonContent={
             <div
               className={

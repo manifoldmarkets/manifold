@@ -137,6 +137,7 @@ export function PostCard(props: { post: TopLevelPost; className?: string }) {
           {isAdminOrMod && dropdownItems.length > 0 && (
             <div className="relative z-10">
               <DropdownMenu
+                ariaLabel="Post options"
                 items={dropdownItems}
                 buttonContent={
                   <DotsHorizontalIcon

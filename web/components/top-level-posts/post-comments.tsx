@@ -331,6 +331,7 @@ export function PostCommentItem(props: {
             />
 
             <DropdownMenu
+              ariaLabel="Comment options"
               items={menuItems}
               buttonContent={<DotsHorizontalIcon className="h-5 w-5" />}
               menuWidth={isAdminOrMod ? 'w-48' : 'w-40'}
