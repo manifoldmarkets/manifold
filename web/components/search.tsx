@@ -426,6 +426,7 @@ export function Search(props: SearchProps) {
     topics,
     loading,
     searchError,
+    loadMoreError,
     retrySearch,
     shouldLoadMore,
     loadMoreContracts,
@@ -640,6 +641,17 @@ export function Search(props: SearchProps) {
   const trendingTopics = trendingTopicsData?.lite.filter(
     (topic) => !(usersFollowedGroups ?? []).some((t) => t.id === topic.id)
   )
+
+  const searchErrorNotice = searchError && (
+    <SearchErrorNotice
+      onRetry={retrySearch}
+      loading={loading}
+      onBrowseAll={selectedForYou ? () => onChange({ fy: '0' }) : undefined}
+    />
+  )
+  // Whoever scrolled down to load more wouldn't see it above the results.
+  const showErrorBelowResults =
+    loadMoreError && (!!contracts?.length || !!posts?.length)
 
   return (
     <Col className="w-full">
@@ -1003,15 +1015,7 @@ export function Search(props: SearchProps) {
           </Col>
         )}
 
-        {searchError && (
-          <SearchErrorNotice
-            onRetry={retrySearch}
-            loading={loading}
-            onBrowseAll={
-              selectedForYou ? () => onChange({ fy: '0' }) : undefined
-            }
-          />
-        )}
+        {!showErrorBelowResults && searchErrorNotice}
         {!contracts && !posts ? (
           searchError ? null : (
             <LoadingContractResults />
@@ -1038,6 +1042,7 @@ export function Search(props: SearchProps) {
                 discoveryTracking={discoveryTracking}
               />
             ) : null}
+            {showErrorBelowResults && searchErrorNotice}
             {!searchError && (
               <LoadMoreUntilNotVisible loadMore={loadMoreContracts} />
             )}
@@ -1942,6 +1947,7 @@ export const useSearchResults = (props: {
     topics: hasCurrentResults ? state.topics : undefined,
     loading,
     searchError,
+    loadMoreError: searchError && !failedSearch.fresh,
     retrySearch: () => querySearchResults(failedSearch?.fresh ?? true),
     shouldLoadMore: searchError
       ? false
