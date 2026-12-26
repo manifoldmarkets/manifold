@@ -77,6 +77,7 @@ import { Col } from '../layout/col'
 import { Row } from '../layout/row'
 import { AmountInput, BuyAmountInput } from '../widgets/amount-input'
 import { ChoicesToggleGroup } from '../widgets/choices-toggle-group'
+import { LiveRegion } from '../widgets/live-region'
 import { SliderColor } from '../widgets/slider'
 import { Tooltip } from '../widgets/tooltip'
 import LimitOrderPanel from './limit-order-panel'
@@ -1281,7 +1282,10 @@ export const BuyPanelBody = (
             )}
           </Col>
         )}
-        {lastBetDetails && (
+        <LiveRegion
+          message={lastBetDetails && !isSubmitting ? 'Trade placed' : undefined}
+        />
+        {lastBetDetails && betType === 'Market' && (
           <Row className="bg-canvas-50 border-ink-200 mt-2 items-center justify-between rounded-lg border px-3 py-2">
             <Row className="items-center gap-2">
               <div className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-500/10">

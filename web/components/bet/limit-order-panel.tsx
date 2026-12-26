@@ -16,8 +16,15 @@ import { readableTextColor } from 'common/sports-team-colors'
 import { showsSideProbability, versusSide, versusSideProb } from 'common/versus'
 import { TRADE_TERM } from 'common/envs/constants'
 import { CandidateBet } from 'common/new-bet'
-import { getPseudoProbability } from 'common/pseudo-numeric'
-import { formatOutcomeLabel, formatPercent } from 'common/util/format'
+import {
+  getFormattedMappedValue,
+  getPseudoProbability,
+} from 'common/pseudo-numeric'
+import {
+  formatOutcomeLabel,
+  formatPercent,
+  formatWithToken,
+} from 'common/util/format'
 import { removeUndefinedProps } from 'common/util/object'
 import { MINUTE_MS } from 'common/util/time'
 import { EXPIRATION_OPTIONS } from 'web/components/bet/order-expiration-options'
@@ -39,6 +46,7 @@ import { BinaryOutcomeLabel, PseudoNumericOutcomeLabel } from '../outcome-label'
 import { AmountInput, BuyAmountInput } from '../widgets/amount-input'
 import DropdownMenu from '../widgets/dropdown-menu'
 import { InfoTooltip } from '../widgets/info-tooltip'
+import { LiveRegion } from '../widgets/live-region'
 import { ProbabilitySlider } from '../widgets/probability-input'
 import { SliderColor } from '../widgets/slider'
 import { MoneyDisplay } from './money-display'
@@ -47,6 +55,29 @@ import { ShareBetModal } from './share-bet'
 const expirationOptions = EXPIRATION_OPTIONS
 
 const WAIT_TO_DISMISS = 3000
+
+const NOTHING_FILLED = 'Nothing filled, order expired'
+
+// What became of an order when it was placed. `price` is that of the side
+// being bought.
+const describePlacedOrder = (
+  contract: MarketContract,
+  order: LimitBet,
+  price: number
+) => {
+  const { amount, orderAmount, isFilled, createdTime, expiresAt } = order
+  const token = contract.token === 'CASH' ? 'CASH' : 'M$'
+  const filled = formatWithToken({ amount, token })
+  if (isFilled) return 'Order filled'
+  if (expiresAt && expiresAt - createdTime <= 1000)
+    return amount > 0 ? `${filled} filled, the rest expired` : NOTHING_FILLED
+  const waiting = `waiting at ${getFormattedMappedValue(contract, price)}`
+  // Mana is shown rounded down. Without this the two parts can miss 1.
+  const shown = token === 'CASH' ? amount : Math.floor(amount)
+  if (shown <= 0) return `Order placed, ${waiting}`
+  const rest = formatWithToken({ amount: orderAmount - shown, token })
+  return `${filled} filled, ${rest} ${waiting}`
+}
 
 export default function LimitOrderPanel(props: {
   contract: MarketContract
@@ -336,6 +367,7 @@ export default function LimitOrderPanel(props: {
       })
       setLastBetDetails(fullBet)
       setIsSharing(false)
+      setBetAmount(undefined)
       setTimeout(() => {
         callOnBuySuccess()
       }, WAIT_TO_DISMISS)
@@ -384,6 +416,20 @@ export default function LimitOrderPanel(props: {
     )
   }
   const returnPercent = formatPercent(currentReturn)
+
+  const placedOrder =
+    lastBetDetails && !isSubmitting
+      ? describePlacedOrder(
+          contract,
+          lastBetDetails as LimitBet,
+          showsSideProb
+            ? versusSideProb(
+                lastBetDetails.outcome,
+                lastBetDetails.limitProb ?? 0
+              )
+            : lastBetDetails.limitProb ?? 0
+        )
+      : undefined
 
   const hideYesNo = isBinaryMC || !!pseudonym
   // The button's colour on a versus market.
@@ -694,10 +740,16 @@ export default function LimitOrderPanel(props: {
                 </Button>
               </Row>
 
+              <LiveRegion message={placedOrder} />
               {lastBetDetails && (
                 <Row className="bg-canvas-50 border-ink-200 mt-2 items-center justify-between rounded-lg border px-3 py-2">
                   <Row className="items-center gap-2">
-                    <div className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-500/10">
+                    <div
+                      className={clsx(
+                        'flex h-6 w-6 items-center justify-center rounded-full bg-teal-500/10',
+                        placedOrder === NOTHING_FILLED && 'hidden'
+                      )}
+                    >
                       <svg
                         className="h-3.5 w-3.5 text-teal-600"
                         fill="none"
@@ -713,7 +765,7 @@ export default function LimitOrderPanel(props: {
                       </svg>
                     </div>
                     <span className="text-ink-600 text-sm">
-                      {isSubmitting ? 'Placing trade...' : 'Trade placed'}
+                      {isSubmitting ? 'Placing trade...' : placedOrder}
                     </span>
                   </Row>
                   <button
