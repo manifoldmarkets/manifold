@@ -18,7 +18,7 @@ import { User } from 'common/user'
 export const minimalistIndigoSelectedClass =
   'bg-indigo-200 hover:bg-indigo-400 text-ink-600 dark:text-ink-800 dark:bg-indigo-900 dark:hover:bg-indigo-500'
 export const unselectedClass =
-  'bg-ink-100 hover:bg-indigo-300 text-ink-600 dark:bg-ink-300 dark:hover:bg-indigo-800'
+  'bg-ink-100 hover:bg-indigo-300 text-ink-600 dark:text-ink-700 dark:bg-ink-300 dark:hover:bg-indigo-800'
 
 export function FilterPill(props: {
   selected: boolean
@@ -214,8 +214,8 @@ export function DropdownPill(props: {
         color === 'indigo'
           ? 'hover:bg-primary-600 focus-visible:bg-primary-600 bg-primary-500 text-white'
           : color === 'light-gray'
-          ? 'bg-ink-100 hover:bg-ink-200 text-ink-600 dark:bg-ink-300 dark:hover:bg-ink-400'
-          : 'bg-ink-200 hover:bg-ink-300 text-ink-600 dark:bg-ink-300 dark:hover:bg-ink-400',
+          ? 'bg-ink-100 hover:bg-ink-200 text-ink-600 dark:text-ink-700 dark:bg-ink-300 dark:hover:bg-ink-400'
+          : 'bg-ink-200 hover:bg-ink-300 text-ink-600 dark:text-ink-700 dark:bg-ink-300 dark:hover:bg-ink-400',
         props.className
       )}
       onClick={props.onClick}

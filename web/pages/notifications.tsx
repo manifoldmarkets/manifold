@@ -195,7 +195,7 @@ function NotificationsContent(props: {
                 unseenNewMarketNotifs > 0 ? (
                   <div
                     className={
-                      'text-ink-0 bg-primary-400 ml-2 min-w-[15px] rounded-full px-2 text-xs'
+                      'text-ink-0 bg-primary-600 ml-2 min-w-[15px] rounded-full px-2 text-xs'
                     }
                   >
                     {unseenNewMarketNotifs}
@@ -219,7 +219,7 @@ function NotificationsContent(props: {
                 unseenChannels.length > 0 ? (
                   <div
                     className={
-                      'text-ink-0 bg-primary-400 ml-2 min-w-[15px] rounded-full px-2 text-xs'
+                      'text-ink-0 bg-primary-600 ml-2 min-w-[15px] rounded-full px-2 text-xs'
                     }
                   >
                     {unseenChannels.length}
