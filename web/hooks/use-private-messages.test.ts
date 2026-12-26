@@ -104,4 +104,12 @@ describe('confirmedEmpty', () => {
     await answer(2, chat(2))
     assert.ok(!renders[2].includes(true))
   })
+
+  it('stays true when the previous chat is found late', async () => {
+    const { renders, goTo } = await openChat(1)
+    await goTo(2)
+    await answer(2, NONE)
+    await answer(1, chat(1))
+    assert.equal(renders[2].at(-1), true)
+  })
 })
