@@ -2621,9 +2621,9 @@ function MarketMovementNotification(props: {
   const probDiff = endProb - startProb
   const isIncrease = probDiff > 0
 
-  // Format the probabilities as percentages
-  const startProbText = `${Math.round(startProb * 100)}%`
-  const endProbText = `${Math.round(endProb * 100)}%`
+  // Number and stock markets bring their own values; the rest are percentages
+  const startProbText = data?.startText ?? `${Math.round(startProb * 100)}%`
+  const endProbText = data?.endText ?? `${Math.round(endProb * 100)}%`
 
   // Colors and direction text based on movement
   // const changeColor = isIncrease ? 'text-teal-600' : 'text-scarlet-600'
@@ -2656,9 +2656,9 @@ function MarketMovementNotification(props: {
               truncatedLength="xl"
             />
             <br />
-            Probability moved{' '}
+            {data?.startText ? 'Value' : 'Probability'} moved{' '}
             <span className={newProbClass}>
-              {startProbText} →<span>{endProbText}</span>
+              {startProbText} → <span>{endProbText}</span>
             </span>
           </>
         )}
