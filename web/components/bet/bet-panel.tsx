@@ -579,6 +579,7 @@ export const BuyPanelBody = (
   })
 
   const {
+    amount: spentAmount,
     currentPayout,
     probAfter: newProbAfter,
     currentReturn,
@@ -1187,6 +1188,19 @@ export const BuyPanelBody = (
                 </Row>
               </Col>
             </Row>
+            {betAmount !== undefined &&
+              betAmount - spentAmount >= 1 &&
+              !calculationError && (
+                <div className="text-ink-600 mb-2 text-sm">
+                  Only{' '}
+                  <MoneyDisplay
+                    amount={spentAmount}
+                    isCashContract={isCashContract}
+                  />{' '}
+                  will be spent: a quick {TRADE_TERM} stops at{' '}
+                  {getFormattedMappedValue(contract, probAfter)}.
+                </div>
+              )}
           </>
         ) : (
           <>
