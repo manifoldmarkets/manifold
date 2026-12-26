@@ -382,7 +382,11 @@ export function SeeVotesButton(props: {
       >
         <span>{displayValue}</span>
       </button>
-      <Modal open={open} setOpen={setOpen}>
+      <Modal
+        ariaLabel={`Votes on ${option.text}`}
+        open={open}
+        setOpen={setOpen}
+      >
         <SeeVotesModalContent
           option={option}
           contractId={contractId}

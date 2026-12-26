@@ -152,6 +152,7 @@ export function UserHovercard({
             ref={refs.setFloating}
             className="fixed z-40"
             style={floatingStyles}
+            aria-label="Profile"
             {...getFloatingProps({
               onClick: stopClickPropagation
                 ? (event) => event.stopPropagation()

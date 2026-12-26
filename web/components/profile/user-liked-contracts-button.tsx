@@ -56,7 +56,7 @@ export const UserLikedContractsButton = memo(
         >
           <span className="font-semibold">{likedContentCount}</span> Likes
         </TextButton>
-        <Modal open={isOpen} setOpen={setIsOpen} size={'lg'}>
+        <Modal ariaLabel="Likes" open={isOpen} setOpen={setIsOpen} size={'lg'}>
           <Col className="bg-canvas-0 rounded p-6">
             <Row className={'mb-4 ml-2 items-center justify-between gap-4 '}>
               <span className={'text-xl'}>Likes</span>

@@ -863,7 +863,7 @@ function MultiUserNotificationModal(props: {
     | undefined
 
   return (
-    <Modal open={open} setOpen={setOpen} size={'md'}>
+    <Modal ariaLabel={modalLabel} open={open} setOpen={setOpen} size={'md'}>
       <Col className="bg-canvas-0 text-ink-1000 relative items-start gap-4 rounded-md p-6">
         <span className={'sticky top-0 text-xl'}>{modalLabel}</span>
         {(relatedNotifications?.length ?? 0) > 0 ? (

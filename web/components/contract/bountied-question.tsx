@@ -135,7 +135,7 @@ export function AwardBountyButton(props: {
       >
         Award bounty
       </Button>
-      <Modal open={open} setOpen={setOpen}>
+      <Modal ariaLabel="Award bounty" open={open} setOpen={setOpen}>
         <Col className={MODAL_CLASS}>
           <div className="text-[150px]">🏅</div>
           <span>

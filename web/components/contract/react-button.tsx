@@ -314,6 +314,7 @@ function UserReactedFullList(props: {
 
   return (
     <MultiUserTransactionModal
+      ariaLabel={capitalize(reactionType) + 's'}
       userInfos={displayInfos}
       modalLabel={
         <span>

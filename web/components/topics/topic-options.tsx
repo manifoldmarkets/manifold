@@ -105,7 +105,11 @@ export function TopicOptions(props: {
         menuItemsClass="flex flex-col"
         withinOverflowContainer={true}
       />
-      <Modal open={editingName} setOpen={setEditingName}>
+      <Modal
+        ariaLabel="Edit Topic Name"
+        open={editingName}
+        setOpen={setEditingName}
+      >
         <Col className={'bg-canvas-50 rounded-md p-4'}>
           <span className={'text-lg font-bold'}>Edit Topic Name</span>
           <div className={''}>

@@ -35,7 +35,7 @@ export function CashoutLimitWarning(props: {
           Learn more
         </button>
       </div>
-      <Modal open={open} setOpen={setOpen}>
+      <Modal ariaLabel="Redemption Limit" open={open} setOpen={setOpen}>
         <Col className={MODAL_CLASS}>
           <div className="text-primary-700 text-xl font-semibold">
             Redemption Limit

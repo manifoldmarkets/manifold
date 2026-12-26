@@ -208,7 +208,13 @@ export function DailyProfitModal(props: {
       : '0'
 
   return (
-    <Modal open={open} setOpen={setOpen} className={MODAL_CLASS} size={'lg'}>
+    <Modal
+      ariaLabel="Net worth"
+      open={open}
+      setOpen={setOpen}
+      className={MODAL_CLASS}
+      size={'lg'}
+    >
       <Col className="gap-0">
         {/* Header Section */}
         <div className="border-ink-200 -mx-4 -mt-2 mb-4 border-b px-4 pb-5 sm:-mx-8 sm:px-8">

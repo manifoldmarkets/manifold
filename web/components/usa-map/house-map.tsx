@@ -187,6 +187,7 @@ export function HouseDistrictRow(props: {
   return (
     <>
       <Modal
+        ariaLabel={`Will a Democrat win ${state}-${label}?`}
         open={outcome != undefined}
         setOpen={(open) => !open && setOutcome(undefined)}
         className={clsx(MODAL_CLASS, SCROLLABLE_MODAL_CLASS)}

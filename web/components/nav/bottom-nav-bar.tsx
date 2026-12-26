@@ -377,6 +377,7 @@ export function MobileSidebar(props: {
       <Transition show={sidebarOpen} as={Fragment}>
         <Dialog
           as="div"
+          aria-label="More menu"
           className="fixed inset-0 z-50 flex justify-end"
           onClose={setSidebarOpen}
         >
