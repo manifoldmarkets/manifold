@@ -26,6 +26,7 @@ import {
 import { track } from 'web/lib/service/analytics'
 import {
   ContractFormState,
+  MISSING_MIDPOINTS,
   validateContractForm,
   ValidationErrors,
 } from 'web/lib/validation/contract-validation'
@@ -171,6 +172,7 @@ export function NewContractPanel(props: {
   const [isSavingDraft, setIsSavingDraft] = useState(false)
   const [deletingDraftId, setDeletingDraftId] = useState<number | null>(null)
   // Goes up when a draft is loaded, so answers requested before that are ignored.
+  // So are midpoints on their way when the range they were asked for changes.
   const draftLoads = useRef(0)
 
   // Similar/duplicate contracts detection
@@ -428,22 +430,7 @@ export function NewContractPanel(props: {
 
   const loadDraftFromDb = async (draft: MarketDraft) => {
     try {
-      const restored = restoreMarketDraft(getEmptyFormState(), draft.data)
-      // Drafts have no midpoints. Keep the form's if they are for these ranges.
-      // "Q1" to "Q4" can be of another year, so min and max count too.
-      const rangeKeys = [
-        'outcomeType',
-        'answers',
-        'min',
-        'max',
-        'minString',
-        'maxString',
-      ] as const
-      setFormState((prev) =>
-        rangeKeys.every((key) => isEqual(prev[key], restored[key]))
-          ? { ...restored, midpoints: prev.midpoints }
-          : restored
-      )
+      setFormState(restoreMarketDraft(getEmptyFormState(), draft.data))
       setHasLowConfidenceCloseDate(false)
       draftLoads.current++
       const noRanges = { answers: [], midpoints: [] }
@@ -711,13 +698,13 @@ export function NewContractPanel(props: {
         tab: formState.shouldAnswersSumToOne ? 'buckets' : 'thresholds',
       })
 
-      // By now the ranges can be different, or a draft can be loaded.
+      // By now a draft can be loaded, or the ranges can be different.
+      if (load !== draftLoads.current) return
       setFormState((prev) =>
         prev.outcomeType === 'DATE' && isEqual(prev.answers, answers)
           ? { ...prev, midpoints: result.midpoints }
           : prev
       )
-      if (load !== draftLoads.current) return
 
       // Update cache for current mode
       if (formState.shouldAnswersSumToOne) {
@@ -772,13 +759,13 @@ export function NewContractPanel(props: {
         tab: formState.shouldAnswersSumToOne ? 'buckets' : 'thresholds',
       })
 
-      // By now the ranges can be different, or a draft can be loaded.
+      // By now a draft can be loaded, or the ranges can be different.
+      if (load !== draftLoads.current) return
       setFormState((prev) =>
         prev.outcomeType === 'MULTI_NUMERIC' && isEqual(prev.answers, answers)
           ? { ...prev, midpoints: result.midpoints }
           : prev
       )
-      if (load !== draftLoads.current) return
 
       // Update cache for current mode
       if (formState.shouldAnswersSumToOne) {
@@ -807,6 +794,33 @@ export function NewContractPanel(props: {
     ]
   )
 
+  // Drafts are saved without midpoints, so ask for them when they are missing.
+  // Pressing Create tries again if that failed.
+  const needsMidpoints = validation.errors.answers === MISSING_MIDPOINTS
+  useEffect(() => {
+    if (!needsMidpoints) clearError('answers')
+  }, [needsMidpoints])
+  useEffect(() => {
+    if (!needsMidpoints) return
+    const timer = setTimeout(() => {
+      // Each only acts on its own market type.
+      regenerateDateMidpoints(formState.answers, draftLoads.current)
+      regenerateNumericMidpoints(formState.answers, draftLoads.current)
+    }, 1500)
+    return () => clearTimeout(timer)
+  }, [
+    needsMidpoints,
+    draftLoads.current,
+    submitAttemptCount,
+    formState.outcomeType,
+    formState.shouldAnswersSumToOne,
+    formState.question,
+    formState.min,
+    formState.max,
+    formState.minString,
+    formState.maxString,
+  ])
+
   // Calculate cost
   const numAnswers = getAnteAnswerCount(
     formState.answers,
@@ -834,7 +848,7 @@ export function NewContractPanel(props: {
   const hasInsufficientBalance = !isFreeMarket && totalCost > creator.balance
   const insufficientForBoostOnly =
     hasInsufficientBalance && !insufficientForMarket
-  const validationErrors = {
+  const validationErrors: ValidationErrors = {
     ...validation.errors,
     ...(insufficientForMarket && !validation.errors.balance
       ? {
@@ -975,6 +989,14 @@ export function NewContractPanel(props: {
       } else {
         // Increment submit attempt count (triggers shake animation) for other errors
         setSubmitAttemptCount((prev) => prev + 1)
+        // The red outline doesn't say why. Without a question or a min and max
+        // there is nothing to wait for yet, and those have their own outline.
+        if (
+          validationErrors.answers === MISSING_MIDPOINTS &&
+          !validationErrors.question &&
+          !validationErrors.range
+        )
+          toast.error(MISSING_MIDPOINTS)
       }
 
       scrollToFirstError(validationErrors)
@@ -1364,6 +1386,7 @@ export function NewContractPanel(props: {
             isGeneratingDateRanges={isGeneratingDateRanges}
             onDateRangeChange={(field, value) => {
               updateField(field, value)
+              if (needsMidpoints) draftLoads.current++
               // Clear range error when date range fields are updated
               clearError('range')
             }}
@@ -1447,6 +1470,7 @@ export function NewContractPanel(props: {
             isGeneratingNumericRanges={isGeneratingNumericRanges}
             onNumericRangeChange={(field, value) => {
               updateField(field, value)
+              if (needsMidpoints) draftLoads.current++
               // Clear range error when numeric range fields are updated
               clearError('range')
             }}

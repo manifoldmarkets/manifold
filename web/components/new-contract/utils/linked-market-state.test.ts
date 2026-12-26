@@ -3,7 +3,11 @@ import { test } from 'node:test'
 import type { MarketDraft } from 'common/drafts'
 import { API } from 'common/api/schema'
 import type { Contract } from 'common/contract'
-import { validateContractForm } from 'web/lib/validation/contract-validation'
+import {
+  type ContractFormState,
+  MISSING_MIDPOINTS,
+  validateContractForm,
+} from 'web/lib/validation/contract-validation'
 import type { FormState } from '../contextual-editor-panel'
 import {
   applyLinkedMarketCloseTime,
@@ -562,4 +566,15 @@ test('an older date draft loads as Thresholds, like a new date market', () => {
   assert.equal(restoreMarketDraft(empty, draft).shouldAnswersSumToOne, true)
   const buckets = { ...date, shouldAnswersSumToOne: true }
   assert.equal(restoreMarketDraft(empty, buckets).shouldAnswersSumToOne, true)
+})
+
+test('a numeric draft says it is waiting for midpoints until it has them', () => {
+  const answers = ['0-10', '10-50']
+  const saved = { ...state, answers, min: 0, max: 50, midpoints: [5, 30] }
+  const data = { ...saveDraft(saved), outcomeType: 'MULTI_NUMERIC' as const }
+  const restored = restoreMarketDraft({ ...state, midpoints: [] }, data)
+  const errorFor = (form: FormState) =>
+    validateContractForm(form as ContractFormState).errors.answers
+  assert.equal(errorFor(restored), MISSING_MIDPOINTS)
+  assert.equal(errorFor({ ...restored, midpoints: [5, 30] }), undefined)
 })
