@@ -6,6 +6,7 @@ import { Contract } from 'common/contract'
 import { DateTimeTooltip } from '../widgets/datetime-tooltip'
 import { fromNow, getLocalTimezoneShort } from 'client-common/lib/time'
 import { useId, useState } from 'react'
+import toast from 'react-hot-toast'
 import { Button } from 'web/components/buttons/button'
 import { Modal } from 'web/components/layout/modal'
 import { Col } from 'web/components/layout/col'
@@ -213,34 +214,36 @@ export const EditCloseTimeModal = (props: {
   const [closeDate, setCloseDate] = useState(
     closeTime && dayJsCloseTime.format('YYYY-MM-DD')
   )
+  // A poll that never closes has no time yet: offer the end of the picked day.
   const [closeHoursMinutes, setCloseHoursMinutes] = useState(
-    closeTime && dayJsCloseTime.format('HH:mm')
+    closeTime ? dayJsCloseTime.format('HH:mm') : '23:59'
   )
+  const [saving, setSaving] = useState<'close-now' | 'save'>()
 
-  let newCloseTime = closeDate
-    ? dayjs(`${closeDate}T${closeHoursMinutes}`).valueOf()
-    : undefined
+  const pickedTime = dayjs(`${closeDate}T${closeHoursMinutes}`)
+  const newCloseTime =
+    closeDate && pickedTime.isValid() ? pickedTime.valueOf() : undefined
 
   const isPoll = contract.outcomeType === 'POLL'
   const timezone = getLocalTimezoneShort()
   const isCurrentlyOpen = (contract.closeTime ?? Date.now() + 1) > Date.now()
-  const hasChanges = newCloseTime !== closeTime
+  const hasChanges = !!newCloseTime && newCloseTime !== closeTime
 
-  async function onSave(customTime?: number) {
-    if (customTime) {
-      newCloseTime = customTime
-      setCloseDate(dayjs(newCloseTime).format('YYYY-MM-DD'))
-      setCloseHoursMinutes(dayjs(newCloseTime).format('HH:mm'))
-    }
-    if (!newCloseTime) return
-
-    setOpen(false)
-    if (newCloseTime !== closeTime) {
-      await updateMarket({
-        contractId: contract.id,
-        closeTime: newCloseTime,
-      })
-      setNewCloseTime?.(newCloseTime)
+  async function onSave(time: number, button: 'close-now' | 'save') {
+    setSaving(button)
+    try {
+      await updateMarket({ contractId: contract.id, closeTime: time })
+      setCloseDate(dayjs(time).format('YYYY-MM-DD'))
+      setCloseHoursMinutes(dayjs(time).format('HH:mm'))
+      setOpen(false)
+      setNewCloseTime?.(time)
+    } catch (e) {
+      console.error(e)
+      toast.error(
+        e instanceof Error ? e.message : 'Could not change the close time'
+      )
+    } finally {
+      setSaving(undefined)
     }
   }
 
@@ -326,7 +329,9 @@ export const EditCloseTimeModal = (props: {
               <Button
                 size="xs"
                 color="red-outline"
-                onClick={() => onSave(Date.now())}
+                loading={saving === 'close-now'}
+                disabled={!!saving}
+                onClick={() => onSave(Date.now(), 'close-now')}
               >
                 <MdLockClock className="mr-1.5 h-4 w-4" />
                 Close now
@@ -336,8 +341,9 @@ export const EditCloseTimeModal = (props: {
             )}
             <Button
               color="indigo"
-              onClick={() => onSave()}
-              disabled={!hasChanges}
+              loading={saving === 'save'}
+              disabled={!hasChanges || !!saving}
+              onClick={() => newCloseTime && onSave(newCloseTime, 'save')}
             >
               Save changes
             </Button>
