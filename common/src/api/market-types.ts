@@ -36,7 +36,6 @@ import {
   liquidityTiers,
 } from 'common/tier'
 import { removeUndefinedProps } from 'common/util/object'
-import { richTextToString } from 'common/util/parse'
 import { randomStringRegex } from 'common/util/random'
 import { z } from 'zod'
 import { coerceBoolean, contentSchema } from './zod-types'
@@ -282,58 +281,6 @@ export function toLiteMarket(
   })
 }
 
-export function toFullMarket(contract: Contract): FullMarket {
-  const liteMarket = toLiteMarket(contract)
-  const { outcomeType } = contract
-  const answers = isMultiCpmm(contract)
-    ? contract.answers.map((answer) =>
-        augmentAnswerWithProbability(contract, answer)
-      )
-    : undefined
-
-  let multiValues = {}
-  if (isMultiCpmm(contract)) {
-    multiValues = {
-      shouldAnswersSumToOne: contract.shouldAnswersSumToOne,
-      addAnswersMode: contract.addAnswersMode,
-    }
-  } else if (outcomeType === 'MULTIPLE_CHOICE') {
-    multiValues = {
-      shouldAnswersSumToOne: true,
-      addAnswersMode: 'DISABLED',
-    }
-  }
-  const options =
-    outcomeType === 'POLL'
-      ? contract.options.map(({ text, votes }) => ({ text, votes }))
-      : undefined
-
-  const bountyValues =
-    outcomeType === 'BOUNTIED_QUESTION'
-      ? {
-          totalBounty: contract.totalBounty,
-          bountyLeft: contract.bountyLeft,
-        }
-      : {}
-
-  const { description, coverImageUrl, groupSlugs } = contract
-
-  return {
-    ...liteMarket,
-    ...bountyValues,
-    ...multiValues,
-    answers,
-    options,
-    description,
-    coverImageUrl,
-    groupSlugs,
-    textDescription:
-      typeof description === 'string'
-        ? description
-        : richTextToString(description),
-  }
-}
-
 export type UltraLiteMarket = {
   // Unique identifier for this market
   id: string
@@ -463,7 +410,7 @@ const isFiniteNumber = (value: unknown): value is number =>
 const isFiniteNonNegativeNumber = (value: unknown): value is number =>
   isFiniteNumber(value) && value >= 0
 
-function augmentAnswerWithProbability(
+export function augmentAnswerWithProbability(
   contract: MultiContract,
   answer: Answer
 ): ApiAnswer {
