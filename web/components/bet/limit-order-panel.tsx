@@ -108,6 +108,8 @@ export default function LimitOrderPanel(props: {
   expiration?: number
   prefillTimestamp?: number
   compact?: boolean
+  onAmountChange?: (amount: number | undefined) => void
+  inputRef?: React.MutableRefObject<any>
 }) {
   const {
     contract,
@@ -122,6 +124,8 @@ export default function LimitOrderPanel(props: {
     pseudonym,
     expiration,
     compact = false,
+    onAmountChange,
+    inputRef,
   } = props
   const limitProbInputId = useId()
   const { pseudonymColor } = pseudonym?.[outcome as 'YES' | 'NO'] ?? {}
@@ -144,6 +148,7 @@ export default function LimitOrderPanel(props: {
   const [betAmount, setBetAmount] = useState<number | undefined>(
     props.betAmount
   )
+  useEffect(() => onAmountChange?.(betAmount), [betAmount])
   const [error, setError] = useState<string | undefined>()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const betDeps = useRef<LimitBet[]>()
@@ -467,6 +472,7 @@ export default function LimitOrderPanel(props: {
           error={error}
           setError={setError}
           disabled={isSubmitting}
+          inputRef={inputRef}
           showSlider
           token={isCashContract ? 'CASH' : 'M$'}
           sliderColor={pseudonymColor}
