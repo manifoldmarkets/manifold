@@ -113,14 +113,15 @@ export default function SweepstakesPage() {
   // with the real sweepstakesNum once query hydrates. `isReady` is true
   // on first render for paths without dynamic params (so /prize fires
   // immediately).
-  const { data, refresh } = useAPIGetter(
+  const { data, error, refresh } = useAPIGetter(
     'get-sweepstakes',
     validSweepstakesNum ? { sweepstakesNum: validSweepstakesNum } : {},
     undefined,
     sweepstakesCacheKey,
     router.isReady
   )
-  const { data: sweepstakesListData } = useAPIGetter('get-sweepstakes-list', {})
+  const { data: sweepstakesListData, refresh: refreshSweepstakesList } =
+    useAPIGetter('get-sweepstakes-list', {})
   // Client-side geo check (replaces the old SSR call to pro.ip-api.com that
   // could hang nav for 10+s). Defaults to "not restricted" until the check
   // completes, so the page loads instantly and the banner just appears late
@@ -375,7 +376,14 @@ export default function SweepstakesPage() {
               real crypto payouts. No purchase necessary.
             </p>
           </Col>
-          <PrizePageSkeleton />
+          {error ? (
+            <LoadFailed
+              message="We couldn't load the prize drawing."
+              onRetry={refresh}
+            />
+          ) : (
+            <PrizePageSkeleton />
+          )}
         </Col>
       </Page>
     )
@@ -633,7 +641,11 @@ export default function SweepstakesPage() {
           <StatCard
             label="Time Left"
             value={timeRemaining}
-            sublabel={timeRemainingDetailed}
+            sublabel={
+              isClosed && !hasWinners
+                ? 'Winners to be drawn'
+                : timeRemainingDetailed
+            }
             color={isClosed ? 'red' : 'amber'}
           />
           <StatCard
@@ -736,10 +748,12 @@ export default function SweepstakesPage() {
         )}
 
         {/* Winner Claim Section - show if user is logged in and winners have been selected */}
-        {isClosed && hasWinners && user && sweepstakes && (
+        {isClosed && hasWinners && winners && user && (
           <WinnerClaimSection
             sweepstakesNum={sweepstakes.sweepstakesNum}
-            userId={user.id}
+            isWinner={winners.some((w) => w.user.id === user.id)}
+            // The banner above counts unclaimed prizes from this list.
+            onClaimed={refreshSweepstakesList}
           />
         )}
 
@@ -942,6 +956,20 @@ function PrizePageSkeleton() {
       <div className="bg-canvas-100 dark:bg-canvas-50 h-56 w-full animate-pulse rounded-lg" />
       {/* Recent Activity */}
       <div className="bg-canvas-100 dark:bg-canvas-50 h-40 w-full animate-pulse rounded-lg" />
+    </Col>
+  )
+}
+
+function LoadFailed(props: { message: string; onRetry: () => void }) {
+  const { message, onRetry } = props
+  return (
+    <Col className="border-ink-200 items-center gap-3 rounded-xl border p-6 text-center">
+      <p className="text-ink-700" role="alert">
+        {message}
+      </p>
+      <Button color="gray-outline" onClick={onRetry}>
+        Try again
+      </Button>
     </Col>
   )
 }
@@ -2072,17 +2100,31 @@ function ProvablyFairBanner(props: {
   )
 }
 
-function WinnerClaimSection(props: { sweepstakesNum: number; userId: string }) {
-  const { sweepstakesNum } = props
-  const { data, refresh } = useAPIGetter('get-sweepstakes-prize-claim', {
-    sweepstakesNum,
-  })
+function WinnerClaimSection(props: {
+  sweepstakesNum: number
+  isWinner: boolean
+  onClaimed: () => void
+}) {
+  const { sweepstakesNum, isWinner, onClaimed } = props
+  // Keyed by drawing, or someone who won two would see the first one's claim
+  // under the second until it loads.
+  const { data, error, refresh } = useAPIGetter(
+    'get-sweepstakes-prize-claim',
+    { sweepstakesNum },
+    undefined,
+    `get-sweepstakes-prize-claim-${sweepstakesNum}`
+  )
 
   const [isSubmitting, setIsSubmitting] = useState(false)
 
-  // Still loading
   if (data === undefined) {
-    return null
+    // Still loading, or it failed. Only a winner needs to hear about that.
+    return error && isWinner ? (
+      <LoadFailed
+        message="You won a prize in this drawing, but we couldn't load your claim."
+        onRetry={refresh}
+      />
+    ) : null
   }
 
   const claim = data?.claim
@@ -2190,7 +2232,10 @@ function WinnerClaimSection(props: { sweepstakesNum: number; userId: string }) {
           sweepstakesNum={sweepstakesNum}
           isSubmitting={isSubmitting}
           setIsSubmitting={setIsSubmitting}
-          onSuccess={refresh}
+          onSuccess={() => {
+            refresh()
+            onClaimed()
+          }}
         />
 
         <p className="text-ink-500 text-center text-xs">
