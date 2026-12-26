@@ -10,7 +10,8 @@ import { useEffect, useState } from 'react'
 import { User } from 'common/user'
 import { safeLocalStorage } from 'web/lib/util/local'
 import { getApiUrl } from 'common/api/utils'
-import { call } from 'web/lib/api/api'
+import { APIError, call } from 'web/lib/api/api'
+import toast from 'react-hot-toast'
 import { Title } from 'web/components/widgets/title'
 import { JSONContent } from '@tiptap/core'
 
@@ -41,11 +42,22 @@ export const EditCommentModal = (props: {
 
     const content = editor.getJSON()
 
-    await call(getApiUrl('edit-comment'), 'POST', {
-      commentId: comment.id,
-      content: content,
-      contractId: contract.id,
-    })
+    try {
+      await call(getApiUrl('edit-comment'), 'POST', {
+        commentId: comment.id,
+        content: content,
+        contractId: contract.id,
+      })
+    } catch (e) {
+      console.error('Error editing comment', e)
+      toast.error(
+        e instanceof APIError
+          ? e.message
+          : 'Failed to edit comment. Please try again.'
+      )
+      setIsSubmitting(false)
+      return
+    }
 
     // Clear before setting any state. Removing a mention makes React render at
     // once, and turning the editor back on halfway through its update throws.
