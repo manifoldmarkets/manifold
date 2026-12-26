@@ -152,11 +152,8 @@ export default function SportTopicPage(props: { seo: TopicSeo | null }) {
   }, [redirect])
 
   const ready = router.isReady && !!topic && !redirect
-  const { schedule, rail, loading, loadMore, hasMore } = useSportsSchedule(
-    topic?.sport ?? 'all',
-    ready,
-    topic?.id
-  )
+  const { schedule, rail, loading, refreshing, loadMore, hasMore } =
+    useSportsSchedule(topic?.sport ?? 'all', ready, topic?.id)
   const sportsByKey = useMemo(
     () => keyBy(index.index?.sports ?? [], 'key'),
     [index.index?.sports]
@@ -189,6 +186,7 @@ export default function SportTopicPage(props: { seo: TopicSeo | null }) {
     loaded: schedule?.games.length ?? 0,
     hasMore,
     loadMore,
+    busy: refreshing,
   })
   const unknown =
     (missing && rechecked && !index.loading) || (index.failed && !topic)
@@ -283,6 +281,7 @@ export default function SportTopicPage(props: { seo: TopicSeo | null }) {
                           loading={loading || !schedule || lookingPastBlocked}
                           hasMore={hasMore}
                           loadMore={loadMore}
+                          refreshing={refreshing}
                           showLeague={showLeague}
                           empty={markets}
                         />
