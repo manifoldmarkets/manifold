@@ -447,6 +447,7 @@ export function MarketPreview(props: {
   const isPoll = outcomeType === 'POLL'
   const isNumeric = outcomeType === 'MULTI_NUMERIC' || outcomeType === 'NUMBER'
   const isDate = outcomeType === 'DATE'
+  const thisYear = new Date().getFullYear()
   const isPseudoNumeric = outcomeType === 'PSEUDO_NUMERIC'
 
   // Determine if we can remove an answer based on addAnswersMode and shouldAnswersSumToOne
@@ -812,24 +813,27 @@ export function MarketPreview(props: {
               <span className="text-ink-700 text-sm font-medium">
                 Date range
               </span>
-              <InfoTooltip text="Enter the start and end dates for your question. You can use flexible formats like '2025', 'Q1 2025', 'January 2025', or 'Jan 1, 2025'." />
+              <InfoTooltip
+                text={`Enter the start and end dates for your question. You can use flexible formats like '${thisYear}', 'Q1 ${thisYear}', 'January ${thisYear}', or 'Jan 1, ${thisYear}'.`}
+              />
             </Row>
             <span className="text-ink-500 text-xs">
-              Examples: "2025", "January 2025", "Q1 2025", "Jan 1, 2025"
+              Examples: "{thisYear}", "January {thisYear}", "Q1 {thisYear}",
+              "Jan 1, {thisYear}"
             </span>
           </Col>
           <Row className="w-full gap-2">
             <Input
               type="text"
               className="w-full text-sm"
-              placeholder="Start (e.g., 2025)"
+              placeholder={`Start (e.g., ${thisYear})`}
               onChange={(e) => onDateRangeChange('minString', e.target.value)}
               value={data.minString || ''}
             />
             <Input
               type="text"
               className="w-full text-sm"
-              placeholder="End (e.g., 2030)"
+              placeholder={`End (e.g., ${thisYear + 5})`}
               onChange={(e) => onDateRangeChange('maxString', e.target.value)}
               value={data.maxString || ''}
             />
