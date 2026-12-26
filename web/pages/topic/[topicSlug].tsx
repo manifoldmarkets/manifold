@@ -1,5 +1,4 @@
 import { TopicLeaderboard } from 'web/components/topics/topic-leaderboard'
-import { isAdminId, isModId } from 'common/envs/constants'
 import { Group, LiteGroup, groupPath } from 'common/group'
 import { buildArray } from 'common/util/array'
 import { removeUndefinedProps } from 'common/util/object'
@@ -16,6 +15,7 @@ import { RelativeTimestamp } from 'web/components/relative-timestamp'
 import { Search } from 'web/components/search'
 import { QuestionsTopicTitle } from 'web/components/topics/questions-topic-title'
 import { TopicsSidebar } from 'web/components/topics/topics-sidebar'
+import { useGroupRoleInfo } from 'web/hooks/use-group-supabase'
 import { usePrivateUser, useUser } from 'web/hooks/use-user'
 import { api, updateGroup } from 'web/lib/api/api'
 import { getGroupFromSlug } from 'web/lib/supabase/group'
@@ -106,11 +106,17 @@ export default function TopicPage(props: {
   const user = useUser()
   const privateUser = usePrivateUser()
 
-  // TODO: let members edit
-  const canEdit = !!user && (isAdminId(user.id) || isModId(user.id))
-  const [addingAbout, setAddingAbout] = useState(false)
-  const showAbout =
-    addingAbout || (!!topic.about && !JSONEmpty(topic.about)) || isMobile
+  const { role, topicRole } = useGroupRoleInfo(topic.id, user)
+  const canEdit = role === 'admin'
+  // This page stays mounted when you go on to another topic, so these say
+  // which topic they're about.
+  const [editingAboutOf, setEditingAboutOf] = useState<string>()
+  const editingAbout = editingAboutOf === topic.id
+  const setEditingAbout = (editing: boolean) =>
+    setEditingAboutOf(editing ? topic.id : undefined)
+  const [saved, setSaved] = useState<Pick<Group, 'id' | 'about'>>()
+  const about = saved?.id === topic.id ? saved.about : topic.about
+  const showAbout = editingAbout || (!!about && !JSONEmpty(about)) || isMobile
 
   return (
     <Page
@@ -135,7 +141,7 @@ export default function TopicPage(props: {
         <QuestionsTopicTitle
           topic={topic}
           addAbout={() => {
-            setAddingAbout(true)
+            setEditingAbout(true)
             router.replace(groupPath(topic.slug) + '?tab=about')
           }}
         />
@@ -182,17 +188,16 @@ export default function TopicPage(props: {
                 content: (
                   <Col className="w-full pt-4">
                     <AboutEditor
-                      initialContent={topic.about}
-                      onSave={(content) => {
-                        updateGroup({
-                          id: topic.id,
-                          about: content,
-                        })
+                      key={topic.id}
+                      initialContent={about}
+                      onSave={async (content) => {
+                        await updateGroup({ id: topic.id, about: content })
+                        setSaved({ id: topic.id, about: content })
                       }}
-                      editing={addingAbout}
-                      setEditing={setAddingAbout}
+                      editing={editingAbout}
+                      setEditing={setEditingAbout}
                       canEdit={canEdit}
-                      modAction={canEdit}
+                      modAction={topicRole !== 'admin'}
                     />
                     {isMobile && (
                       <TopicsSidebar
