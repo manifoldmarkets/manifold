@@ -63,7 +63,8 @@ export function useUnblockedSchedule(
 /**
  * Loads more of the feed while the visitor's blocks hide everything loaded so
  * far and there's more, so games past a blocked first page stay reachable.
- * Returns whether it's still looking.
+ * Returns whether it's still looking and, when it stopped because loading
+ * failed, a `retry` for the empty page to offer.
  */
 export function useLoadPastBlocked(props: {
   /** Which feed (a sport, or a topic under one): the page stays mounted across them. */
@@ -138,5 +139,12 @@ export function useLoadPastBlocked(props: {
         setFinished((n) => n + 1)
       })
   }, [looking, loaded, feed, finished, busy])
-  return looking
+  const failed =
+    !looking &&
+    shouldLoadPastBlocked({ shown, loaded, hasMore, stuckAt: undefined })
+  const retry = () => {
+    idle.current = 0
+    setStuck(undefined)
+  }
+  return { looking, retry: failed ? retry : undefined }
 }

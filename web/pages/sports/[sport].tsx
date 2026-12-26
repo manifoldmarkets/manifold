@@ -164,7 +164,7 @@ export default function SportPage(props: { seo: SportSeo | null }) {
     hides,
     sportsByKey
   )
-  const lookingPastBlocked = useLoadPastBlocked({
+  const { looking: lookingPastBlocked, retry } = useLoadPastBlocked({
     feed: key ?? '',
     shown: shownCount(games, weekends),
     loaded: schedule?.games.length ?? 0,
@@ -285,6 +285,7 @@ export default function SportPage(props: { seo: SportSeo | null }) {
                     schedule?.raceWeekends ?? []
                   ) > 0
                 }
+                retry={retry}
               />
               <SportMarkets {...markets} />
             </div>

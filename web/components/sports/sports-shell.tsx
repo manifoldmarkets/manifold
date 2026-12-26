@@ -202,9 +202,11 @@ export function NoGames(props: {
    * empty feed's "Show esports" does.
    */
   showEsports?: () => void
+  /** Everything loaded is hidden and loading more failed: tries again. */
+  retry?: () => void
 }) {
-  const { sport, sports, counts, communityMarkets, allBlocked, showEsports } =
-    props
+  const { sport, sports, counts, communityMarkets, allBlocked } = props
+  const { showEsports, retry } = props
   // Not this sport, nor one in its family (Basketball's NBA).
   const family = (key: AnySportKey) =>
     isSportsBdlEnabled() ? sportsFamily(key) : key
@@ -219,8 +221,13 @@ export function NoGames(props: {
   const name = sport ? `${sport.label} ` : ''
   return (
     <Col className="border-ink-200 bg-canvas-0 gap-1.5 rounded-lg border px-4 py-4">
-      <span className="text-ink-900 text-sm font-semibold">
-        {showEsports
+      <span
+        className="text-ink-900 text-sm font-semibold"
+        role={retry ? 'alert' : undefined}
+      >
+        {retry
+          ? `Couldn't load more ${name}games`
+          : showEsports
           ? 'No games to show with esports hidden'
           : allBlocked
           ? `Every ${name}game coming up is in a topic you blocked`
@@ -229,7 +236,9 @@ export function NoGames(props: {
           : `No ${name}games in the next two weeks`}
       </span>
       <span className="text-ink-500 text-xs">
-        {showEsports
+        {retry
+          ? 'There are more to load. Other markets are below.'
+          : showEsports
           ? 'Other markets are below.'
           : allBlocked
           ? 'Unblock it from the Blocked button on its page. Other markets are below.'
@@ -237,6 +246,15 @@ export function NoGames(props: {
           ? 'Community markets are below.'
           : 'Game markets show up here automatically for connected leagues. Other markets are below.'}
       </span>
+      {retry && (
+        <button
+          type="button"
+          onClick={retry}
+          className="text-primary-700 min-h-[32px] self-start text-sm font-medium"
+        >
+          Try again
+        </button>
+      )}
       {showEsports && (
         <button
           type="button"
