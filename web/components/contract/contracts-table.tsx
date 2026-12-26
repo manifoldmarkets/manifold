@@ -220,21 +220,6 @@ export function ContractRow(props: {
     compactMobile,
   } = props
 
-  const savedMetric = useSavedContractMetrics(contract)
-  const maxSharesOutcome = getMaxSharesOutcome(savedMetric)
-  const columnsComponent = (
-    <Row className="items-center justify-end">
-      {columns.map((column) => (
-        <div
-          key={contract.id + column.header + '-mobile'}
-          className={clsx(faded && 'text-ink-500', 'flex', column.width)}
-        >
-          {column.content({ contract })}
-        </div>
-      ))}
-    </Row>
-  )
-
   return (
     <Col className=" w-full sm:mb-0.5">
       <Link
@@ -332,51 +317,75 @@ export function ContractRow(props: {
         )}
       </Link>
 
-      {showPosition && savedMetric ? (
-        <>
-          {/* Mobile view combines value, profit, and action columns in a single row */}
-          <Row className="border-ink-300 block items-center justify-between pb-2 pl-2 pt-1 sm:hidden">
-            {/* Left Side: Value & Profit */}
-            <Row className="text-ink-700 items-center gap-2 text-right">
-              <Col className="w-20 shrink-0 ">
-                {formatMoney(savedMetric.payout)}
-              </Col>
-              <Col className="w-24 shrink-0 ">
-                <span className="">
-                  {maxSharesOutcome
-                    ? formatMoney(
-                        savedMetric.totalShares[maxSharesOutcome] ?? 0
-                      )
-                    : 0}{' '}
-                  {maxSharesOutcome && contract.mechanism === 'cpmm-1' && (
-                    <>
-                      <span className="sm:hidden">
-                        {maxSharesOutcome.slice(0, 1)}
-                      </span>
-                      <span className="hidden sm:inline">
-                        {maxSharesOutcome}
-                      </span>
-                    </>
-                  )}
-                </span>
-              </Col>
-            </Row>
-
-            {/* Mobile Action Columns */}
-            {columnsComponent}
-          </Row>
-
-          {/* Desktop View: position row  */}
-          <Col className={clsx('hidden sm:block')}>
-            <PositionRow
-              contract={contract}
-              savedMetric={savedMetric!}
-              columns={columns}
-            />
-          </Col>
-        </>
-      ) : null}
+      {showPosition && (
+        <SavedPosition contract={contract} columns={columns} faded={faded} />
+      )}
     </Col>
+  )
+}
+
+// A component of its own because reading the position costs a request and a
+// subscription per market, and most lists don't show it.
+function SavedPosition(props: {
+  contract: Contract
+  columns: ColumnFormat[]
+  faded?: boolean
+}) {
+  const { contract, columns, faded } = props
+  const savedMetric = useSavedContractMetrics(contract)
+  if (!savedMetric) return null
+  const maxSharesOutcome = getMaxSharesOutcome(savedMetric)
+
+  return (
+    <>
+      {/* Mobile view combines value, profit, and action columns in a single row */}
+      <Row className="border-ink-300 block items-center justify-between pb-2 pl-2 pt-1 sm:hidden">
+        {/* Left Side: Value & Profit */}
+        <Row className="text-ink-700 items-center gap-2 text-right">
+          <Col className="w-20 shrink-0 ">
+            {formatMoney(savedMetric.payout)}
+          </Col>
+          <Col className="w-24 shrink-0 ">
+            <span className="">
+              {maxSharesOutcome
+                ? formatMoney(savedMetric.totalShares[maxSharesOutcome] ?? 0)
+                : 0}{' '}
+              {maxSharesOutcome && contract.mechanism === 'cpmm-1' && (
+                <>
+                  <span className="sm:hidden">
+                    {maxSharesOutcome.slice(0, 1)}
+                  </span>
+                  <span className="hidden sm:inline">{maxSharesOutcome}</span>
+                </>
+              )}
+            </span>
+          </Col>
+        </Row>
+
+        {/* Mobile Action Columns */}
+        <Row className="items-center justify-end">
+          {columns.map((column) => (
+            <div
+              key={contract.id + column.header + '-mobile'}
+              className={clsx(faded && 'text-ink-500', 'flex', column.width)}
+            >
+              {/* Not a plain call: it may use hooks, and the first render stops
+              above. */}
+              <column.content contract={contract} />
+            </div>
+          ))}
+        </Row>
+      </Row>
+
+      {/* Desktop View: position row  */}
+      <Col className={clsx('hidden sm:block')}>
+        <PositionRow
+          contract={contract}
+          savedMetric={savedMetric}
+          columns={columns}
+        />
+      </Col>
+    </>
   )
 }
 
