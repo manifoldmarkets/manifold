@@ -465,30 +465,35 @@ function EditPostCommentModal(props: {
 
     const newContent = editor.getJSON()
 
-    await toast.promise(
-      api('edit-post-comment', {
-        commentId: comment.id,
-        postId: post.id,
-        content: newContent,
-      }),
-      {
-        loading: 'Updating comment...',
-        success: () => {
-          setContent(newContent)
-          if (editor && !editor.isDestroyed) {
-            editor.commands.clearContent(true)
-          }
-          safeLocalStorage?.removeItem(`text ${key}`)
-          setOpen(false)
-          return 'Comment updated!'
-        },
-        error: (e) => {
-          console.error('Error editing comment', e)
-          return 'Failed to edit comment. Please try again.'
-        },
-      }
-    )
-    setIsSubmitting(false)
+    try {
+      await toast.promise(
+        api('edit-post-comment', {
+          commentId: comment.id,
+          postId: post.id,
+          content: newContent,
+        }),
+        {
+          loading: 'Updating comment...',
+          success: () => {
+            setContent(newContent)
+            if (editor && !editor.isDestroyed) {
+              editor.commands.clearContent(true)
+            }
+            safeLocalStorage?.removeItem(`text ${key}`)
+            setOpen(false)
+            return 'Comment updated!'
+          },
+          error: (e) => {
+            console.error('Error editing comment', e)
+            return 'Failed to edit comment. Please try again.'
+          },
+        }
+      )
+    } catch {
+      // The toast above has already said so. Their text stays in the editor.
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   return (
