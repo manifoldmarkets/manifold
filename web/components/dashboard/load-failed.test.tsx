@@ -47,13 +47,15 @@ const request = () =>
   new Promise((resolve, reject) => {
     answers.push({ ok: resolve, fail: () => reject(new Error('failed')) })
   })
-// The dashboards page waits a moment before it sends its request.
-const waitForRequest = async (count: number) => {
-  for (let i = 0; answers.length < count; i++) {
-    assert.ok(i < 60, `request ${count} was not sent`)
+const waitUntil = async (ready: () => boolean, problem: string) => {
+  for (let i = 0; !ready(); i++) {
+    assert.ok(i < 60, problem)
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
 }
+// The dashboards page waits a moment before it sends its request.
+const waitForRequest = (count: number) =>
+  waitUntil(() => answers.length >= count, `request ${count} was not sent`)
 
 beforeEach(() => {
   answers = []
@@ -205,6 +207,12 @@ test('dashboards: a list is not shown as the answer to another search', async ()
   assert.ok(!list())
   await tryAgain()
   await waitForRequest(3)
+  // The list from before shows meanwhile. Its end is in view, so it asks for
+  // more, which must not cancel the request for this search.
+  await waitUntil(() => !!list(), 'the list from before is not shown')
+  assert.deepEqual(loaded(), ['a'])
+  await settled(() => void list()?.loadMore())
+  await new Promise((resolve) => setTimeout(resolve, 300))
   await settled(() => answers[2].ok([{ id: 'space' }]))
   assert.deepEqual(loaded(), ['space'])
 
