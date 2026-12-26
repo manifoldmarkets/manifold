@@ -42,7 +42,7 @@ export function Leaderboard<T extends LeaderboardEntry>(props: {
 
   return (
     <div className={clsx('w-full', className)}>
-      {title != undefined && <Title>{title}</Title>}
+      {title != undefined && <Title as="h2">{title}</Title>}
       {entries.length === 0 ? (
         <div className="text-ink-500 py-8 text-center text-sm">
           No entries yet

@@ -221,12 +221,12 @@ export default function PostPage(props: {
             </Row>
             <Col className="border-canvas-50 pt-4">
               <Row className=" items-center justify-between gap-1 text-2xl font-bold">
-                <span>
+                <h1>
                   {post.title}{' '}
                   {post.visibility === 'unlisted' && (
                     <EyeOffIcon className="inline-block h-4 w-4" />
                   )}
-                </span>
+                </h1>
               </Row>
               <Row className="mt-3 flex-wrap items-center gap-2">
                 {post && (
