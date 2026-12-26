@@ -7,10 +7,11 @@ import { buildArray } from 'common/util/array'
 import { formatMoney } from 'common/util/format'
 import { richTextToString } from 'common/util/parse'
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { ReactNode, useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 import { IoWarning } from 'react-icons/io5'
 import { useAdminOrMod } from 'web/hooks/use-admin'
+import { useIsHydrated } from 'web/hooks/use-is-hydrated'
 import { useUser } from 'web/hooks/use-user'
 import { useDisplayUserById } from 'web/hooks/use-user-supabase'
 import { api } from 'web/lib/api/api'
@@ -114,18 +115,20 @@ export function PostCard(props: { post: TopLevelPost; className?: string }) {
               <Row className="text-ink-500 items-center gap-1.5 text-xs">
                 <ClockIcon className="h-3.5 w-3.5" />
                 <DateTimeTooltip time={post.createdTime}>
-                  <span>
+                  <ViewerTime>
                     {new Date(post.createdTime).toLocaleDateString('en-US', {
                       month: 'short',
                       day: 'numeric',
                     })}
-                  </span>
+                  </ViewerTime>
                 </DateTimeTooltip>
                 {post.lastCommentTime && (
                   <>
                     <span>·</span>
                     <DateTimeTooltip time={post.lastCommentTime}>
-                      <span>Active {fromNow(post.lastCommentTime)}</span>
+                      <ViewerTime>
+                        Active {fromNow(post.lastCommentTime)}
+                      </ViewerTime>
                     </DateTimeTooltip>
                   </>
                 )}
@@ -240,6 +243,18 @@ export function PostCard(props: { post: TopLevelPost; className?: string }) {
         className="absolute inset-0 rounded-xl"
       />
     </article>
+  )
+}
+
+// The server formats times in UTC, and the page is cached. Hydrate with its
+// text, so that nothing flickers when it is already right for the viewer. The
+// new key then makes a new element: React would leave the server's text as is.
+function ViewerTime(props: { children: ReactNode }) {
+  const isHydrated = useIsHydrated()
+  return (
+    <span key={String(isHydrated)} suppressHydrationWarning>
+      {props.children}
+    </span>
   )
 }
 
