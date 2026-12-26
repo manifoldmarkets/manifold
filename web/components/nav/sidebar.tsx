@@ -174,7 +174,15 @@ export default function Sidebar(props: {
   const showJobsNewBadge = useJobsNewBadge(currentPage)
   const showWrapped = useWrappedPromotion()
 
-  const { data: sweepstakesData } = useAPIGetter('get-sweepstakes', {})
+  // Only the phone menu shows the prize pool, and only when signed in. The
+  // desktop sidebar is on every page, on phones too, where it's hidden.
+  const { data: sweepstakesData } = useAPIGetter(
+    'get-sweepstakes',
+    {},
+    undefined,
+    undefined,
+    !!isMobile && !!user
+  )
   const prizeCloseTime = sweepstakesData?.sweepstakes?.closeTime
   const prizePoolLabel =
     prizeCloseTime && prizeCloseTime > Date.now()
