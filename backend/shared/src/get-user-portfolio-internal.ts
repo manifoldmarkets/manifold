@@ -3,7 +3,10 @@ import { APIError } from 'common/api/utils'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { first, groupBy } from 'lodash'
 import { CPMMMultiContract } from 'common/contract'
-import { getPortfolioHistory } from 'shared/supabase/portfolio-metrics'
+import {
+  getPortfolioAt,
+  getPortfolioHistory,
+} from 'shared/supabase/portfolio-metrics'
 import { DAY_MS } from 'common/util/time'
 import { LivePortfolioMetrics } from 'common/portfolio-metrics'
 import {
@@ -39,9 +42,10 @@ export const getUserPortfolioInternal = async (userId: string) => {
   )
   const { investmentValue, cashInvestmentValue, loanTotal } = newPortfolio
 
-  const dayAgoPortfolio = first(
-    await getPortfolioHistory(userId, Date.now() - DAY_MS, 1, pg)
-  )
+  const dayAgo = Date.now() - DAY_MS
+  const dayAgoPortfolio =
+    (await getPortfolioAt(userId, dayAgo, pg)) ??
+    first(await getPortfolioHistory(userId, dayAgo, 1, pg))
 
   const dayAgoProfit = dayAgoPortfolio
     ? dayAgoPortfolio.spiceBalance +
@@ -78,7 +82,8 @@ export const getUserPortfolioInternal = async (userId: string) => {
     spiceBalance,
     totalDeposits,
     totalCashDeposits,
-    dailyProfit: investmentValue + balance - totalDeposits - dayAgoProfit,
+    dailyProfit:
+      spiceBalance + balance + investmentValue - totalDeposits - dayAgoProfit,
     timestamp: Date.now(),
   } as LivePortfolioMetrics
 }
