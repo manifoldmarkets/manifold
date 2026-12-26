@@ -1,24 +1,38 @@
-import clsx from 'clsx'
 import { Contract } from 'common/contract'
 import { Group } from 'common/group'
 import { User } from 'common/user'
+import dynamic, { type DynamicOptionsLoadingProps } from 'next/dynamic'
 import { useEffect, useState } from 'react'
 import { getGroupContractIds } from 'web/lib/supabase/group'
-import { SelectMarkets } from '../contract-select-modal'
 import { Col } from '../layout/col'
-import { Modal, SCROLLABLE_MODAL_CLASS } from '../layout/modal'
-import { UncontrolledTabs } from '../layout/tabs'
-import {
-  NewContractPanel,
-  NewQuestionParams,
-} from '../new-contract/new-contract-panel'
+import { Modal } from '../layout/modal'
+import { LoadingIndicator } from '../widgets/loading-indicator'
 import { AddContractToGroupPermissionType } from './add-contract-to-group-modal'
-import { DAY_MS } from 'common/util/time'
-import {
-  MOD_ACTION_TEXT_CLASS,
-  ModActionBadge,
-  ModActionTag,
-} from '../moderation/mod-action'
+import { ModActionTag } from '../moderation/mod-action'
+
+// The whole create-question form is in here, and this modal is on every page
+// with a market list, so the form is only downloaded once the modal opens.
+const AddMarketToGroupForm = dynamic(
+  () => import('./add-market-form').then((m) => m.AddMarketToGroupForm),
+  { loading: FormLoading }
+)
+
+function FormLoading({ error, pastDelay }: DynamicOptionsLoadingProps) {
+  if (error) {
+    return (
+      <p className="px-8 pb-6">
+        The form failed to load. Please refresh the page and try again.
+      </p>
+    )
+  }
+  return (
+    // The form is taller than the screen, so this keeps the modal in place when
+    // it arrives.
+    <Col className="min-h-screen items-center justify-center">
+      {pastDelay && <LoadingIndicator />}
+    </Col>
+  )
+}
 
 export function AddMarketToGroupModal(props: {
   group: Group
@@ -68,67 +82,18 @@ export function AddMarketToGroupModal(props: {
             </div>
           </Col>
         )}
-        {addPermission == 'new' && (
-          <Col className="w-full">
-            <NewContractFromGroup group={group} user={user} />
-          </Col>
-        )}
-        {addPermission == 'any' && (
-          <Col className="-mt-1 w-full">
-            <UncontrolledTabs
-              tabs={[
-                {
-                  title: 'New question',
-                  content: <NewContractFromGroup group={group} user={user} />,
-                },
-                {
-                  title: 'Existing question',
-                  titleElement: modActionExisting ? (
-                    <span
-                      className={clsx(
-                        'inline-flex items-center gap-1',
-                        MOD_ACTION_TEXT_CLASS
-                      )}
-                    >
-                      <ModActionBadge />
-                      Existing question
-                    </span>
-                  ) : undefined,
-                  content: (
-                    <SelectMarkets
-                      submitLabel={(len) =>
-                        `Add ${len} question${len !== 1 ? 's' : ''}`
-                      }
-                      onSubmit={async (contracts) => {
-                        if (contracts.length) await onAddMarkets(contracts)
-                        setOpen(false)
-                      }}
-                      additionalFilter={{
-                        excludeContractIds: groupContractIds,
-                      }}
-                      className={clsx(SCROLLABLE_MODAL_CLASS, 'w-full !px-4')}
-                    />
-                  ),
-                },
-              ]}
-              className="px-4"
-            />
-          </Col>
+        {addPermission !== 'none' && (
+          <AddMarketToGroupForm
+            group={group}
+            user={user}
+            setOpen={setOpen}
+            onAddMarkets={onAddMarkets}
+            addPermission={addPermission}
+            modActionExisting={modActionExisting}
+            groupContractIds={groupContractIds}
+          />
         )}
       </Col>
     </Modal>
   )
-}
-
-export function NewContractFromGroup(props: { group: Group; user: User }) {
-  const { group, user } = props
-  const [params, setParams] = useState({
-    q: '',
-    description: '',
-    closeTime: Date.now() + 7 * DAY_MS,
-    groupIds: [group.id],
-    shouldAnswersSumToOne: false,
-  } as NewQuestionParams)
-
-  return <NewContractPanel params={params} creator={user} />
 }
