@@ -15,6 +15,7 @@ import { track } from 'web/lib/service/analytics'
 import { Topic } from 'common/group'
 import { FeedBinaryChart } from 'web/components/feed/feed-chart'
 import { UserHovercard } from '../user/user-hovercard'
+import { useIsVisible } from 'web/hooks/use-is-visible'
 import { MarketTitleLabel } from './market-title-label'
 
 export const SidebarRelatedContractsList = memo(function (props: {
@@ -136,7 +137,7 @@ const SidebarRelatedContractCard = memo(function (props: {
   return (
     <Link
       className={clsx(
-        'whitespace-nowrap outline-none',
+        'whitespace-nowrap focus-visible:-outline-offset-2',
         'bg-canvas-0 lg:hover:bg-primary-50 focus:bg-primary-50 transition-colors',
         'px-4 py-3',
         className
@@ -209,11 +210,14 @@ const RelatedContractCard = memo(function (props: {
     Math.abs((contract as BinaryContract).probChanges.day) > 0.03
       ? (contract as BinaryContract).probChanges.day
       : 0
+  // These cards are at the bottom of the page, and hidden on a wide screen.
+  const [seen, setSeen] = useState(false)
+  const { ref } = useIsVisible(() => setSeen(true), true)
 
   return (
     <Link
       className={clsx(
-        'whitespace-nowrap outline-none',
+        'whitespace-nowrap focus-visible:-outline-offset-2',
         'bg-canvas-0 lg:hover:bg-primary-50 focus:bg-primary-50 transition-colors',
         'border-ink-300 my-2 flex flex-col rounded-lg border-2 p-2',
         className
@@ -257,7 +261,7 @@ const RelatedContractCard = memo(function (props: {
             <span
               className={clsx(
                 'mr-1 text-sm',
-                probChange > 0 ? 'text-green-500' : 'text-red-500'
+                probChange > 0 ? 'text-teal-700' : 'text-scarlet-700'
               )}
             >
               {probChange > 0 ? '+' : ''}
@@ -272,7 +276,9 @@ const RelatedContractCard = memo(function (props: {
         </Row>
       </Row>
       {contract.outcomeType === 'BINARY' && probChange !== 0 && (
-        <FeedBinaryChart contract={contract} className="my-4" />
+        <div ref={ref} className="min-h-[132px]">
+          {seen && <FeedBinaryChart contract={contract} className="my-4" />}
+        </div>
       )}
     </Link>
   )

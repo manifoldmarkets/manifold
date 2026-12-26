@@ -13,7 +13,11 @@ import {
   createPrivateMessageChannelWithUsers,
   sendUserPrivateMessage,
 } from 'web/lib/api/api'
-import { useTextEditor } from 'web/components/widgets/editor'
+import {
+  getEditorLocalStorageKey,
+  useTextEditor,
+} from 'web/components/widgets/editor'
+import { safeLocalStorage } from 'web/lib/util/local'
 import { MAX_COMMENT_LENGTH } from 'common/comment'
 import { CommentInputTextArea } from 'web/components/comments/comment-input'
 import { Row } from 'web/components/layout/row'
@@ -60,8 +64,9 @@ export const SendMessageButton = (props: {
     if (previousChannelId) router.push(`/messages/${previousChannelId}`)
     else setOpenComposeModal(true)
   }
+  const key = `compose-new-message-${toUser.id}`
   const editor = useTextEditor({
-    key: `compose-new-message-${toUser.id}`,
+    key,
     size: 'sm',
     max: MAX_COMMENT_LENGTH,
     placeholder: 'Write your message...',
@@ -90,6 +95,9 @@ export const SendMessageButton = (props: {
     })
     if (!msgRes) return
 
+    editor.commands.clearContent(true)
+    // Force clear save, because it can fail if the editor unmounts.
+    safeLocalStorage?.removeItem(getEditorLocalStorageKey(key))
     router.push(`/messages/${res.channelId}`)
   }
 
@@ -99,6 +107,7 @@ export const SendMessageButton = (props: {
     <>
       {circleButton ? (
         <button
+          aria-label={`Message ${toUser.name}`}
           className="bg-primary-500 hover:bg-primary-600 flex h-8 w-8 items-center justify-center rounded-full shadow-sm transition-all hover:shadow"
           onClick={messageButtonClicked}
         >
@@ -106,6 +115,7 @@ export const SendMessageButton = (props: {
         </button>
       ) : (
         <Button
+          aria-label={includeLabel ? undefined : `Message ${toUser.name}`}
           size={size}
           onClick={messageButtonClicked}
           className={clsx(
@@ -150,7 +160,7 @@ export const SendMessageButton = (props: {
               hideToolbar={true}
             />
             {error && (
-              <div className="bg-scarlet-50 dark:bg-scarlet-900/20 text-scarlet-600 dark:text-scarlet-400 mt-3 rounded-lg px-3 py-2 text-sm">
+              <div className="bg-scarlet-50 text-scarlet-600 mt-3 rounded-lg px-3 py-2 text-sm">
                 {error}
               </div>
             )}

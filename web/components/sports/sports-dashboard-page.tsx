@@ -508,6 +508,7 @@ function CommunityTab({
               )}
             </Row>
             <button
+              aria-label={pollsExpanded ? 'Hide polls' : 'Show polls'}
               onClick={() => setPollsExpanded((e) => !e)}
               className="text-ink-400 hover:text-ink-600 transition-colors"
             >
@@ -694,6 +695,7 @@ function CommunityTab({
 
       {showAdd && (
         <Modal
+          ariaLabel="Add questions"
           open
           setOpen={(o) => {
             if (!o) setShowAdd(false)

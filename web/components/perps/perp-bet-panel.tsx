@@ -56,7 +56,8 @@ import { Slider, sliderColors } from 'web/components/widgets/slider'
 import { api } from 'web/lib/api/api'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { useUser } from 'web/hooks/use-user'
-import { track } from 'web/lib/service/analytics'
+import { firebaseLogin } from 'web/lib/firebase/users'
+import { track, withTracking } from 'web/lib/service/analytics'
 import { usePerpOrder } from './use-perp-order'
 import { PerpExecutionNotice } from './perp-execution-notice'
 import { PerpPositionRow } from './use-perp-positions'
@@ -106,6 +107,13 @@ export const PerpBetPanel = (props: {
   } = props
   const user = useUser()
   const { order, pending, acceptOrder } = usePerpOrder(contract.id, onTrade)
+  // The server answers with the user's last order however old it is, so a
+  // failed one would stay on the page for good without a way to put it away.
+  const [dismissedOrderId, setDismissedOrderId] = usePersistentLocalState<
+    string | null
+  >(null, `perp-dismissed-order-${contract.id}`)
+  const noticeOrder = order?.id === dismissedOrderId ? null : order
+  const dismissOrder = () => order && setDismissedOrderId(order.id)
 
   const [direction, setDirection] = useState<'long' | 'short'>(
     props.initialDirection ?? 'long'
@@ -139,11 +147,11 @@ export const PerpBetPanel = (props: {
   }, [positions, user?.id])
   const openDirection = myPosition?.direction ?? null
 
-  // Preselect the held side, so "add to position" is the default action when
-  // one exists (one-way mode: opening the opposite side is a flip).
+  // While the panel is closed it follows the held side. An open panel shows the
+  // side the user picked, which positions arriving late must not change.
   useEffect(() => {
-    if (openDirection && !props.initialDirection) setDirection(openDirection)
-  }, [openDirection, props.initialDirection])
+    if (openDirection && !expanded) setDirection(openDirection)
+  }, [openDirection])
 
   const price = Number(contract.oraclePrice)
   const priceDecimals = inferPriceDecimals([
@@ -532,7 +540,9 @@ export const PerpBetPanel = (props: {
   }
 
   const submitColor = direction === 'long' ? 'green' : 'red'
-  const submitLabel = isAdd
+  const submitLabel = !positions
+    ? 'Loading positions…'
+    : isAdd
     ? `Add to ${direction} · ${formatMoney(marginAmount)}`
     : isFlip
     ? `Flip to ${direction} · ${formatMoney(marginAmount)}`
@@ -561,10 +571,11 @@ export const PerpBetPanel = (props: {
   if (!expanded) {
     return (
       <Col className="mt-2 w-full gap-1">
-        {order && order.status !== 'filled' && (
+        {noticeOrder && noticeOrder.status !== 'filled' && (
           <PerpExecutionNotice
-            order={order}
-            closing={order.request.kind === 'close' || isFlip}
+            order={noticeOrder}
+            closing={noticeOrder.request.kind === 'close' || isFlip}
+            onDismiss={dismissOrder}
           />
         )}
         <Row className="w-full items-center gap-3">
@@ -674,7 +685,7 @@ export const PerpBetPanel = (props: {
           className={clsx(
             'rounded-md px-3 py-2 text-xs',
             exceedsCapacity
-              ? 'bg-scarlet-100 text-scarlet-700 dark:bg-scarlet-900/30 dark:text-scarlet-300'
+              ? 'bg-scarlet-100 text-scarlet-700'
               : 'bg-canvas-100 text-ink-600'
           )}
         >
@@ -693,46 +704,61 @@ export const PerpBetPanel = (props: {
       )}
 
       <PerpExecutionNotice
-        order={order}
-        closing={order?.request.kind === 'close' || isFlip}
+        order={noticeOrder}
+        closing={(pending && order?.request.kind === 'close') || isFlip}
+        onDismiss={dismissOrder}
       />
-      <Button
-        color={submitColor}
-        onClick={onSubmit}
-        loading={submitting}
-        disabled={
-          pending ||
-          submitting ||
-          !user ||
-          // Positions must be loaded before the previewed fee (and add/flip
-          // detection) can be trusted — see the onSubmit gate.
-          positions == null ||
-          !!displayedAmountError ||
-          !margin ||
-          margin <= 0 ||
-          exceedsCapacity ||
-          // Engine hard-rejects a fee at or above this share of margin.
-          (marginAmount > 0 &&
-            openFee >= marginAmount * PERP_MAX_FEE_SHARE_OF_MARGIN) ||
-          // Engine fail-closes when the size fee has no depth to price
-          // against (backing exhausted relative to the position).
-          feeDetails.depthExhausted ||
-          // The previewed fee cannot be trusted (non-finite mark, pools, or
-          // position value), so there is nothing for the user to consent to.
-          feePreviewInvalid ||
-          oracleTradingPaused
-        }
-        size="lg"
-        className="w-full"
-      >
-        {oracleTradingPaused
-          ? 'Trading paused — waiting for oracle'
-          : submitLabel}
-      </Button>
+      {user === null ? (
+        <Button
+          color={submitColor}
+          onClick={withTracking(firebaseLogin, 'login from bet panel', {
+            token: contract.token,
+          })}
+          size="lg"
+          className="w-full"
+        >
+          Sign up to trade
+        </Button>
+      ) : (
+        <Button
+          color={submitColor}
+          onClick={onSubmit}
+          loading={submitting}
+          disabled={
+            pending ||
+            submitting ||
+            !user ||
+            // Positions must be loaded before the previewed fee (and add/flip
+            // detection) can be trusted — see the onSubmit gate.
+            positions == null ||
+            !!displayedAmountError ||
+            !margin ||
+            margin <= 0 ||
+            exceedsCapacity ||
+            // Engine hard-rejects a fee at or above this share of margin.
+            (marginAmount > 0 &&
+              openFee >= marginAmount * PERP_MAX_FEE_SHARE_OF_MARGIN) ||
+            // Engine fail-closes when the size fee has no depth to price
+            // against (backing exhausted relative to the position).
+            feeDetails.depthExhausted ||
+            // The previewed fee cannot be trusted (non-finite mark, pools, or
+            // position value), so there is nothing for the user to consent to.
+            feePreviewInvalid ||
+            oracleTradingPaused
+          }
+          size="lg"
+          className="w-full"
+        >
+          {oracleTradingPaused
+            ? 'Trading paused — waiting for oracle'
+            : submitLabel}
+        </Button>
+      )}
     </Col>
   )
 }
 
+// These colors swap in the dark theme, where 400 is what 600 is in the light one.
 const DirectionToggle = (props: {
   direction: 'long' | 'short'
   onChange: (d: 'long' | 'short') => void
@@ -743,15 +769,15 @@ const DirectionToggle = (props: {
       <ToggleButton
         active={direction === 'long'}
         onClick={() => onChange('long')}
-        activeClass="bg-teal-600 text-white shadow-sm"
-        inactiveClass="text-teal-700 dark:text-teal-400 hover:bg-canvas-50"
+        activeClass="bg-teal-600 text-white shadow-sm dark:bg-teal-400"
+        inactiveClass="text-teal-700 hover:bg-canvas-50"
       >
         Long
       </ToggleButton>
       <ToggleButton
         active={direction === 'short'}
         onClick={() => onChange('short')}
-        activeClass="bg-scarlet-600 text-white shadow-sm"
+        activeClass="bg-scarlet-600 dark:bg-scarlet-400 text-white shadow-sm"
         inactiveClass="text-scarlet-700 hover:bg-canvas-50"
       >
         Short

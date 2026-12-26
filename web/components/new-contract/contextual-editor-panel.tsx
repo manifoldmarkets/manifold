@@ -23,6 +23,8 @@ export type FormState = {
   outcomeType: CreateableOutcomeType | null
   description?: JSONContent
   answers: string[]
+  // What you typed, kept while the form is on a type without typed answers.
+  typedAnswers?: string[]
   closeDate?: string
   closeHoursMinutes?: string
   neverCloses: boolean
@@ -54,6 +56,10 @@ export type FormState = {
   // The market this one is about (common/market-links), and how.
   linkedToContractId?: string
   linkRelation?: MarketLinkRelation
+  // The params of the link that filled in this form, and whether its topics,
+  // which load later, are in.
+  fromLink?: string
+  hasTopicsFromLink?: boolean
 }
 
 export type ValidationErrors = {
@@ -80,7 +86,8 @@ export function ContextualEditorPanel(props: {
   const numAnswersForCost = getAnteAnswerCount(
     answers,
     addAnswersMode,
-    formState.shouldAnswersSumToOne
+    formState.shouldAnswersSumToOne,
+    outcomeType
   )
   const marketCost = outcomeType
     ? getAnte(

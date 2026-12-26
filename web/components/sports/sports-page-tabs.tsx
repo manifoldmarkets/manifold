@@ -194,6 +194,7 @@ export function SportsPageTabs(props: {
           loading={feed.loading}
           hasMore={feed.hasMore}
           loadMore={feed.loadMore}
+          refreshing={feed.refreshing}
         />
       )
     if (view === 'futures')

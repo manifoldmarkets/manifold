@@ -20,6 +20,7 @@ import toast from 'react-hot-toast'
 import { BiRepost } from 'react-icons/bi'
 import { NewAccountGateNotice } from 'web/components/user/new-account-gate-notice'
 import { useAdminOrMod } from 'web/hooks/use-admin'
+import { contractMentionSuggestion } from 'web/components/editor/contract-mention/contract-mention-suggestion'
 import { Tooltip } from 'web/components/widgets/tooltip'
 import { useAnswer } from 'web/hooks/use-answers'
 import { isBlocked, usePrivateUser, useUser } from 'web/hooks/use-user'
@@ -28,6 +29,7 @@ import { api, APIError } from 'web/lib/api/api'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { track } from 'web/lib/service/analytics'
 import { safeLocalStorage } from 'web/lib/util/local'
+import { linkifyEnd } from '../editor/utils'
 import { CommentOnAnswer } from '../feed/comment-on-answer'
 import { Row } from '../layout/row'
 import { Avatar } from '../widgets/avatar'
@@ -97,17 +99,12 @@ export function CommentInput(props: {
     setIsSubmitting(true)
     if (!user) {
       track('sign in to comment')
-      await firebaseLogin()
+      // Rejects when they close the sign-in window, or it is blocked.
+      await firebaseLogin().catch((e) => console.error(e))
       setIsSubmitting(false)
       return
     }
-    editor.commands.focus('end')
-    // if last item is text, try to linkify it by adding and deleting a space
-    if (editor.state.selection.empty) {
-      editor.commands.insertContent(' ')
-      const endPos = editor.state.selection.from
-      editor.commands.deleteRange({ from: endPos - 1, to: endPos })
-    }
+    linkifyEnd(editor)
 
     try {
       const clearInput = () => {
@@ -196,6 +193,18 @@ const emojiMenuActive = (view: { state: any }) => {
   return active
 }
 
+// "@name " and nothing else, as pressing Reply leaves the box. Pressing it on
+// someone else then replaces the name.
+const holdsOnlyAName = ({ state: { doc } }: Editor) => {
+  const line = doc.firstChild
+  return (
+    doc.childCount === 1 &&
+    line?.firstChild?.type.name === 'mention' &&
+    (line.childCount === 1 ||
+      (line.childCount === 2 && line.child(1).text?.trim() === ''))
+  )
+}
+
 export type CommentType = 'comment' | 'repost' | 'top-level-post'
 export function CommentInputTextArea(props: {
   user: User | undefined | null
@@ -222,6 +231,10 @@ export function CommentInputTextArea(props: {
     modComment,
   } = props
   const modCommentOn = !!modComment?.on
+  // The picture is put in the text when its upload is done. Until then the
+  // text would go out without it, so sending waits.
+  const isUploading = !!editor?.storage.upload.mutation.isLoading
+  const canSend = !isSubmitting && !isUploading
   useEffect(() => {
     editor?.setEditable(!isSubmitting)
   }, [isSubmitting, editor])
@@ -233,6 +246,19 @@ export function CommentInputTextArea(props: {
     editor.setOptions({
       editorProps: {
         handleKeyDown: (view, event) => {
+          // Enter goes to the market list first, once there is something after
+          // the "%". The list stays active until the end of the line, with or
+          // without a market to pick, so that is no reason not to send.
+          const marketList = contractMentionSuggestion.pluginKey?.get(
+            view.state
+          )
+          if (
+            event.key === 'Enter' &&
+            marketList?.getState(view.state)?.query &&
+            marketList?.props.handleKeyDown?.call(marketList, view, event)
+          )
+            return true
+
           if (
             event.key === 'Enter' &&
             !event.shiftKey &&
@@ -242,7 +268,8 @@ export function CommentInputTextArea(props: {
             // emoji list is closed
             !emojiMenuActive(view)
           ) {
-            submit?.(commentTypes[0])
+            if (!editor.storage.upload.mutation.isLoading)
+              submit?.(commentTypes[0])
             event.preventDefault()
             return true
           }
@@ -255,7 +282,7 @@ export function CommentInputTextArea(props: {
   useEffect(() => {
     if (!editor) return
     // insert at mention and focus
-    if (replyTo && editor.isEmpty) {
+    if (replyTo && (editor.isEmpty || holdsOnlyAName(editor))) {
       editor
         .chain()
         .setContent({
@@ -283,7 +310,7 @@ export function CommentInputTextArea(props: {
       )}
     >
       <Row className={''}>
-        {user && !isSubmitting && submit && commentTypes.includes('repost') && (
+        {user && canSend && submit && commentTypes.includes('repost') && (
           <Tooltip
             text={
               modCommentOn
@@ -330,11 +357,12 @@ export function CommentInputTextArea(props: {
             </button>
           </Tooltip>
         )}
-        {!isSubmitting &&
+        {canSend &&
           submit &&
           (commentTypes[0] === 'comment' ||
             commentTypes[0] === 'top-level-post') && (
             <button
+              aria-label="Send"
               className={clsx(
                 'active:bg-ink-300 disabled:text-ink-300 px-4 transition-colors',
                 modCommentOn
@@ -348,7 +376,7 @@ export function CommentInputTextArea(props: {
             </button>
           )}
 
-        {submit && isSubmitting && (
+        {submit && !canSend && (
           <LoadingIndicator
             size={'md'}
             className={'px-4'}

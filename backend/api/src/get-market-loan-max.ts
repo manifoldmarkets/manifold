@@ -2,6 +2,7 @@ import { type APIHandler } from './helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getUser, getContract } from 'shared/utils'
 import {
+  calculateLoanWithInterest,
   calculateMarketLoanMax,
   calculateMaxGeneralLoanAmount,
   calculateDailyLoanLimit,
@@ -20,6 +21,7 @@ import { APIError } from './helpers/endpoint'
 import { getMaxLoanNetWorthPercent } from 'common/supporter-config'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
 import { type Row } from 'common/supabase/utils'
+import { getLoanTrackingRows } from 'shared/helpers/user-contract-loans'
 
 export const getMarketLoanMax: APIHandler<'get-market-loan-max'> = async (
   props,
@@ -100,6 +102,19 @@ export const getMarketLoanMax: APIHandler<'get-market-loan-max'> = async (
   const currentLoan = currentFreeLoan + currentMarginLoan
   const totalPositionValue = sumBy(relevantMetrics, (m) => m.payout ?? 0)
 
+  // Taken on top of the principal when the loan is repaid or the market
+  // resolves. Only shown: the limits below count the principal.
+  const loanTracking =
+    currentMarginLoan > 0
+      ? await getLoanTrackingRows(pg, user.id, [contractId])
+      : []
+  const currentMarginInterest = sumBy(relevantMetrics, (m) => {
+    const tracking = loanTracking.find(
+      (t) => (t.answer_id ?? '') === (m.answerId ?? '')
+    )
+    return calculateLoanWithInterest(m, tracking).interest
+  })
+
   // Calculate per-market limit based on equity (5% of equity)
   const equityLimit = equity * MAX_MARKET_LOAN_NET_WORTH_PERCENT
   const maxLoan = calculateMarketLoanMax(equity)
@@ -151,6 +166,7 @@ export const getMarketLoanMax: APIHandler<'get-market-loan-max'> = async (
     currentLoan,
     currentFreeLoan,
     currentMarginLoan,
+    currentMarginInterest,
     available,
     equityLimit,
     totalPositionValue,

@@ -3,7 +3,12 @@ import { useState } from 'react'
 import Link from 'next/link'
 import Router from 'next/router'
 
-import { Contract, isMultiCpmm, tradingAllowed } from 'common/contract'
+import {
+  Contract,
+  isMultiCpmm,
+  PerpContract,
+  tradingAllowed,
+} from 'common/contract'
 import {
   formatPrice as formatPerpPrice,
   inferPriceDecimals as inferPerpPriceDecimals,
@@ -14,6 +19,8 @@ import { BinaryResolutionOrChance } from 'web/components/contract/contract-price
 import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
+import { useLivePerpContract } from 'web/components/perps/use-live-perp-contract'
+import { useLiveContract } from 'web/hooks/use-contract'
 import { useUser } from 'web/hooks/use-user'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import {
@@ -33,7 +40,8 @@ export function TVDisplay(props: {
   contract: Contract
   stream?: ScheduleItem
 }) {
-  const { contract, stream } = props
+  const { stream } = props
+  const contract = useLiveContract(props.contract)
 
   const user = useUser()
 
@@ -44,13 +52,6 @@ export function TVDisplay(props: {
   const [showSettings, setShowSettings] = useState(false)
 
   const isBinary = contract.outcomeType === 'BINARY'
-  const perpContract = contract.outcomeType === 'PERP' ? contract : undefined
-  const perpPrice =
-    perpContract?.resolvedOraclePrice ?? perpContract?.oraclePrice
-  const formattedPerpPrice =
-    typeof perpPrice === 'number' && Number.isFinite(perpPrice)
-      ? formatPerpPrice(perpPrice, inferPerpPriceDecimals([perpPrice]))
-      : undefined
   const isMulti =
     contract.outcomeType === 'MULTIPLE_CHOICE' && isMultiCpmm(contract)
 
@@ -62,7 +63,7 @@ export function TVDisplay(props: {
           <UserBetsSummary contract={contract} includeSellButton={user} />
         </>
       )}
-      {tradingAllowed(contract) && isMulti && (
+      {(tradingAllowed(contract) || contract.isResolved) && isMulti && (
         <SimpleMultiOverview contract={contract} />
       )}
     </>
@@ -98,17 +99,8 @@ export function TVDisplay(props: {
               {isBinary && (
                 <BinaryResolutionOrChance isCol contract={contract} />
               )}
-              {perpContract && formattedPerpPrice && (
-                <Col className="shrink-0 items-end">
-                  <span className="text-ink-500 text-xs">
-                    {perpContract.resolvedOraclePrice == null
-                      ? 'Oracle price'
-                      : 'Settlement price'}
-                  </span>
-                  <span className="text-xl font-semibold sm:text-2xl">
-                    {formattedPerpPrice}
-                  </span>
-                </Col>
+              {contract.outcomeType === 'PERP' && (
+                <PerpPrice key={contract.id} contract={contract} />
               )}
             </Row>
             {betPanel}
@@ -147,5 +139,25 @@ export function TVDisplay(props: {
       </Row>
       {chat.floating}
     </Page>
+  )
+}
+
+function PerpPrice(props: { contract: PerpContract }) {
+  const { contract } = useLivePerpContract(props.contract, {
+    displayOnly: true,
+  })
+  const price = contract.resolvedOraclePrice ?? contract.oraclePrice
+  if (typeof price !== 'number' || !Number.isFinite(price)) return null
+  return (
+    <Col className="shrink-0 items-end">
+      <span className="text-ink-500 text-xs">
+        {contract.resolvedOraclePrice == null
+          ? 'Oracle price'
+          : 'Settlement price'}
+      </span>
+      <span className="text-xl font-semibold sm:text-2xl">
+        {formatPerpPrice(price, inferPerpPriceDecimals([price]))}
+      </span>
+    </Col>
   )
 }

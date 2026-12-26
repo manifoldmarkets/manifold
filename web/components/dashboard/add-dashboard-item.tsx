@@ -103,17 +103,18 @@ const AddDashboardModal = (props: {
   const { open, setOpen, tab, setTab, insertItems, topics, setTopics } = props
 
   return (
-    <Modal open={open} setOpen={setOpen} size="lg">
+    <Modal ariaLabel="Add item" open={open} setOpen={setOpen} size="lg">
       <Col
         className={clsx(MODAL_CLASS, 'flex h-[70vh] flex-col !items-stretch')}
       >
         <ControlledTabs
           activeIndex={tab}
           onClick={(title, index) => {
-            setTab(index as 0 | 1 | 2 | 3)
             if (title === 'add text') {
               insertItems([newTextItem()])
               setOpen(false)
+            } else {
+              setTab(index as 0 | 1 | 2 | 3)
             }
           }}
           tabs={[
@@ -183,6 +184,7 @@ export const AddItemFloatyButton = (props: {
   return (
     <>
       <button
+        aria-label="Add item"
         className={clsx(
           'bg-primary-600 hover:bg-primary-500 rounded-full p-3',
           className

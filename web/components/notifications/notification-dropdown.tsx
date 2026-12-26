@@ -28,6 +28,7 @@ export default function NotificationDropdown(props: {
   if (notificationDropdownItems.length > 0) {
     return (
       <DropdownMenu
+        ariaLabel="Notification options"
         items={notificationDropdownItems}
         buttonContent={
           <DotsVerticalIcon
@@ -35,6 +36,7 @@ export default function NotificationDropdown(props: {
           />
         }
         menuWidth="w-52"
+        buttonClass="-m-1 p-1"
       />
     )
   }

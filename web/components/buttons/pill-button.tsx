@@ -13,8 +13,10 @@ export function PillButton(props: {
 
   return (
     <button
+      type="button"
+      aria-pressed={selected}
       className={clsx(
-        'flex h-6 cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-2 outline-none',
+        'flex h-6 cursor-pointer select-none flex-row items-center whitespace-nowrap rounded-full px-2',
         xs ? 'text-xs' : 'text-sm',
         type === 'sweepies'
           ? selected

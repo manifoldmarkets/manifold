@@ -10,9 +10,9 @@ import {
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { track } from 'web/lib/service/analytics'
 import { usePathname } from 'next/navigation'
-import { api } from 'web/lib/api/api'
+import { api, sharedApi } from 'web/lib/api/api'
 import { PrivateMessageChannel } from 'common/supabase/private-messages'
-import { useAPIGetter } from 'web/hooks/use-api-getter'
+import { useAPIGetterWithCall } from 'client-common/hooks/use-api-getter'
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 
@@ -62,12 +62,18 @@ export const useUnseenPrivateMessageChannels = (
   const [lastSeenChatTimeByChannelId, setLastSeenChatTimeByChannelId] =
     useState<Record<number, number> | undefined>(undefined)
 
-  const { data, refresh } = useAPIGetter('get-channel-memberships', {
-    lastUpdatedTime: ignorePageSeenTime
-      ? new Date(0).toISOString()
-      : millisToTs(lastSeenMessagesPageTime),
-    limit: 100,
-  })
+  // The sidebar and the bottom bar are both always on the page, and each has
+  // this badge. Sharing the request asks once per page view, not once each.
+  const { data, refresh } = useAPIGetterWithCall(
+    'get-channel-memberships',
+    {
+      lastUpdatedTime: ignorePageSeenTime
+        ? new Date(0).toISOString()
+        : millisToTs(lastSeenMessagesPageTime),
+      limit: 100,
+    },
+    sharedApi
+  )
   const { channels } = data ?? {
     channels: [] as PrivateMessageChannel[],
     memberIdsByChannelId: {},
@@ -77,40 +83,20 @@ export const useUnseenPrivateMessageChannels = (
     refresh()
   }, [pathName])
 
-  const fetchLastSeenTimesPerChannel = async (forChannelIds: number[]) => {
-    if (!forChannelIds.length) return
-    const seenTimes = await api('get-channel-seen-time', {
-      channelIds: forChannelIds,
-    })
-    const newState = lastSeenChatTimeByChannelId ?? {}
-    seenTimes.forEach(([channelId, time]) => {
-      newState[channelId] = tsToMillis(time)
-    })
-    setLastSeenChatTimeByChannelId(newState)
+  const fetchLastSeenTimesPerChannel = async (channelIds: number[]) => {
+    if (!channelIds.length) return
+    const seenTimes = await sharedApi('get-channel-seen-time', { channelIds })
+    setLastSeenChatTimeByChannelId((previous) => ({
+      ...previous,
+      ...Object.fromEntries(
+        seenTimes.map(([channelId, time]) => [channelId, tsToMillis(time)])
+      ),
+    }))
   }
 
   useEffect(() => {
-    const newMessageRows = channels
-      .filter(
-        (m) =>
-          ignorePageSeenTime ||
-          tsToMillis(m.last_updated_time) > lastSeenMessagesPageTime
-      )
-      .map((m) => m.channel_id)
-    if (newMessageRows?.length)
-      fetchLastSeenTimesPerChannel(uniq(newMessageRows))
-  }, [channels?.length])
-
-  useEffect(() => {
-    if (
-      !lastSeenChatTimeByChannelId ||
-      channels.some(
-        (c) => lastSeenChatTimeByChannelId[c.channel_id] === undefined
-      )
-    ) {
-      fetchLastSeenTimesPerChannel(channels.map((c) => c.channel_id))
-    }
-  }, [channels?.length])
+    fetchLastSeenTimesPerChannel(uniq(channels.map((c) => c.channel_id)))
+  }, [channels.length])
 
   if (!lastSeenChatTimeByChannelId)
     return { unseenChannels: [], lastSeenChatTimeByChannelId: {} }
@@ -164,22 +150,34 @@ export const useSortedPrivateMessageMemberships = (
   limit: number = 100,
   forChannelId?: number
 ) => {
+  const key = `private-message-memberships-${userId}-${forChannelId}-v1`
   const [channelMemberships, setChannelMemberships] = usePersistentLocalState<
     ChannelMembership | undefined
-  >(undefined, `private-message-memberships-${userId}-${forChannelId}-v1`)
+  >(undefined, key)
+  // The key the server last answered with no channels. `channels` can't tell
+  // us that: it starts from local storage, which can be older than the chat.
+  const [emptyKey, setEmptyKey] = useState<string>()
 
   useEffect(() => {
-    if (userId)
-      getSortedChatMessageChannels(limit, forChannelId).then(
-        setChannelMemberships
-      )
+    if (!userId) return
+    let stale = false
+    getSortedChatMessageChannels(limit, forChannelId).then((memberships) => {
+      // A late answer for the previous chat says nothing about this one.
+      if (stale) return
+      setChannelMemberships(memberships)
+      setEmptyKey(memberships.channels.length ? undefined : key)
+    })
+    return () => {
+      stale = true
+    }
   }, [userId, forChannelId])
-  return (
-    channelMemberships ?? {
+  return {
+    ...(channelMemberships ?? {
       channels: undefined,
       memberIdsByChannelId: undefined,
-    }
-  )
+    }),
+    confirmedEmpty: emptyKey === key,
+  }
 }
 
 export const useMessagesCount = (

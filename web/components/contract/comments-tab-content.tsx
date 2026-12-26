@@ -60,7 +60,7 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
   } = props
   const user = useUser()
 
-  const { threads, loadMore, loading, page } = useCommentThreads(
+  const { threads, loadMore, loading, failed, page } = useCommentThreads(
     staticContract.id,
     10,
     !!highlightCommentId
@@ -68,7 +68,10 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
   const [highlightedThreads, setHighlightedThreads] = useState<
     { parent: ContractComment; replies: ContractComment[] }[]
   >([])
-  const [isLoadingHighlighted, setIsLoadingHighlighted] = useState(false)
+  // The linked comment is looked up once. If it no longer shows or the lookup fails,
+  // the comments we do have are shown without it.
+  const requestedCommentId = useRef<string>()
+  const [lookedUpCommentId, setLookedUpCommentId] = useState<string>()
 
   const bets = useContractBets(
     staticContract.id,
@@ -131,43 +134,53 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
   const isLoadingHighlightedComment =
     !!highlightCommentId &&
     !commentExistsLocally &&
-    (loading || isLoadingHighlighted)
+    lookedUpCommentId !== highlightCommentId
 
   useEffect(() => {
-    if (highlightCommentId && !commentExistsLocally && !loading) {
-      setIsLoadingHighlighted(true)
+    if (
+      highlightCommentId &&
+      !commentExistsLocally &&
+      !loading &&
+      requestedCommentId.current !== highlightCommentId
+    ) {
+      requestedCommentId.current = highlightCommentId
+      const isLatest = () => requestedCommentId.current === highlightCommentId
       api('comment-thread', {
         contractId: staticContract.id,
         commentId: highlightCommentId,
-      }).then((res) => {
-        const {
-          parentComment,
-          replyComments,
-          parentComments,
-          nextParentComments,
-          nextReplyComments,
-        } = res
-        if (parentComment) {
-          const newThreads = [
-            { parent: parentComment, replies: replyComments },
-            ...parentComments.map((p) => ({ parent: p, replies: [] })),
-          ]
-          if (nextParentComments) {
-            const repliesByParent = groupBy(
-              nextReplyComments,
-              'replyToCommentId'
-            )
-            nextParentComments.forEach((p) => {
-              newThreads.push({
-                parent: p,
-                replies: repliesByParent[p.id] ?? [],
-              })
-            })
-          }
-          setHighlightedThreads(newThreads)
-        }
-        setIsLoadingHighlighted(false)
       })
+        .then((res) => {
+          const {
+            parentComment,
+            replyComments,
+            parentComments,
+            nextParentComments,
+            nextReplyComments,
+          } = res
+          if (parentComment && isLatest()) {
+            const newThreads = [
+              { parent: parentComment, replies: replyComments },
+              ...parentComments.map((p) => ({ parent: p, replies: [] })),
+            ]
+            if (nextParentComments) {
+              const repliesByParent = groupBy(
+                nextReplyComments,
+                'replyToCommentId'
+              )
+              nextParentComments.forEach((p) => {
+                newThreads.push({
+                  parent: p,
+                  replies: repliesByParent[p.id] ?? [],
+                })
+              })
+            }
+            setHighlightedThreads(newThreads)
+          }
+        })
+        .catch((e) => console.error('Error loading linked comment', e))
+        .finally(() => {
+          if (isLatest()) setLookedUpCommentId(highlightCommentId)
+        })
     }
   }, [highlightCommentId, commentExistsLocally, loading])
 
@@ -454,6 +467,14 @@ export const CommentsTabContent = memo(function CommentsTabContent(props: {
         <Col className="h-32 items-center justify-center">
           <LoadingIndicator />
         </Col>
+      )}
+      {failed && (
+        <Row className="text-ink-600 items-center justify-center gap-2 py-4 text-sm">
+          Couldn't load comments.
+          <Button size="xs" color="gray-outline" onClick={() => loadMore()}>
+            Try again
+          </Button>
+        </Row>
       )}
     </Col>
   )

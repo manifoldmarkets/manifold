@@ -110,23 +110,31 @@ export const useCommentThreads = (
   >([])
   const [page, setPage] = useState(0)
   const [loading, setLoading] = useState(false)
+  const [failed, setFailed] = useState(false)
 
   const loadMore = async () => {
     if (loading) return
     setLoading(true)
-    const { parentComments, replyComments } = await api('comment-threads', {
-      contractId,
-      limit,
-      page,
-    })
-    const repliesByParent = groupBy(replyComments, 'replyToCommentId')
-    const newThreads = parentComments.map((p) => ({
-      parent: p,
-      replies: repliesByParent[p.id] ?? [],
-    }))
-    setThreads((t) => [...t, ...newThreads])
-    setPage((p) => p + 1)
-    setLoading(false)
+    setFailed(false)
+    try {
+      const { parentComments, replyComments } = await api('comment-threads', {
+        contractId,
+        limit,
+        page,
+      })
+      const repliesByParent = groupBy(replyComments, 'replyToCommentId')
+      const newThreads = parentComments.map((p) => ({
+        parent: p,
+        replies: repliesByParent[p.id] ?? [],
+      }))
+      setThreads((t) => [...t, ...newThreads])
+      setPage((p) => p + 1)
+    } catch (e) {
+      console.error('Error loading comments', e)
+      setFailed(true)
+    } finally {
+      setLoading(false)
+    }
   }
 
   useEffect(() => {
@@ -134,5 +142,5 @@ export const useCommentThreads = (
     loadMore()
   }, [contractId, disabled])
 
-  return { threads, loadMore, loading, page }
+  return { threads, loadMore, loading, failed, page }
 }

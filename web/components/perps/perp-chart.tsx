@@ -304,6 +304,8 @@ export const PerpChart = (props: {
   const [cadenceMs, setCadenceMs] = useState<number | null | undefined>(() =>
     cadenceCache.get(contract.oracleFeedId)
   )
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let cancelled = false
     setCadenceMs(cadenceCache.get(contract.oracleFeedId))
@@ -313,7 +315,7 @@ export const PerpChart = (props: {
     return () => {
       cancelled = true
     }
-  }, [contract.oracleFeedId])
+  }, [contract.oracleFeedId, attempt])
   // Seed from the cache so a remount of an already-fetched feed and frame
   // paints the series immediately instead of a loading placeholder.
   const initialCached = getCachedSeries(
@@ -358,6 +360,7 @@ export const PerpChart = (props: {
   useEffect(() => {
     let cancelled = false
     setLoading(true)
+    setLoadFailed(false)
     setHoverIdx(null)
     if (mode === 'price' && cadenceMs === undefined) {
       return () => {
@@ -412,7 +415,9 @@ export const PerpChart = (props: {
         setOraclePoints([])
         load(false)
           .catch(() => {
-            if (!cancelled) setOraclePoints([])
+            if (cancelled) return
+            setOraclePoints([])
+            setLoadFailed(true)
           })
           .finally(() => !cancelled && setLoading(false))
       }
@@ -437,7 +442,9 @@ export const PerpChart = (props: {
           )
         })
         .catch(() => {
-          if (!cancelled) setFundingPoints([])
+          if (cancelled) return
+          setFundingPoints([])
+          setLoadFailed(true)
         })
         .finally(() => !cancelled && setLoading(false))
     }
@@ -448,6 +455,7 @@ export const PerpChart = (props: {
     // a redundant refetch when the cadence probe settles is harmless.
   }, [
     contract.id,
+    attempt,
     contract.oracleFeedId,
     mode,
     activeFrame,
@@ -730,6 +738,53 @@ export const PerpChart = (props: {
       </div>
     )
   }
+  const rangeButtons = TIMEFRAMES.map((f) => (
+    <button
+      key={f}
+      type="button"
+      onClick={() => setTimeframe(f)}
+      disabled={!frameEligible(f)}
+      aria-pressed={activeFrame === f}
+      className={clsx(
+        'focus-visible:ring-primary-500 min-h-[44px] min-w-[36px] rounded px-1.5 py-0.5 text-xs tabular-nums transition-colors focus-visible:ring-2 sm:min-h-[32px] sm:min-w-0',
+        activeFrame === f
+          ? 'bg-ink-200 text-ink-900 font-semibold'
+          : 'text-ink-600 hover:text-ink-900',
+        !frameEligible(f) && 'cursor-not-allowed opacity-40'
+      )}
+    >
+      {f === 'ALL' ? 'All' : f}
+    </button>
+  ))
+
+  if (loadFailed) {
+    return (
+      <Col className="gap-1.5">
+        {/* Another range may still load. */}
+        {mode === 'price' && typeof cadenceMs === 'number' && (
+          <Row className="ml-auto gap-0.5">{rangeButtons}</Row>
+        )}
+        <Row
+          className="bg-canvas-50 items-center justify-center gap-1 rounded-md text-sm"
+          style={{ height }}
+          role="status"
+        >
+          <span className="text-ink-500">The chart didn't load.</span>
+          <button
+            type="button"
+            onClick={() => {
+              // The cadence probe may have failed too, so it runs again first.
+              setCadenceMs(cadenceCache.get(contract.oracleFeedId))
+              setAttempt((n) => n + 1)
+            }}
+            className="text-primary-700 px-1 py-2 hover:underline"
+          >
+            Try again
+          </button>
+        </Row>
+      </Col>
+    )
+  }
   if (!points.length || !xScale || !yScale) {
     return (
       <div
@@ -911,26 +966,7 @@ export const PerpChart = (props: {
               swatch={<YouSwatch />}
             />
           )}
-          <Row className="ml-auto gap-0.5">
-            {TIMEFRAMES.map((f) => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => setTimeframe(f)}
-                disabled={!frameEligible(f)}
-                aria-pressed={activeFrame === f}
-                className={clsx(
-                  'focus-visible:ring-primary-500 min-h-[44px] min-w-[36px] rounded px-1.5 py-0.5 text-xs tabular-nums transition-colors focus-visible:ring-2 sm:min-h-[32px] sm:min-w-0',
-                  activeFrame === f
-                    ? 'bg-ink-200 text-ink-900 font-semibold'
-                    : 'text-ink-600 hover:text-ink-900',
-                  !frameEligible(f) && 'cursor-not-allowed opacity-40'
-                )}
-              >
-                {f === 'ALL' ? 'All' : f}
-              </button>
-            ))}
-          </Row>
+          <Row className="ml-auto gap-0.5">{rangeButtons}</Row>
         </Row>
       )}
       <div

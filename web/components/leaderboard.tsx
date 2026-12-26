@@ -10,6 +10,7 @@ import { EmptyAvatar } from './widgets/avatar'
 export interface LeaderboardEntry {
   userId: string
   score: number
+  // Leave out to use the place in the list; null means it isn't known.
   rank?: number | null
 }
 
@@ -26,29 +27,19 @@ export function Leaderboard<T extends LeaderboardEntry>(props: {
   columns: LeaderboardColumn<T>[]
   className?: string
   highlightUserId?: string
-  // Names cut to 10 characters (the default); false keeps them whole up to
-  // the column's width.
-  shortNames?: boolean
 }) {
-  const {
-    title,
-    entries,
-    columns,
-    className,
-    highlightUserId,
-    shortNames = true,
-  } = props
+  const { title, entries, columns, className, highlightUserId } = props
 
   return (
     <div className={clsx('w-full', className)}>
-      {title != undefined && <Title>{title}</Title>}
+      {title != undefined && <Title as="h2">{title}</Title>}
       {entries.length === 0 ? (
         <div className="text-ink-500 py-8 text-center text-sm">
           No entries yet
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <Table className="[&>tbody_tr:nth-child(odd)]:bg-canvas-50 [&>tbody_tr:hover]:bg-canvas-100 [&>tbody_tr]:transition-colors">
+          <Table className="[&>tbody_tr:hover]:bg-canvas-100 [&>tbody_tr]:transition-colors">
             <thead>
               <tr className="border-ink-200 border-b">
                 <th className="text-ink-500 w-12 py-3 text-left text-xs font-medium uppercase tracking-wide">
@@ -71,18 +62,23 @@ export function Leaderboard<T extends LeaderboardEntry>(props: {
               {entries.map((entry, index) => (
                 <tr
                   key={index}
+                  // Striped here, not on the table: a table-level stripe
+                  // outranks the highlight on every other row.
                   className={clsx(
-                    entry.userId === highlightUserId && 'bg-primary-50'
+                    entry.userId === highlightUserId
+                      ? 'bg-primary-50'
+                      : index % 2 === 0 && 'bg-canvas-50'
                   )}
                 >
                   <td className="text-ink-600 py-3 text-sm font-medium tabular-nums">
-                    {entry.rank ? entry.rank : index + 1}
+                    {entry.rank === null ? '—' : entry.rank || index + 1}
                   </td>
-                  <td className="py-3">
+                  {/* Takes the room the other columns leave; max-w-0 keeps a
+                      long name from widening the table instead of being cut. */}
+                  <td className="w-full min-w-[9rem] max-w-0 py-3 max-[359px]:min-w-[8rem]">
                     <UserAvatarAndBadge
-                      className="max-[400px]:max-w-[160px] sm:max-w-[200px] xl:max-w-none"
                       user={{ id: entry.userId, ...entry }}
-                      short={shortNames}
+                      fitWidth
                       displayContext="leaderboard"
                     />
                   </td>
@@ -139,7 +135,7 @@ export function LoadingLeaderboard(props: {
                 <td className="text-ink-400 py-3 text-sm tabular-nums">
                   {i + 1}
                 </td>
-                <td className="py-3">
+                <td className="w-full py-3">
                   <div className="flex items-center gap-2">
                     <EmptyAvatar />
                     <div className="bg-ink-200 h-4 w-24 animate-pulse rounded" />

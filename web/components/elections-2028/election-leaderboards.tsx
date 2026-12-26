@@ -75,14 +75,13 @@ export function ElectionLeaderboards(props: {
           ))}
         </div>
       )}
-      <div className="flex flex-col gap-4 lg:flex-row">
+      <div className="flex flex-col gap-4 xl:flex-row">
         <LeaderboardPanel
           title="Top traders"
           loading={false}
           entries={board.profit.slice(0, ROWS)}
           columns={PROFIT_COLUMNS}
           highlightUserId={user?.id}
-          shortNames={false}
         />
         <LeaderboardPanel
           title="Top creators"
@@ -90,7 +89,6 @@ export function ElectionLeaderboards(props: {
           entries={board.creator.slice(0, ROWS)}
           columns={CREATOR_COLUMNS}
           highlightUserId={user?.id}
-          shortNames={false}
         />
       </div>
       <div className="text-ink-500 flex flex-wrap justify-between gap-2 text-xs">

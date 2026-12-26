@@ -208,7 +208,13 @@ export function DailyProfitModal(props: {
       : '0'
 
   return (
-    <Modal open={open} setOpen={setOpen} className={MODAL_CLASS} size={'lg'}>
+    <Modal
+      ariaLabel="Net worth"
+      open={open}
+      setOpen={setOpen}
+      className={MODAL_CLASS}
+      size={'lg'}
+    >
       <Col className="gap-0">
         {/* Header Section */}
         <div className="border-ink-200 -mx-4 -mt-2 mb-4 border-b px-4 pb-5 sm:-mx-8 sm:px-8">
@@ -387,8 +393,10 @@ export function ProfitChangeTable(props: {
         <div className="mt-2">
           <Pagination
             page={page}
-            pageSize={rowsPerSection * 2}
-            totalItems={contracts.length}
+            // Each page shows up to rowsPerSection gains and as many losses,
+            // so the longer of the two lists decides how many pages there are.
+            pageSize={rowsPerSection}
+            totalItems={Math.max(positive.length, negative.length)}
             setPage={setPage}
           />
         </div>

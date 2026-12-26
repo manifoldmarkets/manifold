@@ -68,6 +68,7 @@ export default function AIDashboard({
       <SEO
         title="Manifold AI Forecast"
         description="Live prediction market odds on artificial intelligence progress"
+        url="/ai"
         image="/ai.png"
       />
 

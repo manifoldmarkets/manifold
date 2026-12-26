@@ -1,10 +1,11 @@
 import { CheckIcon, XIcon } from '@heroicons/react/solid'
 import { useState } from 'react'
+import toast from 'react-hot-toast'
 import { IconButton } from '../buttons/button'
 import { ExpandingInput } from '../widgets/expanding-input'
 import { Linkify } from '../widgets/linkify'
 import { Group, MAX_GROUP_NAME_LENGTH } from 'common/group'
-import { updateGroup } from 'web/lib/api/api'
+import { APIError, updateGroup } from 'web/lib/api/api'
 import { Row } from 'web/components/layout/row'
 
 export const EditableTopicName = (props: {
@@ -16,9 +17,21 @@ export const EditableTopicName = (props: {
 
   const [text, setText] = useState(group.name)
 
+  const [isSaving, setIsSaving] = useState(false)
+
   const onSave = async (newText: string) => {
-    await updateGroup({ id: group.id, name: newText })
-    onFinishEditing(true)
+    if (isSaving) return
+    if (newText.trim() === group.name) return onFinishEditing(false)
+    setIsSaving(true)
+    try {
+      await updateGroup({ id: group.id, name: newText })
+      onFinishEditing(true)
+    } catch (e) {
+      console.error(e)
+      toast.error(e instanceof APIError ? e.message : "Couldn't save the name")
+    } finally {
+      setIsSaving(false)
+    }
   }
 
   return isEditing ? (
@@ -43,6 +56,7 @@ export const EditableTopicName = (props: {
       <IconButton
         aria-label="Save topic name"
         onClick={() => onSave(text)}
+        disabled={isSaving}
         size="xs"
       >
         <CheckIcon className="h-4 w-4 text-teal-600" />

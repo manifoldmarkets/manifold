@@ -26,9 +26,11 @@ export const deleteMe: APIHandler<'me/delete'> = async (body, auth) => {
     userDeleted: true,
     isBannedFromPosting: true,
   })
-  await updatePrivateUser(pg, auth.uid, {
-    old_e_mail: privateUser.email ?? '',
-  })
+  // A repeated request finds no email here. Don't blank the saved one: account
+  // recovery needs it.
+  if (privateUser.email) {
+    await updatePrivateUser(pg, auth.uid, { old_e_mail: privateUser.email })
+  }
   await updatePrivateUser(pg, auth.uid, {
     email: FieldVal.delete(),
     twitchInfo: FieldVal.delete(),

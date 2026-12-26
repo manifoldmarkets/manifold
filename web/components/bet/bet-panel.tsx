@@ -77,6 +77,7 @@ import { Col } from '../layout/col'
 import { Row } from '../layout/row'
 import { AmountInput, BuyAmountInput } from '../widgets/amount-input'
 import { ChoicesToggleGroup } from '../widgets/choices-toggle-group'
+import { LiveRegion } from '../widgets/live-region'
 import { SliderColor } from '../widgets/slider'
 import { Tooltip } from '../widgets/tooltip'
 import LimitOrderPanel from './limit-order-panel'
@@ -96,6 +97,11 @@ import { TradePanelLayout } from './trade-panel-layout'
 
 const WAIT_TO_DISMISS = 3000
 export type BinaryOutcomes = 'YES' | 'NO' | undefined
+export type TicketDraft = {
+  outcome?: BinaryOutcomes
+  betType?: 'Market' | 'Limit'
+  amount?: number
+}
 type BuyPanelProps = {
   contract: MarketContract
   multiProps?: MultiBetProps
@@ -123,6 +129,8 @@ type BuyPanelProps = {
   className?: string
   /** Keep the trade ticket compact and put orders in a separate view. */
   compact?: boolean
+  /** The panel starts from what is in here, and keeps it up to date. */
+  draftRef?: React.MutableRefObject<TicketDraft>
 }
 
 export function BuyPanel(
@@ -284,6 +292,7 @@ export const BuyPanelBody = (
     outcomeControl,
     cancelDismissTimerRef,
     compact = false,
+    draftRef,
   } = props
 
   // Dialogs remember whether the book was left open, on the account.
@@ -358,7 +367,9 @@ export const BuyPanelBody = (
       ? 'small'
       : undefined
 
-  const initialBetAmount = isCashContract
+  const initialBetAmount = draftRef?.current.amount
+    ? draftRef.current.amount
+    : isCashContract
     ? 1
     : quickAddButtonSize === 'small'
     ? 10
@@ -492,8 +503,15 @@ export const BuyPanelBody = (
   }, [updatedBet, submittedBet])
 
   const [betTypeSetting, setBetTypeSetting] = useState<'Market' | 'Limit'>(
-    'Market'
+    draftRef?.current.betType ?? 'Market'
   )
+  useEffect(() => {
+    if (!draftRef) return
+    draftRef.current.outcome = outcome
+    draftRef.current.betType = betTypeSetting
+    // A limit order has its own amount: see onAmountChange below.
+    if (betTypeSetting === 'Market') draftRef.current.amount = betAmount
+  }, [outcome, betTypeSetting, betAmount])
 
   // State for prefilled limit order from order book click
   const [prefillLimitOrder, setPrefillLimitOrder] = useState<{
@@ -555,13 +573,30 @@ export const BuyPanelBody = (
     cancelDismissTimerFn()
   }
 
+  const isUnmounted = useRef(false)
+  useEffect(() => {
+    isUnmounted.current = false
+    return () => {
+      isUnmounted.current = true
+    }
+  }, [])
+
+  // Closes the window this panel is in, a few seconds after a trade. Not if the
+  // user has gone on to a limit order, or closed the window before the trade
+  // was answered: the same window may be open again by then, for the next trade.
   const callOnBuySuccess = useEvent(() => {
-    if (onBuySuccess && !isSharing) {
+    if (
+      onBuySuccess &&
+      !isSharing &&
+      !isUnmounted.current &&
+      betTypeSetting === 'Market'
+    ) {
       onBuySuccess()
     }
   })
 
   const {
+    amount: spentAmount,
     currentPayout,
     probAfter: newProbAfter,
     currentReturn,
@@ -1070,6 +1105,8 @@ export const BuyPanelBody = (
                         </span>
 
                         <button
+                          aria-label="Slippage protection"
+                          aria-pressed={slippageProtection}
                           onClick={() => {
                             toast.success(
                               `Slippage protection on ${
@@ -1127,6 +1164,8 @@ export const BuyPanelBody = (
                                 if (e.key === 'Enter') {
                                   handlePayoutEdited()
                                 } else if (e.key === 'Escape') {
+                                  // Don't also close the dialog this panel can be in.
+                                  e.preventDefault()
                                   setIsEditingPayout(false)
                                 }
                               }}
@@ -1157,7 +1196,7 @@ export const BuyPanelBody = (
                         </>
                       )}
                     </span>
-                    <span className="text-green-500 ">
+                    <span className="text-teal-700">
                       {isStonk || isPseudoNumeric
                         ? ''
                         : ' +' + currentReturnPercent}
@@ -1166,6 +1205,19 @@ export const BuyPanelBody = (
                 </Row>
               </Col>
             </Row>
+            {betAmount !== undefined &&
+              betAmount - spentAmount >= 1 &&
+              !calculationError && (
+                <div className="text-ink-600 mb-2 text-sm">
+                  Only{' '}
+                  <MoneyDisplay
+                    amount={spentAmount}
+                    isCashContract={isCashContract}
+                  />{' '}
+                  will be spent: a quick {TRADE_TERM} stops at{' '}
+                  {getFormattedMappedValue(contract, probAfter)}.
+                </div>
+              )}
           </>
         ) : (
           <>
@@ -1184,6 +1236,10 @@ export const BuyPanelBody = (
               initialProb={matchingPrefillOrder?.limitProb}
               expiration={matchingPrefillOrder ? 1 : undefined}
               prefillTimestamp={matchingPrefillOrder?.timestamp}
+              onAmountChange={(amount) => {
+                if (draftRef) draftRef.current.amount = amount
+              }}
+              inputRef={inputRef}
             />
           </>
         )}
@@ -1277,7 +1333,10 @@ export const BuyPanelBody = (
             )}
           </Col>
         )}
-        {lastBetDetails && (
+        <LiveRegion
+          message={lastBetDetails && !isSubmitting ? 'Trade placed' : undefined}
+        />
+        {lastBetDetails && betType === 'Market' && (
           <Row className="bg-canvas-50 border-ink-200 mt-2 items-center justify-between rounded-lg border px-3 py-2">
             <Row className="items-center gap-2">
               <div className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-500/10">

@@ -34,6 +34,7 @@ export const AccountSettings = (props: {
   const { user, privateUser } = props
 
   const [betWarnings, setBetWarnings] = useState(!user.optOutBetWarnings)
+  const [savingBetWarnings, setSavingBetWarnings] = useState(false)
   const [appUrl, setAppUrl] = useState('https://' + ENV_CONFIG.domain)
   const isAdmin = isAdminId(user.id)
   const { isNative } = useNativeInfo()
@@ -57,9 +58,23 @@ export const AccountSettings = (props: {
         </label>
         <ShortToggle
           on={betWarnings}
-          setOn={(enabled) => {
+          setOn={async (enabled) => {
+            // One save at a time, so a failure goes back to what was saved.
+            // Not `disabled`: that would drop the keyboard focus.
+            if (savingBetWarnings) return
             setBetWarnings(enabled)
-            api('me/update', { optOutBetWarnings: !enabled })
+            setSavingBetWarnings(true)
+            try {
+              await api('me/update', { optOutBetWarnings: !enabled })
+            } catch (e) {
+              console.error(e)
+              setBetWarnings(!enabled)
+              toast.error(
+                `Couldn't save ${TRADE_TERM} warnings. Please try again.`
+              )
+            } finally {
+              setSavingBetWarnings(false)
+            }
           }}
         />
       </div>
@@ -140,6 +155,7 @@ function ApiKeySetting(props: { privateUser: PrivateUser }) {
           <Row className="items-stretch gap-3">
             <Input type="text" value={newKey} readOnly className="w-24 grow" />
             <Button
+              aria-label="Copy API key"
               color="indigo"
               onClick={() => {
                 copyToClipboard(newKey)

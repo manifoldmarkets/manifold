@@ -38,6 +38,8 @@ export type DropdownItem = {
 export default function DropdownMenu(props: {
   items: DropdownItem[]
   className?: string
+  /** the button's name for screen readers, when it shows only an icon */
+  ariaLabel?: string
   /** usually an icon */
   buttonContent?: ReactNode | ((open: boolean) => ReactNode)
   buttonDisabled?: boolean
@@ -52,6 +54,7 @@ export default function DropdownMenu(props: {
   const {
     items,
     className,
+    ariaLabel = 'Open options',
     buttonContent,
     buttonDisabled,
     buttonClass,
@@ -62,6 +65,10 @@ export default function DropdownMenu(props: {
     closeOnClick,
     withinOverflowContainer,
   } = props
+  // Tells screen readers which item is selected.
+  const ariaCurrent = (item: DropdownItem) =>
+    selectedItemName && item.name === selectedItemName ? 'true' : undefined
+
   return (
     <Menu
       as="div"
@@ -72,11 +79,14 @@ export default function DropdownMenu(props: {
           <MenuButton
             className={clsx(
               'text-ink-500 hover:text-ink-800 flex items-center',
-              buttonClass
+              // Room for a finger around the bare dots. The margins cancel the
+              // padding, so nothing moves; none on the left, where a neighbor
+              // may touch the dots.
+              buttonClass ?? (!buttonContent && '-my-0.5 -mr-1 py-0.5 pr-1')
             )}
             disabled={buttonDisabled}
           >
-            <span className="sr-only">Open options</span>
+            <span className="sr-only">{ariaLabel}</span>
             {!buttonContent ? (
               <DotsHorizontalIcon className="h-5 w-5" aria-hidden="true" />
             ) : typeof buttonContent === 'function' ? (
@@ -89,7 +99,7 @@ export default function DropdownMenu(props: {
             <MenuItems
               anchor={anchor ?? { to: 'bottom', gap: 8, padding: 4 }}
               className={clsx(
-                'bg-canvas-0 ring-ink-1000 absolute z-30 rounded-md py-1 shadow-lg ring-1 ring-opacity-5 focus:outline-none',
+                'bg-canvas-0 ring-ink-1000 absolute z-[60] rounded-md py-1 shadow-lg ring-1 ring-opacity-5 focus:outline-none',
                 menuWidth ?? 'w-34',
                 menuItemsClass
               )}
@@ -101,6 +111,7 @@ export default function DropdownMenu(props: {
                   <MenuItem key={item.name}>
                     {item.isLink && item.linkProps && item.linkProps.href ? (
                       <Link
+                        aria-current={ariaCurrent(item)}
                         href={item.linkProps?.href || '#'}
                         {...item.linkProps}
                         className={clsx(
@@ -116,6 +127,7 @@ export default function DropdownMenu(props: {
                       </Link>
                     ) : (
                       <button
+                        aria-current={ariaCurrent(item)}
                         onClick={(e) => {
                           e.stopPropagation()
                           e.preventDefault()

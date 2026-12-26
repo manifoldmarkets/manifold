@@ -2,7 +2,9 @@ import clsx from 'clsx'
 import { keyBy, sortBy } from 'lodash'
 import { useEffect, useState } from 'react'
 
+import { Button } from 'web/components/buttons/button'
 import { Col } from '../layout/col'
+import { Row } from '../layout/row'
 import { Bet } from 'common/bet'
 import { ContractComment } from 'common/comment'
 import { leagueActivity } from 'web/lib/api/api'
@@ -12,11 +14,13 @@ import { FeedComment } from '../comments/comment'
 import { useIsAuthorized } from 'web/hooks/use-user'
 import { ContractMention } from '../contract/contract-mention'
 import { LoadMoreUntilNotVisible } from 'web/components/widgets/visibility-observer'
+import { firebaseLogin } from 'web/lib/firebase/users'
 import { LoadingIndicator } from '../widgets/loading-indicator'
 
 export function LeagueFeed(props: { season: number; cohort: string }) {
   const { season, cohort } = props
-  const { bets, comments, contracts, loading } = useLeagueFeed(season, cohort)
+  const { bets, comments, contracts, signedOut, loading, failed, load } =
+    useLeagueFeed(season, cohort)
 
   const [maxItems, setMaxItems] = useState(100)
 
@@ -24,6 +28,25 @@ export function LeagueFeed(props: { season: number; cohort: string }) {
   const items = sortBy([...bets, ...comments], 'createdTime')
     .reverse()
     .slice(0, maxItems)
+
+  if (signedOut)
+    return (
+      <Row className="justify-center py-8">
+        <Button color="gray-outline" onClick={() => firebaseLogin()}>
+          Sign in to see activity
+        </Button>
+      </Row>
+    )
+
+  if (failed)
+    return (
+      <Col className="text-ink-600 items-center gap-3 py-8" role="alert">
+        Couldn't load activity.
+        <Button size="sm" color="gray-outline" onClick={load}>
+          Try again
+        </Button>
+      </Col>
+    )
 
   if (loading) return <LoadingIndicator />
 
@@ -80,18 +103,26 @@ const useLeagueFeed = (season: number, cohort: string) => {
     contracts: Contract[]
   }>({ bets: [], comments: [], contracts: [] })
   const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
 
   const isAuthorized = useIsAuthorized()
 
-  useEffect(() => {
-    if (!isAuthorized) return
-
+  const load = () => {
     setLoading(true)
-    leagueActivity({ season, cohort }).then((data) => {
-      setData(data)
-      setLoading(false)
-    })
+    setFailed(false)
+    leagueActivity({ season, cohort })
+      .then(setData)
+      .catch((e) => {
+        console.error('Failed to load league activity', e)
+        setFailed(true)
+      })
+      .finally(() => setLoading(false))
+  }
+
+  useEffect(() => {
+    // The endpoint needs a signed-in user.
+    if (isAuthorized) load()
   }, [isAuthorized, season, cohort])
 
-  return { ...data, loading }
+  return { ...data, signedOut: isAuthorized === false, loading, failed, load }
 }

@@ -3,6 +3,7 @@ import { sortBy } from 'lodash'
 import { getCutoff } from 'common/period'
 import { convertPortfolioHistory } from 'common/supabase/portfolio-metrics'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
+import { getPortfolioAt } from 'shared/supabase/portfolio-metrics'
 import { type APIHandler } from './helpers/endpoint'
 
 export const getUserPortfolioHistory: APIHandler<
@@ -36,5 +37,8 @@ export const getUserPortfolioHistory: APIHandler<
   const laterPoints = isAllTime ? data[1].map(convertPortfolioHistory) : []
   const allPoints = [...latestPoints, ...laterPoints]
 
-  return sortBy(allPoints, 'timestamp')
+  // Without this, a quiet period would look as if it had started from nothing.
+  const start = isAllTime ? undefined : await getPortfolioAt(userId, cutoff, pg)
+
+  return [...(start ? [start] : []), ...sortBy(allPoints, 'timestamp')]
 }

@@ -5,13 +5,15 @@ import { PlusCircleIcon, SearchIcon, TagIcon } from '@heroicons/react/outline'
 import { XIcon } from '@heroicons/react/solid'
 
 import { Group, LiteGroup, Topic, MAX_GROUPS_PER_MARKET } from 'common/group'
+import { maybePluralize } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { TopicTag } from 'web/components/topics/topic-tag'
+import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { useUser } from 'web/hooks/use-user'
 import { CreateTopicModal } from './create-topic-modal'
 import { PRIVACY_STATUS_ITEMS } from './topic-privacy-modal'
-import { useSearchGroups } from './topic-selector'
+import { TopicSearchFailed, useSearchGroups } from './topic-selector'
 import { MOD_ACTION_TEXT_CLASS, ModActionTag } from '../moderation/mod-action'
 
 export function ContractTopicsList(props: {
@@ -28,9 +30,11 @@ export function ContractTopicsList(props: {
   const user = useUser()
 
   const [error, setError] = useState('')
+  const [addingIds, setAddingIds] = useState<string[]>([])
   const [isCreatingTopic, setIsCreatingTopic] = useState(false)
 
-  const { query, setQuery, searchedGroups, loading } = useSearchGroups(true)
+  const { query, setQuery, searchedGroups, loading, failed, retry } =
+    useSearchGroups(true)
 
   const atMax = topics.length >= MAX_GROUPS_PER_MARKET
 
@@ -38,10 +42,14 @@ export function ContractTopicsList(props: {
   const filteredGroups = searchedGroups.filter((g) => !selectedIds.has(g.id))
 
   const handleAdd = (group: LiteGroup) => {
-    addTopic(group as Group).catch((e) => {
-      console.error(e.message)
-      setError(e.message)
-    })
+    setError('')
+    setAddingIds((ids) => [...ids, group.id])
+    addTopic(group as Group)
+      .catch((e) => {
+        console.error(e.message)
+        setError(e.message)
+      })
+      .finally(() => setAddingIds((ids) => ids.filter((id) => id !== group.id)))
   }
 
   return (
@@ -70,6 +78,7 @@ export function ContractTopicsList(props: {
             >
               {canEditTopic(t.id) && (
                 <button
+                  aria-label={`Remove ${t.name}`}
                   className={clsx(
                     'hover:bg-ink-200 ml-0.5 rounded-full p-0.5 transition-colors',
                     modAction
@@ -131,6 +140,8 @@ export function ContractTopicsList(props: {
                 <LoadingRow className="w-1/2" />
                 <LoadingRow className="w-3/4" />
               </>
+            ) : failed ? (
+              <TopicSearchFailed retry={retry} />
             ) : filteredGroups.length === 0 && query.length > 0 ? (
               <div className="text-ink-400 px-4 py-3 text-sm">
                 No matching topics found
@@ -139,15 +150,21 @@ export function ContractTopicsList(props: {
               filteredGroups.map((group) => (
                 <button
                   key={group.id}
-                  className="hover:bg-primary-50 flex flex-shrink-0 items-center justify-between px-4 py-2.5 text-left transition-colors"
+                  className="hover:bg-primary-50 flex flex-shrink-0 items-center justify-between px-4 py-2.5 text-left transition-colors disabled:cursor-not-allowed"
+                  // A second press would add it to the list twice.
+                  disabled={addingIds.includes(group.id)}
                   onClick={() => handleAdd(group)}
                 >
                   <span className="text-ink-900 truncate text-sm">
                     {group.name}
                   </span>
                   <Row className="flex-shrink-0 items-center gap-2">
+                    {addingIds.includes(group.id) && (
+                      <LoadingIndicator size="sm" />
+                    )}
                     <span className="text-ink-400 text-xs">
-                      {group.totalMembers} followers
+                      {group.totalMembers}{' '}
+                      {maybePluralize('follower', group.totalMembers)}
                     </span>
                     {group.privacyStatus !== 'public' && (
                       <span className="text-ink-400">

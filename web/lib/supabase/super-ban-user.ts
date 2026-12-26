@@ -1,33 +1,34 @@
 import { api } from 'web/lib/api/api'
 
+/** Superbans the user and says what was done. Throws if it failed. */
 async function superBanUser(userId: string) {
-  let marketsStatus = "could not be unlisted nor N/A'd due to an unknown error"
-  let commentsStatus = 'could not be hidden due to an unknown error'
-  let banStatus = 'could not be applied due to an unknown error'
-  const posts = await api('get-posts', { userId })
-  const comments = await api('comments', { userId })
-
   try {
-    const result = await api('super-ban-user', { userId })
-    marketsStatus = result.skippedMarketCleanup
+    const posts = await api('get-posts', { userId })
+    const comments = await api('comments', { userId })
+    const { skippedMarketCleanup } = await api('super-ban-user', { userId })
+
+    const marketsStatus = skippedMarketCleanup
       ? 'not affected (>5)'
       : "successfully unlisted & NA'd"
-    banStatus = 'all ban types applied permanently'
+    const postsStatus = skippedMarketCleanup
+      ? 'not hidden (>5 markets)'
+      : `hidden: ${posts.length}`
+    const commentsStatus =
+      comments.length > 30
+        ? 'not hidden unless new user (>30)'
+        : comments.length > 0
+        ? 'successfully deleted'
+        : 'were not found'
+
+    return `Super ban completed. Bans: all ban types applied permanently. Markets ${marketsStatus}. Comments ${commentsStatus}. Posts ${postsStatus}.`
   } catch (error) {
     console.error('Failed to superban user:', error)
-    marketsStatus = 'not affected (>5)'
-    banStatus = 'failed to apply'
+    const reason = error instanceof Error ? ` (${error.message})` : ''
+    // The server changes their markets first and applies the bans last.
+    throw new Error(
+      `The superban failed. Their markets may already be unlisted or N/A'd. Check the user's bans, then try again.${reason}`
+    )
   }
-
-  if (comments.length > 30) {
-    commentsStatus = 'not hidden unless new user (>30)'
-  } else if (comments.length > 0) {
-    commentsStatus = 'successfully deleted'
-  } else {
-    commentsStatus = 'were not found'
-  }
-
-  return `Super ban completed. Bans: ${banStatus}. Markets ${marketsStatus}. Comments ${commentsStatus}. Posts hidden: ${posts.length}.`
 }
 
 export { superBanUser }

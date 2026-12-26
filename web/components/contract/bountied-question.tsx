@@ -2,11 +2,12 @@ import clsx from 'clsx'
 import { ContractComment } from 'common/comment'
 import { BountiedQuestionContract } from 'common/contract'
 import { User } from 'common/user'
-import { formatMoney } from 'common/util/format'
+import { formatMoney, formatMoneyNoMoniker } from 'common/util/format'
 import { useState } from 'react'
+import { toast } from 'react-hot-toast'
 import { FaXmark } from 'react-icons/fa6'
 import { TbMoneybag } from 'react-icons/tb'
-import { api, cancelBounty } from 'web/lib/api/api'
+import { api, APIError, cancelBounty } from 'web/lib/api/api'
 import { Button } from '../buttons/button'
 import { ConfirmationButton } from '../buttons/confirmation-button'
 import { Col } from '../layout/col'
@@ -40,7 +41,7 @@ export function BountyLeft(props: {
           <span className="text-lg font-semibold text-teal-600">
             {formatMoney(bountyLeft)}
           </span>
-          <span> / {totalBounty}</span>{' '}
+          <span> / {formatMoneyNoMoniker(totalBounty)}</span>{' '}
         </Row>
         <div className="text-sm">bounty left</div>
       </Col>
@@ -51,7 +52,10 @@ export function BountyLeft(props: {
       <span className="font-semibold text-teal-600">
         {formatMoney(bountyLeft)}
       </span>
-      <span className="text-ink-500 text-xs"> / {totalBounty} bounty left</span>{' '}
+      <span className="text-ink-500 text-xs">
+        {' '}
+        / {formatMoneyNoMoniker(totalBounty)} bounty left
+      </span>{' '}
       <InfoTooltip
         text={`The bounty that the creator has left to pay out.`}
         className="z-50"
@@ -61,6 +65,17 @@ export function BountyLeft(props: {
     </span>
   )
 }
+
+// Without an answer, or with an error of the server's own, the mana may have been
+// paid all the same. Pressing again would pay it twice.
+const mayBePaid = (e: unknown) => !(e instanceof APIError) || e.code >= 500
+
+const MayBePaidNote = () => (
+  <span role="alert" className="text-sm text-red-500">
+    This may have gone through. Reload the page and check the bounty left before
+    you try again.
+  </span>
+)
 
 export function AwardBountyButton(props: {
   contract: BountiedQuestionContract
@@ -73,6 +88,9 @@ export function AwardBountyButton(props: {
   const { contract, comment, onAward, user, disabled, buttonClassName } = props
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  // Unlike an error in the amount, what the server refused can be tried again.
+  const [refusal, setRefusal] = useState<string | undefined>(undefined)
+  const [isUnsure, setIsUnsure] = useState(false)
   const { bountyLeft } = contract
   const { bountyAwarded } = comment
   const [amount, setAmount] = useState<number | undefined>(bountyLeft)
@@ -84,6 +102,7 @@ export function AwardBountyButton(props: {
   async function onAwardBounty() {
     if (amount) {
       setLoading(true)
+      setError(undefined)
       await api('market/:contractId/award-bounty', {
         contractId: contract.id,
         commentId: comment.id,
@@ -95,7 +114,9 @@ export function AwardBountyButton(props: {
           onAward((bountyAwarded ?? 0) + amount)
         })
         .catch((e) => {
+          if (mayBePaid(e)) return setIsUnsure(true)
           setError(e.message)
+          setRefusal(e.message)
         })
       setLoading(false)
     }
@@ -114,7 +135,7 @@ export function AwardBountyButton(props: {
       >
         Award bounty
       </Button>
-      <Modal open={open} setOpen={setOpen}>
+      <Modal ariaLabel="Award bounty" open={open} setOpen={setOpen}>
         <Col className={MODAL_CLASS}>
           <div className="text-[150px]">🏅</div>
           <span>
@@ -129,10 +150,11 @@ export function AwardBountyButton(props: {
             maximumAmount={bountyLeft}
             disregardUserBalance={true}
           />
+          {isUnsure && <MayBePaidNote />}
           <Button
             size="lg"
             className="w-full"
-            disabled={!!error}
+            disabled={isUnsure || (!!error && error !== refusal)}
             onClick={onAwardBounty}
             loading={loading}
           >
@@ -152,17 +174,26 @@ export function AddBountyButton(props: {
   const [open, setOpen] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
+  // Unlike an error in the amount, what the server refused can be tried again.
+  const [refusal, setRefusal] = useState<string | undefined>(undefined)
+  const [isUnsure, setIsUnsure] = useState(false)
   const [amount, setAmount] = useState<number | undefined>(undefined)
 
   async function onAddBounty() {
     if (amount) {
       setIsSubmitting(true)
+      setError(undefined)
       await api('market/:contractId/add-bounty', {
         contractId: contract.id,
         amount: amount,
       })
+        .then(() => setOpen(false))
+        .catch((e) => {
+          if (mayBePaid(e)) return setIsUnsure(true)
+          setError(e.message)
+          setRefusal(e.message)
+        })
       setIsSubmitting(false)
-      setOpen(false)
     }
   }
 
@@ -185,11 +216,17 @@ export function AddBountyButton(props: {
             error={error}
             setError={setError}
           />
+          {isUnsure && <MayBePaidNote />}
           <Button
             size="lg"
             className="w-full"
             loading={isSubmitting}
-            disabled={isSubmitting || !!error || !amount}
+            disabled={
+              isSubmitting ||
+              isUnsure ||
+              (!!error && error !== refusal) ||
+              !amount
+            }
             onClick={onAddBounty}
           >
             Add {amount ? formatMoney(amount) : ''}
@@ -209,11 +246,15 @@ export function CancelBountyButton(props: {
 
   async function onCancel() {
     setIsSubmitting(true)
-    cancelBounty({
-      contractId: contract.id,
-    }).finally(() => {
+    try {
+      await cancelBounty({ contractId: contract.id })
+      return true
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Error closing bounty')
+      return false
+    } finally {
       setIsSubmitting(false)
-    })
+    }
   }
 
   return (
@@ -235,7 +276,7 @@ export function CancelBountyButton(props: {
         color: 'indigo',
         isSubmitting,
       }}
-      onSubmit={onCancel}
+      onSubmitWithSuccess={onCancel}
     >
       <Row className="items-center gap-2 text-xl">
         <div className="text-3xl">🤔</div>

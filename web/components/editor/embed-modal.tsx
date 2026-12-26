@@ -38,7 +38,9 @@ const embedPatterns: EmbedPattern[] = [
     rewrite: (id) => `<tiptap-tweet tweetid="t${id}"></tiptap-tweet>`,
   },
   {
-    regex: /^https?:\/\/www\.youtube\.com\/watch\?v=([^&]+)/,
+    // Also links from phones, shorts and live streams
+    regex:
+      /^https?:\/\/(?:www\.|m\.)?youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/)([\w-]+)/,
     rewrite: (id) =>
       `<iframe src="https://www.youtube.com/embed/${id}"></iframe>`,
   },
@@ -91,7 +93,7 @@ const embedPatterns: EmbedPattern[] = [
   },
   {
     // FRED: https://fred.stlouisfed.org/graph/?g=1dyEg
-    regex: /^https?:\/\/fred\.stlouisfed\.org\/graph\/\?(\w+)/,
+    regex: /^https?:\/\/fred\.stlouisfed\.org\/graph\/\?g=(\w+)/,
     rewrite: (id) =>
       `<iframe src="https://fred.stlouisfed.org/graph/graph-landing.php?g=${id}"></iframe>`,
   },
@@ -111,7 +113,7 @@ function isAllowedDomain(url: string) {
   }
 }
 
-function embedCode(text: string, currentOrigin?: string) {
+export function embedCode(text: string, currentOrigin?: string) {
   const manifoldEmbedUrl = getManifoldMarketEmbedUrl(text, currentOrigin)
   if (manifoldEmbedUrl) {
     return `<iframe src="${manifoldEmbedUrl}"></iframe>`
@@ -145,7 +147,7 @@ export function EmbedModal(props: {
   const embed = embedCode(input, currentOrigin)
 
   return (
-    <Modal open={open} setOpen={setOpen}>
+    <Modal ariaLabel="Add embed" open={open} setOpen={setOpen}>
       <Col className="bg-canvas-0 gap-2 rounded p-6">
         <label
           htmlFor="embed"

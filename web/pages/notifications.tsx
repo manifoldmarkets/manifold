@@ -91,6 +91,7 @@ function NotificationsAppBanner() {
         <AppBadgesOrGetAppButton />
       </Row>
       <button
+        aria-label="Close app banner"
         onClick={() => {
           track('close app banner')
           api('me/private/update', {
@@ -117,6 +118,9 @@ function NotificationsContent(props: {
     groupedNewMarketNotifications,
     groupedMentionNotifications,
     markAllAsSeen,
+    error,
+    loaded,
+    retry,
   } = useGroupedNotifications(
     user,
     (params) => api('get-notifications', params),
@@ -181,6 +185,9 @@ function NotificationsContent(props: {
                   pinnedNotifications={pinnedNotifications}
                   mostRecentNotification={mostRecentNotification}
                   markAllAsSeen={markAllAsSeen}
+                  error={error}
+                  loaded={loaded}
+                  retry={retry}
                 />
               ),
             },
@@ -190,7 +197,7 @@ function NotificationsContent(props: {
                 unseenNewMarketNotifs > 0 ? (
                   <div
                     className={
-                      'text-ink-0 bg-primary-400 ml-2 min-w-[15px] rounded-full px-2 text-xs'
+                      'text-ink-0 bg-primary-600 ml-2 min-w-[15px] rounded-full px-2 text-xs'
                     }
                   >
                     {unseenNewMarketNotifs}
@@ -203,6 +210,8 @@ function NotificationsContent(props: {
                     "You don't have any new question notifications from followed users, yet. Try following some users to see more."
                   }
                   markAllAsSeen={markAllAsSeen}
+                  error={error}
+                  retry={retry}
                 />
               ),
             },
@@ -212,13 +221,17 @@ function NotificationsContent(props: {
                 unseenChannels.length > 0 ? (
                   <div
                     className={
-                      'text-ink-0 bg-primary-400 ml-2 min-w-[15px] rounded-full px-2 text-xs'
+                      'text-ink-0 bg-primary-600 ml-2 min-w-[15px] rounded-full px-2 text-xs'
                     }
                   >
                     {unseenChannels.length}
                   </div>
                 ) : undefined,
-              content: <PrivateMessagesList />,
+              content: (
+                <div className="px-2">
+                  <PrivateMessagesList />
+                </div>
+              ),
             },
             {
               title: 'Mentions',
@@ -226,6 +239,8 @@ function NotificationsContent(props: {
                 <NotificationsList
                   groupedNotifications={groupedMentionNotifications}
                   markAllAsSeen={markAllAsSeen}
+                  error={error}
+                  retry={retry}
                 />
               ),
             },
@@ -300,6 +315,9 @@ export function NotificationsList(props: {
   mostRecentNotification?: Notification
   emptyTitle?: string
   markAllAsSeen?: () => void
+  error?: boolean
+  loaded?: boolean
+  retry?: () => void
 }) {
   const {
     privateUser,
@@ -308,8 +326,17 @@ export function NotificationsList(props: {
     mostRecentNotification,
     markAllAsSeen,
     pinnedNotifications,
+    error,
+    loaded,
+    retry,
   } = props
-  const [page, setPage] = useState(0)
+  const [queryPage, setPage] = useState(0)
+  // The tabs share one page number in the URL, so it can be past the end here.
+  const lastPage = Math.max(
+    0,
+    Math.ceil((groupedNotifications?.length ?? 0) / NOTIFICATIONS_PER_PAGE) - 1
+  )
+  const page = Math.min(queryPage, lastPage)
   const user = useUser()
   const [pinnedExpanded, setPinnedExpanded] = usePersistentLocalState(
     true,
@@ -326,12 +353,15 @@ export function NotificationsList(props: {
   const { isNative } = useNativeInfo()
 
   useEffect(() => {
-    if (!privateUser || !isPageVisible) return
+    // This marks all of them, also any that this page never got to show, so
+    // wait until the list has loaded.
+    if (!privateUser || !isPageVisible || !loaded) return
     markAllNotifications({ seen: true })
     markAllAsSeen?.()
   }, [
     privateUser?.id,
     isPageVisible,
+    loaded,
     mostRecentNotification?.id,
     markAllAsSeen,
   ])
@@ -381,7 +411,9 @@ export function NotificationsList(props: {
         </Col>
       )}
 
-      {groupedNotifications === undefined && user && <LoadingIndicator />}
+      {groupedNotifications === undefined &&
+        user &&
+        (error ? <LoadFailed retry={retry} /> : <LoadingIndicator />)}
       {groupedNotifications &&
         groupedNotifications.length === 0 &&
         (!pinnedNotifications || pinnedNotifications.length === 0) && (
@@ -407,6 +439,27 @@ export function NotificationsList(props: {
           }
         />
       )}
+    </Col>
+  )
+}
+
+// Styled like the same message on /browse.
+function LoadFailed(props: { retry?: () => void }) {
+  return (
+    <Col
+      role="alert"
+      className="border-ink-200 dark:border-ink-300 m-2 items-center gap-3 rounded-xl border border-dashed px-4 py-10 text-center"
+    >
+      <p className="text-ink-600 m-0">
+        Notifications failed to load. Try again in a moment.
+      </p>
+      <button
+        type="button"
+        onClick={props.retry}
+        className="text-primary-700 hover:text-primary-800 text-sm font-medium"
+      >
+        Try again
+      </button>
     </Col>
   )
 }

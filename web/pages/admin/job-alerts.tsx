@@ -644,7 +644,7 @@ function ChipFilter<T extends string>(props: {
               className={clsx(
                 'rounded-full border px-2.5 py-0.5 text-xs transition-colors',
                 on
-                  ? 'border-primary-500 bg-primary-100 text-primary-800 dark:bg-primary-900/40 dark:text-primary-200'
+                  ? 'border-primary-500 bg-primary-100 text-primary-800'
                   : 'border-ink-300 text-ink-700 hover:bg-ink-100'
               )}
             >

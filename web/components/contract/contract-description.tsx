@@ -125,6 +125,9 @@ function EditableDescription(props: {
       contractId: contractId,
       descriptionJson: JSON.stringify(editor.getJSON()),
     })
+      // Leaving the editor resets it to the stored description, so stay in it
+      // when the save fails: what was typed is nowhere else.
+      .then(() => setEditing(false))
       .catch((e) => {
         console.error(e)
         toast.error('Failed to save description. Try again?')
@@ -139,14 +142,7 @@ function EditableDescription(props: {
         <Button color="gray" onClick={() => setEditing(false)}>
           Cancel
         </Button>
-        <Button
-          onClick={async () => {
-            await saveDescription()
-            setEditing(false)
-          }}
-          loading={saving}
-          disabled={saving}
-        >
+        <Button onClick={saveDescription} loading={saving} disabled={saving}>
           Save
         </Button>
       </Row>

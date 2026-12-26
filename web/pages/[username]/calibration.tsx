@@ -17,6 +17,7 @@ import {
   formatMoney,
   formatPercent,
   formatWithCommas,
+  maybePluralize,
 } from 'common/util/format'
 import Custom404 from '../404'
 import { User } from 'web/lib/firebase/users'
@@ -73,6 +74,7 @@ export default function CalibrationPage(props: { user: User | null }) {
       <SEO
         title={`${user.name}'s Trading Performance`}
         description="Trading performance, calibration, and analytics"
+        url={`/${user.username}/calibration`}
       />
       <Col className="mx-auto w-full max-w-4xl px-4 py-6">
         <UserCalibrationContent user={user} />
@@ -157,7 +159,7 @@ function UserCalibrationContent({ user }: { user: User }) {
         <StatCard
           label="Win Rate"
           value={`${data.performanceStats.winRate.toFixed(1)}%`}
-          tooltip="Percentage of resolved markets with positive profit (all-time)"
+          tooltip="Percentage of resolved markets with positive profit (all-time). Cancelled markets don't count."
         />
         <StatCard
           label="Markets Traded"
@@ -403,7 +405,7 @@ function TopicProfitRow({
           />
         </div>
         <span className="text-ink-400 w-24 text-right text-xs">
-          {marketCount} markets
+          {marketCount} {maybePluralize('market', marketCount)}
         </span>
       </Row>
     </div>

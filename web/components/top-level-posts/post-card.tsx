@@ -7,10 +7,11 @@ import { buildArray } from 'common/util/array'
 import { formatMoney } from 'common/util/format'
 import { richTextToString } from 'common/util/parse'
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { ReactNode, useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 import { IoWarning } from 'react-icons/io5'
 import { useAdminOrMod } from 'web/hooks/use-admin'
+import { useIsHydrated } from 'web/hooks/use-is-hydrated'
 import { useUser } from 'web/hooks/use-user'
 import { useDisplayUserById } from 'web/hooks/use-user-supabase'
 import { api } from 'web/lib/api/api'
@@ -18,7 +19,9 @@ import { track } from 'web/lib/service/analytics'
 import { getNumPostComments } from 'web/lib/supabase/comments'
 import { superBanUser } from 'web/lib/supabase/super-ban-user'
 import { ReactButton } from '../contract/react-button'
+import { Button } from '../buttons/button'
 import { Col } from '../layout/col'
+import { Modal } from '../layout/modal'
 import { Row } from '../layout/row'
 import { Avatar } from '../widgets/avatar'
 import { DateTimeTooltip } from '../widgets/datetime-tooltip'
@@ -32,18 +35,19 @@ export function PostCard(props: { post: TopLevelPost; className?: string }) {
   const currentUser = useUser()
   const creator = useDisplayUserById(post.creatorId)
   const [commentCount, setCommentCount] = useState<number | null>(null)
+  const [visibility, setVisibility] = useState(post.visibility)
+  const [confirmingSuperban, setConfirmingSuperban] = useState(false)
 
   useEffect(() => {
     getNumPostComments(post.id).then(setCommentCount)
   }, [post.id])
 
-  const handleSetUnlisted = async () => {
+  const handleToggleUnlisted = async () => {
+    const newVisibility = visibility === 'unlisted' ? 'public' : 'unlisted'
     try {
-      await api('update-post', {
-        id: post.id,
-        visibility: post.visibility === 'unlisted' ? 'public' : 'unlisted',
-      })
-      toast.success('Post marked as unlisted')
+      await api('update-post', { id: post.id, visibility: newVisibility })
+      setVisibility(newVisibility)
+      toast.success(`Post marked as ${newVisibility}`)
     } catch (error) {
       console.error('Error updating post visibility:', error)
       const errorMessage = (error as any)?.message || 'Failed to update post'
@@ -51,25 +55,31 @@ export function PostCard(props: { post: TopLevelPost; className?: string }) {
     }
   }
 
-  const handleSuperban = async () => {
-    toast.promise(superBanUser(post.creatorId), {
-      loading: 'Superbanning user...',
-      success: (message) => message,
-      error: (error) => error.message,
-    })
+  const handleSuperban = () => {
+    setConfirmingSuperban(false)
+    toast.promise(
+      superBanUser(post.creatorId),
+      {
+        loading: 'Superbanning user...',
+        success: (message) => message,
+        error: (error) => error.message,
+      },
+      { success: { duration: 10000 }, error: { duration: 10000 } }
+    )
   }
 
   const dropdownItems = buildArray(
     isAdminOrMod && {
-      name: post.visibility === 'unlisted' ? 'List' : 'Unlist',
+      name: visibility === 'unlisted' ? 'List' : 'Unlist',
       icon: <EyeOffIcon className="h-5 w-5" />,
-      onClick: handleSetUnlisted,
+      onClick: handleToggleUnlisted,
       modAction: true,
     },
     isAdminOrMod && {
       name: 'Superban',
       icon: <IoWarning className="h-5 w-5" />,
-      onClick: handleSuperban,
+      onClick: () => setConfirmingSuperban(true),
+      closeOnClick: true,
       modAction: true,
       destructive: true,
     }
@@ -114,18 +124,20 @@ export function PostCard(props: { post: TopLevelPost; className?: string }) {
               <Row className="text-ink-500 items-center gap-1.5 text-xs">
                 <ClockIcon className="h-3.5 w-3.5" />
                 <DateTimeTooltip time={post.createdTime}>
-                  <span>
+                  <ViewerTime>
                     {new Date(post.createdTime).toLocaleDateString('en-US', {
                       month: 'short',
                       day: 'numeric',
                     })}
-                  </span>
+                  </ViewerTime>
                 </DateTimeTooltip>
                 {post.lastCommentTime && (
                   <>
                     <span>·</span>
                     <DateTimeTooltip time={post.lastCommentTime}>
-                      <span>Active {fromNow(post.lastCommentTime)}</span>
+                      <ViewerTime>
+                        Active {fromNow(post.lastCommentTime)}
+                      </ViewerTime>
                     </DateTimeTooltip>
                   </>
                 )}
@@ -137,6 +149,7 @@ export function PostCard(props: { post: TopLevelPost; className?: string }) {
           {isAdminOrMod && dropdownItems.length > 0 && (
             <div className="relative z-10">
               <DropdownMenu
+                ariaLabel="Post options"
                 items={dropdownItems}
                 buttonContent={
                   <DotsHorizontalIcon
@@ -156,7 +169,7 @@ export function PostCard(props: { post: TopLevelPost; className?: string }) {
         {/* Title */}
         <div className="mt-4">
           <Row className="items-start gap-2">
-            {post.visibility === 'unlisted' && (
+            {visibility === 'unlisted' && (
               <EyeOffIcon className="text-ink-400 mt-0.5 h-4 w-4 flex-shrink-0" />
             )}
             <h3 className="text-ink-900 group-hover:text-primary-600 text-lg font-semibold leading-snug tracking-tight transition-colors">
@@ -228,6 +241,7 @@ export function PostCard(props: { post: TopLevelPost; className?: string }) {
 
       {/* Full card link overlay */}
       <Link
+        aria-label={post.title}
         href={`/post/${post.slug}`}
         onClick={() => {
           track('select post card', {
@@ -237,7 +251,41 @@ export function PostCard(props: { post: TopLevelPost; className?: string }) {
         }}
         className="absolute inset-0 rounded-xl"
       />
+
+      <Modal
+        open={confirmingSuperban}
+        setOpen={setConfirmingSuperban}
+        size="md"
+        ariaLabel="Superban"
+      >
+        <Col className="bg-canvas-0 text-ink-1000 gap-4 rounded-md p-4">
+          <p>
+            Are you sure you want to superban {post.creatorName}? This will ban
+            them, unlist and N/A all their markets, and hide all their comments.
+          </p>
+          <Row className="justify-around">
+            <Button color="red" onClick={handleSuperban}>
+              Yes, superban
+            </Button>
+            <Button color="gray" onClick={() => setConfirmingSuperban(false)}>
+              No, cancel
+            </Button>
+          </Row>
+        </Col>
+      </Modal>
     </article>
+  )
+}
+
+// The server formats times in UTC, and the page is cached. Hydrate with its
+// text, so that nothing flickers when it is already right for the viewer. The
+// new key then makes a new element: React would leave the server's text as is.
+function ViewerTime(props: { children: ReactNode }) {
+  const isHydrated = useIsHydrated()
+  return (
+    <span key={String(isHydrated)} suppressHydrationWarning>
+      {props.children}
+    </span>
   )
 }
 

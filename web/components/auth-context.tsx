@@ -1,9 +1,16 @@
 'use client'
-import { createContext, ReactNode, useEffect, useRef, useState } from 'react'
+import {
+  createContext,
+  ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { pickBy } from 'lodash'
 import { onIdTokenChanged, User as FirebaseUser } from 'firebase/auth'
 import { auth, firebaseLogout } from 'web/lib/firebase/users'
-import { createUser } from 'web/lib/api/api'
+import { APIError, createUser } from 'web/lib/api/api'
 import { useStateCheckEquality } from 'web/hooks/use-state-check-equality'
 import {
   AUTH_COOKIE_NAME,
@@ -34,9 +41,10 @@ import {
   setWebsocketLocalUser,
 } from 'client-common/hooks/use-api-subscription'
 import { useEffectCheckEquality } from 'web/hooks/use-effect-check-equality'
-import { getPrivateUserSafe, getUserSafe } from 'web/lib/supabase/users'
+import { getPrivateUserIfExists, getUserSafe } from 'web/lib/supabase/users'
 import toast from 'react-hot-toast'
 import { ensureDeviceToken } from 'web/lib/util/device-token'
+import { Button } from './buttons/button'
 import { Row } from './layout/row'
 import { TokenNumber } from './widgets/token-number'
 import { updateSupabaseAuth } from 'web/lib/supabase/db'
@@ -114,12 +122,20 @@ export function AuthProvider(props: {
   const supabaseUserId = useRef<string>()
   const committedUserId = useRef(user?.id)
   committedUserId.current = user?.id
+  const accountLoaded = useRef(authLoaded)
+  accountLoaded.current = authLoaded
 
-  const authUser = !user
-    ? user
-    : !privateUser
-    ? privateUser
-    : { user, privateUser, authLoaded }
+  // The same object until something in it changes: every component that reads
+  // the user renders again when this does.
+  const authUser = useMemo(
+    () =>
+      !user
+        ? user
+        : !privateUser
+        ? privateUser
+        : { user, privateUser, authLoaded },
+    [user, privateUser, authLoaded]
+  )
 
   useEffect(() => {
     if (serverUser === undefined) {
@@ -164,6 +180,7 @@ export function AuthProvider(props: {
     setUser(user)
     setPrivateUser(privateUser)
     setAuthLoaded(true)
+    toast.dismiss(LOAD_FAILED_TOAST_ID)
 
     nativePassUsers(
       JSON.stringify({
@@ -243,7 +260,7 @@ export function AuthProvider(props: {
           try {
             const [user, privateUser, supabaseJwt] = await Promise.all([
               getUserSafe(fbUser.uid),
-              getPrivateUserSafe(),
+              getPrivateUserIfExists(),
               getSupabaseToken().catch((e) => {
                 console.error('Error getting supabase token', e)
                 return null
@@ -280,11 +297,18 @@ export function AuthProvider(props: {
               // loaded, e.g. a setting saved during a token refresh.
               onAuthLoad(fbUser, { ...user, ...changes.since }, privateUser)
             }
+          } catch (e) {
+            console.error('Failed to load account', e)
+            // A failed refresh of an account that is already here can wait for
+            // the next one.
+            if (auth.currentUser?.uid === fbUser.uid && !accountLoaded.current)
+              showLoadFailed(e)
           } finally {
             changes.stop()
           }
         } else {
           updateSupabaseAuth(undefined)
+          toast.dismiss(LOAD_FAILED_TOAST_ID)
           // User logged out; reset to null
           setUserCookie(undefined)
           setUser(null)
@@ -300,8 +324,12 @@ export function AuthProvider(props: {
             sawFbUser.current = false
             nativeSignOut()
           }
-          // Clear local storage only if we were signed in, otherwise we'll clear referral info
-          if (safeLocalStorage?.getItem(CACHED_USER_KEY))
+          // Clear local storage only if we were signed in, otherwise we'll clear referral info.
+          // The cached user alone doesn't tell: safeLocalStorage drops everything when it's full.
+          if (
+            committedUserId.current ||
+            safeLocalStorage?.getItem(CACHED_USER_KEY)
+          )
             clearLocalStoragePreservingNativeInfo()
         }
       },
@@ -393,11 +421,42 @@ export function AuthProvider(props: {
   )
 }
 
+const LOAD_FAILED_TOAST_ID = 'account-load-failed'
+
+const showLoadFailed = (error: unknown) => {
+  // The API gives a reason when it won't make an account.
+  const refused = error instanceof APIError && error.code === 403
+  toast.error(
+    <Row className="items-center gap-2">
+      {refused ? error.message : 'Your account failed to load.'}
+      <Button
+        size="xs"
+        className="shrink-0"
+        onClick={() => {
+          toast.loading('Loading your account...', { id: LOAD_FAILED_TOAST_ID })
+          // A new token runs the sign-in listener again.
+          auth.currentUser?.getIdToken(true).catch((e) => {
+            // If the session has ended, Firebase has signed them out by now.
+            if (auth.currentUser) showLoadFailed(e)
+          })
+        }}
+      >
+        Try again
+      </Button>
+    </Row>,
+    { id: LOAD_FAILED_TOAST_ID, duration: Infinity }
+  )
+}
+
 const showToast = (manaChange: number, cashChange: number) => {
+  // Mana is shown rounded down, so less than 1 would read +0. A perp order
+  // often gives that little back: it holds a bit more than its fee.
+  const showMana = manaChange > 1 - 1e-9
+  if (!showMana && cashChange <= 0) return
   toast.success(
     <Row className="gap-1">
       <span>Cha-ching! Received</span>
-      {manaChange > 0 && (
+      {showMana && (
         <Row className="items-center justify-center">
           +
           <TokenNumber

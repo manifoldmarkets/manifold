@@ -7,10 +7,11 @@ import {
 import { LinkPreviews } from 'common/link-preview'
 import { useUser } from 'web/hooks/use-user'
 import { useDashboardFromSlug } from 'web/hooks/use-dashboard'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ENV_CONFIG, isAdminId, isModId } from 'common/envs/constants'
 import { useWarnUnsavedChanges } from 'web/hooks/use-warn-unsaved-changes'
 import { SEO } from 'web/components/SEO'
+import { isEqual, pickBy } from 'lodash'
 import Head from 'next/head'
 import { Col } from 'web/components/layout/col'
 import { InputWithLimit } from 'web/components/dashboard/input-with-limit'
@@ -31,6 +32,7 @@ import { Headline } from 'common/news'
 import { type Contract } from 'common/contract'
 import { UserHovercard } from '../user/user-hovercard'
 import clsx from 'clsx'
+import toast from 'react-hot-toast'
 import { useSaveCampaign } from 'web/hooks/use-save-campaign'
 import { referralQuery } from 'common/util/share'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
@@ -68,16 +70,35 @@ export function DashboardPage(props: {
   } = props
   const fetchedDashboard = useDashboardFromSlug(slug)
   const [dashboard, setDashboard] = useState<Dashboard>(initialDashboard)
+  // The last version from the server, for Cancel to go back to
+  const [savedDashboard, setSavedDashboard] =
+    useState<Dashboard>(initialDashboard)
 
   const isValid =
     dashboard.title.length > 0 &&
     dashboard.title.length <= MAX_DASHBOARD_TITLE_LENGTH
 
-  // Update the dashboard state if a new fetchedDashboard becomes available
+  // Update the dashboard state if a new fetchedDashboard becomes available. It
+  // can be slow, so don't let it replace the parts they changed meanwhile, or
+  // what they saved.
+  const hasSaved = useRef(false)
   useEffect(() => {
-    if (fetchedDashboard) {
-      setDashboard(fetchedDashboard)
-    }
+    if (!fetchedDashboard) return
+    const isAnother = (d: Dashboard) => d.id !== fetchedDashboard.id
+    if (hasSaved.current && !isAnother(dashboard)) return
+    setDashboard((d) =>
+      isAnother(d)
+        ? fetchedDashboard
+        : {
+            ...fetchedDashboard,
+            ...pickBy(
+              d,
+              (value, key) =>
+                !isEqual(value, savedDashboard[key as keyof Dashboard])
+            ),
+          }
+    )
+    setSavedDashboard(fetchedDashboard)
   }, [fetchedDashboard])
 
   const updateItems = (newItems: DashboardItem[]) =>
@@ -95,6 +116,52 @@ export function DashboardPage(props: {
 
   const [editMode, setEditMode] = useState(editByDefault)
   useWarnUnsavedChanges(editMode)
+
+  const [saving, setSaving] = useState(false)
+  const save = async () => {
+    setSaving(true)
+    try {
+      const data = await updateDashboard({
+        dashboardId: dashboard.id,
+        title: dashboard.title,
+        items: dashboard.items,
+        topics: dashboard.topics,
+      })
+      hasSaved.current = true
+      setEditMode(false)
+      // Don't pull the user back if they went to another page meanwhile
+      if (window.location.pathname !== pathName) return
+      if (data?.updateDashboard) {
+        const updated = convertDashboardSqltoTS(
+          data.updateDashboard
+        ) as Dashboard
+        setDashboard(updated)
+        setSavedDashboard(updated)
+      }
+      router.replace(pathName)
+    } catch (e) {
+      console.error('error saving dashboard', e)
+      toast.error(e instanceof Error ? e.message : 'Error saving dashboard')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const [deleting, setDeleting] = useState(false)
+  const deleteAsSpam = async () => {
+    setDeleting(true)
+    try {
+      await deleteDashboard({ dashboardId: dashboard.id })
+      setEditMode(false)
+      if (window.location.pathname !== pathName) return
+      router.replace(pathName.split('?')[0])
+    } catch (e) {
+      console.error('error deleting dashboard', e)
+      toast.error(e instanceof Error ? e.message : 'Error deleting dashboard')
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   return (
     <>
@@ -126,7 +193,12 @@ export function DashboardPage(props: {
         </>
       )}
 
-      <Col className={clsx('w-full px-1 sm:px-2', className)}>
+      <Col
+        className={clsx('w-full px-1 sm:px-2', className)}
+        // Anything changed while saving would be lost when the answer comes.
+        // Spread because the installed React types predate `inert`.
+        {...{ inert: saving || deleting }}
+      >
         <div className="my-2 sm:mt-4 lg:mt-0">
           {editMode ? (
             <InputWithLimit
@@ -178,11 +250,8 @@ export function DashboardPage(props: {
               <Button
                 color="purple"
                 className="mr-auto"
-                onClick={() => {
-                  deleteDashboard({ dashboardId: dashboard.id })
-                  setEditMode(false)
-                  router.replace(pathName.split('?')[0])
-                }}
+                loading={deleting}
+                onClick={deleteAsSpam}
               >
                 <ModActionBadge className="mr-1" />
                 Delete (mark as spam)
@@ -190,34 +259,16 @@ export function DashboardPage(props: {
             )}
             <Button
               color="gray"
+              disabled={saving}
               onClick={() => {
-                // reset to original state
-                setDashboard(fetchedDashboard || initialDashboard)
+                setDashboard(savedDashboard)
                 setEditMode(false)
                 router.replace(pathName.split('?')[0])
               }}
             >
               Cancel
             </Button>
-            <Button
-              disabled={!isValid}
-              onClick={() => {
-                updateDashboard({
-                  dashboardId: dashboard.id,
-                  title: dashboard.title,
-                  items: dashboard.items,
-                  topics: dashboard.topics,
-                }).then((data) => {
-                  if (data?.updateDashboard) {
-                    setDashboard(
-                      convertDashboardSqltoTS(data.updateDashboard) as any
-                    )
-                  }
-                })
-                setEditMode(false)
-                router.replace(pathName.split('?')[0])
-              }}
-            >
+            <Button disabled={!isValid} loading={saving} onClick={save}>
               Save
             </Button>
           </Row>

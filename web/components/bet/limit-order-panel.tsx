@@ -12,11 +12,19 @@ import {
   MarketContract,
   MultiContract,
 } from 'common/contract'
+import { readableTextColor } from 'common/sports-team-colors'
 import { showsSideProbability, versusSide, versusSideProb } from 'common/versus'
 import { TRADE_TERM } from 'common/envs/constants'
 import { CandidateBet } from 'common/new-bet'
-import { getPseudoProbability } from 'common/pseudo-numeric'
-import { formatOutcomeLabel, formatPercent } from 'common/util/format'
+import {
+  getFormattedMappedValue,
+  getPseudoProbability,
+} from 'common/pseudo-numeric'
+import {
+  formatOutcomeLabel,
+  formatPercent,
+  formatWithToken,
+} from 'common/util/format'
 import { removeUndefinedProps } from 'common/util/object'
 import { MINUTE_MS } from 'common/util/time'
 import { EXPIRATION_OPTIONS } from 'web/components/bet/order-expiration-options'
@@ -26,7 +34,10 @@ import { useEffect, useId, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { LuShare } from 'react-icons/lu'
 import { Input } from 'web/components/widgets/input'
-import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
+import {
+  getPersistentLocalState,
+  usePersistentLocalState,
+} from 'web/hooks/use-persistent-local-state'
 import { api } from 'web/lib/api/api'
 import { firebaseLogin, User } from 'web/lib/firebase/users'
 import { track, withTracking } from 'web/lib/service/analytics'
@@ -38,6 +49,7 @@ import { BinaryOutcomeLabel, PseudoNumericOutcomeLabel } from '../outcome-label'
 import { AmountInput, BuyAmountInput } from '../widgets/amount-input'
 import DropdownMenu from '../widgets/dropdown-menu'
 import { InfoTooltip } from '../widgets/info-tooltip'
+import { LiveRegion } from '../widgets/live-region'
 import { ProbabilitySlider } from '../widgets/probability-input'
 import { SliderColor } from '../widgets/slider'
 import { MoneyDisplay } from './money-display'
@@ -46,6 +58,29 @@ import { ShareBetModal } from './share-bet'
 const expirationOptions = EXPIRATION_OPTIONS
 
 const WAIT_TO_DISMISS = 3000
+
+const NOTHING_FILLED = 'Nothing filled, order expired'
+
+// What became of an order when it was placed. `price` is that of the side
+// being bought.
+const describePlacedOrder = (
+  contract: MarketContract,
+  order: LimitBet,
+  price: number
+) => {
+  const { amount, orderAmount, isFilled, createdTime, expiresAt } = order
+  const token = contract.token === 'CASH' ? 'CASH' : 'M$'
+  const filled = formatWithToken({ amount, token })
+  if (isFilled) return 'Order filled'
+  if (expiresAt && expiresAt - createdTime <= 1000)
+    return amount > 0 ? `${filled} filled, the rest expired` : NOTHING_FILLED
+  const waiting = `waiting at ${getFormattedMappedValue(contract, price)}`
+  // Mana is shown rounded down. Without this the two parts can miss 1.
+  const shown = token === 'CASH' ? amount : Math.floor(amount)
+  if (shown <= 0) return `Order placed, ${waiting}`
+  const rest = formatWithToken({ amount: orderAmount - shown, token })
+  return `${filled} filled, ${rest} ${waiting}`
+}
 
 export default function LimitOrderPanel(props: {
   contract: MarketContract
@@ -73,6 +108,8 @@ export default function LimitOrderPanel(props: {
   expiration?: number
   prefillTimestamp?: number
   compact?: boolean
+  onAmountChange?: (amount: number | undefined) => void
+  inputRef?: React.MutableRefObject<any>
 }) {
   const {
     contract,
@@ -87,6 +124,8 @@ export default function LimitOrderPanel(props: {
     pseudonym,
     expiration,
     compact = false,
+    onAmountChange,
+    inputRef,
   } = props
   const limitProbInputId = useId()
   const { pseudonymColor } = pseudonym?.[outcome as 'YES' | 'NO'] ?? {}
@@ -109,6 +148,7 @@ export default function LimitOrderPanel(props: {
   const [betAmount, setBetAmount] = useState<number | undefined>(
     props.betAmount
   )
+  useEffect(() => onAmountChange?.(betAmount), [betAmount])
   const [error, setError] = useState<string | undefined>()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const betDeps = useRef<LimitBet[]>()
@@ -122,8 +162,18 @@ export default function LimitOrderPanel(props: {
   const [expirationHoursMinutes, setExpirationHoursMinutes] =
     usePersistentLocalState<string>(initTime, 'limit-order-expiration-time')
 
-  const [selectedExpiration, setSelectedExpiration] =
-    usePersistentLocalState<number>(0, 'limit-order-expiration')
+  // The expiry of an order pressed in the order book used to be saved here too,
+  // so a 1 ("Expires immediately") may not be what the user picked.
+  const oldExpiration = getPersistentLocalState('limit-order-expiration')
+  const [pickedExpiration, setPickedExpiration] =
+    usePersistentLocalState<number>(
+      oldExpiration === 1 ? 0 : oldExpiration ?? 0,
+      'limit-order-picked-expiration'
+    )
+  // The expiry that came with an order you pressed or copied. Not saved: it is
+  // meant for that order only.
+  const [filledInExpiration, setFilledInExpiration] = useState<number>()
+  const selectedExpiration = filledInExpiration ?? pickedExpiration
 
   const [isSharing, setIsSharing] = useState(false)
   const [lastBetDetails, setLastBetDetails] = useState<Bet | null>(null)
@@ -141,18 +191,12 @@ export default function LimitOrderPanel(props: {
   })
 
   useEffect(() => {
-    if (expiration === 0) {
-      setSelectedExpiration(0)
-    } else if (expiration) {
-      const matchingOption = expirationOptions.find(
-        (option) => option.value === expiration && option.value !== -1
-      )
-      if (matchingOption) {
-        setSelectedExpiration(matchingOption.value)
-      }
-    }
+    const matchingOption = expirationOptions.find(
+      (option) => option.value === expiration && option.value !== -1
+    )
+    setFilledInExpiration(matchingOption?.value)
     // Include prefillTimestamp so clicking the same order again resets expiration
-  }, [expiration, setSelectedExpiration, props.prefillTimestamp])
+  }, [expiration, props.prefillTimestamp])
 
   const addCustomExpiration = selectedExpiration === -1
   const expiresAt = addCustomExpiration
@@ -225,7 +269,8 @@ export default function LimitOrderPanel(props: {
                 contract.max,
                 contract.isLogScale
               )
-            : limitProbInt / 100,
+            : // The server only takes whole percents.
+              Math.round(limitProbInt) / 100,
           0.001,
           0.999
         )
@@ -334,7 +379,9 @@ export default function LimitOrderPanel(props: {
         token: contract.token,
       })
       setLastBetDetails(fullBet)
+      setFilledInExpiration(undefined)
       setIsSharing(false)
+      setBetAmount(undefined)
       setTimeout(() => {
         callOnBuySuccess()
       }, WAIT_TO_DISMISS)
@@ -384,11 +431,32 @@ export default function LimitOrderPanel(props: {
   }
   const returnPercent = formatPercent(currentReturn)
 
+  const placedOrder =
+    lastBetDetails && !isSubmitting
+      ? describePlacedOrder(
+          contract,
+          lastBetDetails as LimitBet,
+          showsSideProb
+            ? versusSideProb(
+                lastBetDetails.outcome,
+                lastBetDetails.limitProb ?? 0
+              )
+            : lastBetDetails.limitProb ?? 0
+        )
+      : undefined
+
   const hideYesNo = isBinaryMC || !!pseudonym
+  // The button's colour on a versus market.
+  const answerColor = compact
+    ? undefined
+    : binaryMCColors?.[outcome == 'YES' ? 0 : 1]
 
   const expirationItems = expirationOptions.map((option) => ({
     name: option.label,
-    onClick: () => setSelectedExpiration(option.value),
+    onClick: () => {
+      setFilledInExpiration(undefined)
+      setPickedExpiration(option.value)
+    },
   }))
 
   return (
@@ -405,6 +473,7 @@ export default function LimitOrderPanel(props: {
           error={error}
           setError={setError}
           disabled={isSubmitting}
+          inputRef={inputRef}
           showSlider
           token={isCashContract ? 'CASH' : 'M$'}
           sliderColor={pseudonymColor}
@@ -431,6 +500,11 @@ export default function LimitOrderPanel(props: {
                 const val =
                   e.target.value === '' ? undefined : Number(e.target.value)
                 setLimitProbIntClamped(val)
+              }}
+              // Not while you type: 42.5 would be 43, and the next key 435.
+              onBlur={() => {
+                if (limitProbInt !== undefined && !isPseudoNumeric)
+                  setLimitProbInt(Math.round(limitProbInt))
               }}
             />
             <Row
@@ -598,6 +672,8 @@ export default function LimitOrderPanel(props: {
                       if (e.key === 'Enter') {
                         handlePayoutEdited()
                       } else if (e.key === 'Escape') {
+                        // Don't also close the dialog this panel can be in.
+                        e.preventDefault()
                         setIsEditingPayout(false)
                       }
                     }}
@@ -653,11 +729,14 @@ export default function LimitOrderPanel(props: {
                   }
                   loading={isSubmitting}
                   className={clsx('flex-1 text-white')}
-                  style={{
-                    backgroundColor: compact
-                      ? undefined
-                      : binaryMCColors?.[outcome == 'YES' ? 0 : 1],
-                  }}
+                  style={
+                    answerColor
+                      ? {
+                          backgroundColor: answerColor,
+                          color: readableTextColor(answerColor),
+                        }
+                      : undefined
+                  }
                   onClick={submitBet}
                 >
                   {isSubmitting ? (
@@ -684,10 +763,16 @@ export default function LimitOrderPanel(props: {
                 </Button>
               </Row>
 
+              <LiveRegion message={placedOrder} />
               {lastBetDetails && (
                 <Row className="bg-canvas-50 border-ink-200 mt-2 items-center justify-between rounded-lg border px-3 py-2">
                   <Row className="items-center gap-2">
-                    <div className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-500/10">
+                    <div
+                      className={clsx(
+                        'flex h-6 w-6 items-center justify-center rounded-full bg-teal-500/10',
+                        placedOrder === NOTHING_FILLED && 'hidden'
+                      )}
+                    >
                       <svg
                         className="h-3.5 w-3.5 text-teal-600"
                         fill="none"
@@ -703,7 +788,7 @@ export default function LimitOrderPanel(props: {
                       </svg>
                     </div>
                     <span className="text-ink-600 text-sm">
-                      {isSubmitting ? 'Placing trade...' : 'Trade placed'}
+                      {isSubmitting ? 'Placing trade...' : placedOrder}
                     </span>
                   </Row>
                   <button

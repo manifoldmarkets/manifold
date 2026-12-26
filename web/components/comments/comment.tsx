@@ -202,7 +202,7 @@ export const FeedComment = memo(function FeedComment(props: {
           />
 
           <HideableContent comment={comment} blockedUserIds={blockedUserIds} />
-          <Row>
+          <Row className="flex-wrap">
             {children}
             <CommentActions
               playContract={playContract}
@@ -296,7 +296,7 @@ export const ParentFeedComment = memo(function ParentFeedComment(props: {
         contractId: playContract.id,
         commentId: comment.id,
       } as CommentView),
-    false
+    true
   )
 
   // Don't render deleted comments at all

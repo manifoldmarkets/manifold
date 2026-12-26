@@ -70,6 +70,7 @@ function BetTooltipContent(props: {
   const answerFromContract = getAnswerFromContract(contract, answerId)
   const { answer: fetchedAnswer } = useAnswer(answerId)
   const answer = answerFromContract ?? fetchedAnswer
+  const versusAnswer = versusSide(contract, bet)?.answer
   const isLimitOrder = isNormalLimitOrder(bet)
   const isOrderSale = (bet.orderAmount ?? 0) < 0
   const isAmountSale = bet.amount < 0
@@ -142,20 +143,34 @@ function BetTooltipContent(props: {
         <div>
           Order: {isOrderSale ? 'Sell ' : ''}
           {formatAmount(Math.abs(bet.orderAmount))}{' '}
-          <OutcomeLabel
-            pseudonym={getPseudonym(contract)}
-            outcome={bet.outcome}
-            answer={answer}
-            contract={contract}
-            truncate="short"
-          />
+          {/* Uncoloured: the tooltip is dark in light mode and light in dark
+              mode, the opposite of the page the colours are adjusted for. */}
+          {versusAnswer ? (
+            versusAnswer.text
+          ) : (
+            <span className="[&_span]:text-inherit">
+              <OutcomeLabel
+                outcome={bet.outcome}
+                answer={answer}
+                contract={contract}
+                truncate="short"
+              />
+            </span>
+          )}
         </div>
       )}
       <div>
         {amountLabel}: {formatAmount(Math.abs(bet.amount))}
       </div>
       {bet.limitProb !== undefined && (
-        <div>Limit: {formatPercent(bet.limitProb)}</div>
+        <div>
+          Limit:{' '}
+          {formatPercent(
+            versusAnswer
+              ? versusSideProb(bet.outcome, bet.limitProb)
+              : bet.limitProb
+          )}
+        </div>
       )}
       <div>
         {isLimitOrder ? 'Shares filled' : 'Shares'}:{' '}
@@ -583,7 +598,7 @@ export const FeedReplyBet = memo(function FeedReplyBet(props: {
           )
         )}
         {showBets && (
-          <Modal open={showBets} setOpen={setShowBets}>
+          <Modal ariaLabel="Trades" open={showBets} setOpen={setShowBets}>
             <Col className={MODAL_CLASS}>
               {bets.map((bet) => (
                 <FeedBet
@@ -830,6 +845,7 @@ function BetActions(props: {
       )}
       <Tooltip text="Share" placement="top">
         <button
+          aria-label="Share"
           className="text-ink-400 hover:text-ink-600 hover:bg-ink-100 rounded-md p-1.5 transition-colors"
           onClick={() => setIsSharing(true)}
         >
@@ -839,6 +855,7 @@ function BetActions(props: {
       {onReply && (
         <Tooltip text={`Reply to this ${TRADE_TERM}`} placement="top">
           <button
+            aria-label={`Reply to this ${TRADE_TERM}`}
             className="text-ink-400 hover:text-ink-600 hover:bg-ink-100 rounded-md p-1.5 transition-colors"
             onClick={() => {
               onReply(bet)
@@ -929,6 +946,7 @@ function BetActionsWithGraph(props: {
     <Row className="shrink-0 items-center gap-0.5 sm:gap-1">
       <Tooltip text="Graph trades" placement="top">
         <button
+          aria-label="Graph trades"
           className="text-ink-400 hover:text-primary-600 hover:bg-primary-100 disabled:text-ink-300 rounded-md p-1.5 transition-colors disabled:cursor-not-allowed"
           onClick={handleGraphTrades}
           disabled={!bettor}
@@ -938,6 +956,7 @@ function BetActionsWithGraph(props: {
       </Tooltip>
       <Tooltip text="Share" placement="top">
         <button
+          aria-label="Share"
           className="text-ink-400 hover:text-ink-600 hover:bg-ink-100 rounded-md p-1.5 transition-colors"
           onClick={() => setIsSharing(true)}
         >
@@ -947,6 +966,7 @@ function BetActionsWithGraph(props: {
       {onReply && (
         <Tooltip text={`Reply to this ${TRADE_TERM}`} placement="top">
           <button
+            aria-label={`Reply to this ${TRADE_TERM}`}
             className="text-ink-400 hover:text-ink-600 hover:bg-ink-100 rounded-md p-1.5 transition-colors"
             onClick={() => {
               onReply(bet)

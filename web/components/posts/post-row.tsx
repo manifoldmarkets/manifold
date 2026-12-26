@@ -35,7 +35,7 @@ export function PostRow(props: {
         href={`/post/${post.slug}`} // Assuming undefined for username for now
         onClick={onClick}
         className={clsx(
-          'flex w-full flex-col p-2 text-base outline-none transition-colors sm:rounded-md',
+          'flex w-full flex-col p-2 text-base transition-colors focus-visible:-outline-offset-2 sm:rounded-md',
           highlighted
             ? 'bg-primary-100'
             : 'hover:bg-primary-100 focus-visible:bg-primary-100 active:bg-primary-100'

@@ -41,10 +41,11 @@ import { User } from 'common/user'
 import { buildArray } from 'common/util/array'
 import { floatingEqual } from 'common/util/math'
 import { searchInAny } from 'common/util/parse'
+import { maybePluralize } from 'common/util/format'
 import { debounce, groupBy, sumBy } from 'lodash'
+import dynamic, { type DynamicOptionsLoadingProps } from 'next/dynamic'
 import Link from 'next/link'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CirclePicker } from 'react-color'
 import toast from 'react-hot-toast'
 import { Button, buttonClass } from 'web/components/buttons/button'
 import {
@@ -315,7 +316,8 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
             {moreCount > 0 &&
               (query ? (
                 <div className="text-ink-600 pb-4 text-center">
-                  {moreCount} answers hidden by search
+                  {moreCount} {maybePluralize('answer', moreCount)} hidden by
+                  search
                 </div>
               ) : (
                 <Button
@@ -397,6 +399,28 @@ const AnswerRow = memo(function AnswerRow(props: {
   )
 })
 
+// Only answer editors ever open this, so it is downloaded on first use.
+const CirclePicker = dynamic(
+  () => import('react-color').then((m) => m.CirclePicker),
+  { loading: CirclePickerLoading }
+)
+
+// Same size as the picker, so the menu doesn't change shape when it arrives.
+function CirclePickerLoading({ error, pastDelay }: DynamicOptionsLoadingProps) {
+  return (
+    <div className="-mb-3.5 -mr-3.5 h-[126px] w-[252px] pr-3.5">
+      {error ? (
+        <p className="text-ink-600 text-sm">
+          The color choices failed to load. You can still type a color code
+          below, or refresh the page to try again.
+        </p>
+      ) : (
+        pastDelay && <LoadingIndicator className="h-full" size="md" />
+      )}
+    </div>
+  )
+}
+
 export const EditAnswerModal = (props: {
   open: boolean
   setOpen: (show: boolean) => void
@@ -460,7 +484,7 @@ export const EditAnswerModal = (props: {
   }
 
   return (
-    <Modal open={open} setOpen={setOpen}>
+    <Modal ariaLabel="Edit answer" open={open} setOpen={setOpen}>
       <Col className={clsx('bg-canvas-50 gap-2 rounded-md p-4')}>
         <span className={'font-semibold'}>Title</span>
         <Row className={'gap-1'}>
@@ -484,6 +508,8 @@ export const EditAnswerModal = (props: {
           buttonClass={clsx(buttonClass('sm', 'gray-outline'), 'h-full')}
           buttonContent={() => (
             <div
+              role="img"
+              aria-label="Color"
               className="h-5 w-5 rounded-full"
               style={{ background: color }}
             />
@@ -535,6 +561,7 @@ export function SimpleAnswerBars(props: {
   // Per-answer color overrides by answer id, for pages that color answers by
   // meaning (e.g. party). Answers not listed keep their usual color.
   answerColors?: Record<string, string>
+  seeMoreTarget?: '_blank'
 }) {
   const {
     contract,
@@ -542,6 +569,7 @@ export function SimpleAnswerBars(props: {
     barColor,
     feedReason,
     answerColors,
+    seeMoreTarget,
   } = props
 
   const shouldAnswersSumToOne = getShouldAnswersSumToOne(contract)
@@ -583,6 +611,7 @@ export function SimpleAnswerBars(props: {
               <Link
                 className="text-ink-500 hover:text-primary-500 text-sm"
                 href={contractPath(contract)}
+                target={seeMoreTarget}
               >
                 See {moreCount} more {moreCount === 1 ? 'answer' : 'answers'}{' '}
                 <ArrowRightIcon className="inline h-4 w-4" />
@@ -803,6 +832,7 @@ export function AnswerComponent(props: {
               feedReason={feedReason}
             />
             <DropdownMenu
+              ariaLabel="Answer options"
               closeOnClick
               buttonContent={
                 <DotsVerticalIcon className="h-5 w-5" aria-hidden />
@@ -898,7 +928,7 @@ function AnswerOrdersButton(props: {
       <button className={buttonClassName} onClick={() => setOpen(true)}>
         Your Orders
       </button>
-      <Modal open={open} setOpen={setOpen} size="sm">
+      <Modal ariaLabel="Your Orders" open={open} setOpen={setOpen} size="sm">
         <Col className={clsx(MODAL_CLASS, SCROLLABLE_MODAL_CLASS)}>
           <YourOrders
             contract={contract}

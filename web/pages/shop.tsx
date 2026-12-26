@@ -47,6 +47,7 @@ import {
   getMaxStreakFreezes,
 } from 'common/supporter-config'
 import clsx from 'clsx'
+import Image from 'next/image'
 import Link from 'next/link'
 import Router from 'next/router'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -1135,6 +1136,11 @@ function MerchSection(props: {
   )
 }
 
+// The width of a merch photo in MerchSection's grid of three, two or one
+// columns.
+const MERCH_PHOTO_SIZES =
+  '(min-width: 1024px) 185px, (min-width: 768px) 310px, (min-width: 360px) calc(50vw - 74px), calc(100vw - 82px)'
+
 function MerchItemCard(props: {
   item: ShopItem
   user: User | null | undefined
@@ -1195,6 +1201,9 @@ function MerchItemCard(props: {
   const [currentImageIndex, setCurrentImageIndex] = useState(
     item.defaultImageIndex ?? 0
   )
+  // Once a photo of this item has loaded, fetch the ones beside it, so they're
+  // ready before anyone swipes to them.
+  const [photoLoaded, setPhotoLoaded] = useState(false)
   const [showPurchaseModal, setShowPurchaseModal] = useState(false)
   const [shippingCheckout, setShippingCheckout] = useState<{
     quotedItemPrice?: number
@@ -1531,10 +1540,15 @@ function MerchItemCard(props: {
                   }}
                 >
                   {padded.map((img, idx) => (
-                    <img
+                    <Image
                       key={idx}
                       src={img.url}
                       alt={`${item.name} - ${img.label}`}
+                      width={1000}
+                      height={1000}
+                      sizes={MERCH_PHOTO_SIZES}
+                      loading={photoLoaded ? 'eager' : 'lazy'}
+                      onLoad={() => setPhotoLoaded(true)}
                       className="h-full object-contain p-2"
                       style={{
                         width: `${100 / padded.length}%`,
@@ -1555,6 +1569,8 @@ function MerchItemCard(props: {
               {images.map((_, idx) => (
                 <button
                   key={idx}
+                  aria-label={`Image ${idx + 1}`}
+                  aria-pressed={currentImageIndex === idx}
                   onClick={() => setCurrentImageIndex(idx)}
                   className={clsx(
                     'h-2 w-2 rounded-full transition-all',
@@ -1568,6 +1584,7 @@ function MerchItemCard(props: {
             {images.length > 1 && (
               <>
                 <button
+                  aria-label="Previous image"
                   onClick={() =>
                     setCurrentImageIndex((i) =>
                       i === 0 ? images.length - 1 : i - 1
@@ -1578,6 +1595,7 @@ function MerchItemCard(props: {
                   <ChevronLeftIcon className="h-4 w-4" />
                 </button>
                 <button
+                  aria-label="Next image"
                   onClick={() =>
                     setCurrentImageIndex((i) =>
                       i === images.length - 1 ? 0 : i + 1
@@ -1732,7 +1750,7 @@ function MerchItemCard(props: {
         }
       >
         <Col className="bg-canvas-0 gap-4 rounded-md p-6">
-          <div className="text-lg font-semibold">Confirm Purchase</div>
+          <h2 className="text-lg font-semibold">Confirm Purchase</h2>
           <p className="text-ink-600">
             You're ordering: <strong>{item.name}</strong>
             {!singleVariant && <> (Size: {selectedSize})</>}
@@ -1842,7 +1860,7 @@ function MerchItemCard(props: {
         }
       >
         <Col className="bg-canvas-0 gap-4 rounded-md p-6">
-          <div className="text-lg font-semibold">Shipping Address</div>
+          <h2 className="text-lg font-semibold">Shipping Address</h2>
           <p className="text-ink-500 text-sm">
             Enter your shipping details. This info is sent directly to our
             fulfillment partner and not stored by Manifold.
@@ -2088,7 +2106,7 @@ function MerchItemCard(props: {
         }
       >
         <Col className="bg-canvas-0 gap-4 rounded-md p-6">
-          <div className="text-lg font-semibold">Confirm Your Order</div>
+          <h2 className="text-lg font-semibold">Confirm Your Order</h2>
           <Col className="bg-canvas-50 gap-3 rounded-lg p-4 text-sm">
             <Row className="justify-between">
               <span className="text-ink-500">Item:</span>
@@ -3707,6 +3725,7 @@ function RedCapStylePreview(props: {
     <div className="bg-canvas-50 flex flex-col items-center justify-center gap-2 rounded-lg p-4 transition-colors duration-200 group-hover:bg-indigo-50 dark:group-hover:bg-indigo-950/50">
       <Row className="w-full items-center">
         <button
+          aria-label="Previous option"
           onClick={cyclePrev}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-start py-2 pl-1"
         >
@@ -3736,6 +3755,7 @@ function RedCapStylePreview(props: {
           </div>
         </div>
         <button
+          aria-label="Next option"
           onClick={cycleNext}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-end py-2 pr-1"
         >
@@ -3800,6 +3820,7 @@ function BlueCapStylePreview(props: {
     <div className="bg-canvas-50 flex flex-col items-center justify-center gap-2 rounded-lg p-4 transition-colors duration-200 group-hover:bg-indigo-50 dark:group-hover:bg-indigo-950/50">
       <Row className="w-full items-center">
         <button
+          aria-label="Previous option"
           onClick={cyclePrev}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-start py-2 pl-1"
         >
@@ -3829,6 +3850,7 @@ function BlueCapStylePreview(props: {
           </div>
         </div>
         <button
+          aria-label="Next option"
           onClick={cycleNext}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-end py-2 pr-1"
         >
@@ -3893,6 +3915,7 @@ function GreenCapStylePreview(props: {
     <div className="bg-canvas-50 flex flex-col items-center justify-center gap-2 rounded-lg p-4 transition-colors duration-200 group-hover:bg-indigo-50 dark:group-hover:bg-indigo-950/50">
       <Row className="w-full items-center">
         <button
+          aria-label="Previous option"
           onClick={cyclePrev}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-start py-2 pl-1"
         >
@@ -3922,6 +3945,7 @@ function GreenCapStylePreview(props: {
           </div>
         </div>
         <button
+          aria-label="Next option"
           onClick={cycleNext}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-end py-2 pr-1"
         >
@@ -3986,6 +4010,7 @@ function BlackCapStylePreview(props: {
     <div className="bg-canvas-50 flex flex-col items-center justify-center gap-2 rounded-lg p-4 transition-colors duration-200 group-hover:bg-indigo-50 dark:group-hover:bg-indigo-950/50">
       <Row className="w-full items-center">
         <button
+          aria-label="Previous option"
           onClick={cyclePrev}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-start py-2 pl-1"
         >
@@ -4015,6 +4040,7 @@ function BlackCapStylePreview(props: {
           </div>
         </div>
         <button
+          aria-label="Next option"
           onClick={cycleNext}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-end py-2 pr-1"
         >
@@ -4200,6 +4226,7 @@ function CatEarsStylePreview(props: {
     <div className="bg-canvas-50 flex flex-col items-center justify-center gap-2 rounded-lg p-4 transition-colors duration-200 group-hover:bg-indigo-50 dark:group-hover:bg-indigo-950/50">
       <Row className="w-full items-center">
         <button
+          aria-label="Previous option"
           onClick={cyclePrev}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-start py-2 pl-1"
         >
@@ -4280,6 +4307,7 @@ function CatEarsStylePreview(props: {
           />
         </div>
         <button
+          aria-label="Next option"
           onClick={cycleNext}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-end py-2 pr-1"
         >
@@ -4340,6 +4368,7 @@ function CrownPreview(props: {
     <div className="bg-canvas-50 flex flex-col items-center justify-center gap-2 rounded-lg p-4 transition-colors duration-200 group-hover:bg-indigo-50 dark:group-hover:bg-indigo-950/50">
       <Row className="w-full items-center">
         <button
+          aria-label="Previous option"
           onClick={cyclePrev}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-start py-2 pl-1"
         >
@@ -4362,6 +4391,7 @@ function CrownPreview(props: {
           </div>
         </div>
         <button
+          aria-label="Next option"
           onClick={cycleNext}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-end py-2 pr-1"
         >
@@ -5326,6 +5356,7 @@ function CustomYesButtonPreview(props: {
       <span className="text-ink-500 text-xs">Your YES button becomes:</span>
       <Row className="w-full items-center">
         <button
+          aria-label="Previous option"
           onClick={cyclePrev}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-start py-2 pl-1"
         >
@@ -5341,6 +5372,7 @@ function CustomYesButtonPreview(props: {
           </Button>
         </div>
         <button
+          aria-label="Next option"
           onClick={cycleNext}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-end py-2 pr-1"
         >
@@ -5392,6 +5424,7 @@ function CustomNoButtonPreview(props: {
       <span className="text-ink-500 text-xs">Your NO button becomes:</span>
       <Row className="w-full items-center">
         <button
+          aria-label="Previous option"
           onClick={cyclePrev}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-start py-2 pl-1"
         >
@@ -5407,6 +5440,7 @@ function CustomNoButtonPreview(props: {
           </Button>
         </div>
         <button
+          aria-label="Next option"
           onClick={cycleNext}
           className="text-ink-400 hover:text-ink-600 flex flex-1 items-center justify-end py-2 pr-1"
         >
@@ -6165,7 +6199,7 @@ function ShopItemCard(props: {
 
       <Modal open={confirmation.open} setOpen={confirmation.close}>
         <Col className="bg-canvas-0 gap-4 rounded-md p-6">
-          <div className="text-lg font-semibold">Confirm Purchase</div>
+          <h2 className="text-lg font-semibold">Confirm Purchase</h2>
           <p className="text-ink-600">
             {confirmation.repriced ? (
               <>

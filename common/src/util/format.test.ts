@@ -1,5 +1,48 @@
 import { ENV_CONFIG } from '../envs/constants'
-import { formatMoneyPrecise } from './format'
+import {
+  formatLargeNumber,
+  formatMoneyPrecise,
+  formatMoneyShort,
+  shortFormatNumber,
+} from './format'
+import { shortenNumber } from './formatNumber'
+
+describe('numbers that round up to the next suffix', () => {
+  it.each([
+    [994_999, '990k'],
+    [995_000, '1m'],
+    [999_999, '1m'],
+    [1_000_000, '1m'],
+    [999_999_999, '1b'],
+    [-999_999, '-1m'],
+    // The largest suffix has nothing to carry into.
+    [999.9e15, '1000q'],
+  ])('shows %d as %s', (num, expected) => {
+    expect(shortFormatNumber(num)).toBe(expected)
+    expect(formatLargeNumber(num)).toBe(expected)
+  })
+
+  it('carries at the precision asked for', () => {
+    expect(formatLargeNumber(999_499, 3)).toBe('999k')
+    expect(formatLargeNumber(999_500, 3)).toBe('1m')
+  })
+
+  it('reaches money amounts', () => {
+    expect(formatMoneyShort(999_999)).toBe(`${ENV_CONFIG.moneyMoniker}1m`)
+  })
+
+  it.each([
+    [9_949, '9.9k'],
+    [9_950, '10k'],
+    [999_449, '999k'],
+    [999_450, '1.0M'],
+    [999_449_999, '999M'],
+    [999_450_000, '1.0B'],
+    [999_450_000_000, '1.0T'],
+  ])('shortens %d to %s', (num, expected) => {
+    expect(shortenNumber(num)).toBe(expected)
+  })
+})
 
 describe('formatMoneyPrecise', () => {
   const mana = ENV_CONFIG.moneyMoniker

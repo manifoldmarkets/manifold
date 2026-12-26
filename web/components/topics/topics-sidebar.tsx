@@ -2,6 +2,7 @@ import { XIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import Link from 'next/link'
 import { useState } from 'react'
+import toast from 'react-hot-toast'
 import { BsPeopleFill } from 'react-icons/bs'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { LiteGroup, groupPath } from 'common/group'
@@ -29,38 +30,47 @@ export const TopicsSidebar = (props: {
   const [above, setAbove] = useState(props.above)
   const [below, setBelow] = useState(props.below)
 
-  const onAddAbove = (topic: LiteGroup) => {
-    setAbove([...above, topic])
-    api('group/by-id/:topId/group/:bottomId', {
-      topId: topic.id,
-      bottomId: props.topicId,
+  const save = (
+    link: { topId: string; bottomId: string; remove?: boolean },
+    undo: () => void
+  ) =>
+    api('group/by-id/:topId/group/:bottomId', link).catch((e) => {
+      console.error(e)
+      toast.error("Couldn't save the change. Try again?")
+      undo()
     })
+
+  const without = (topic: LiteGroup) => (topics: LiteGroup[]) =>
+    topics.filter((t) => t.id !== topic.id)
+  const withTopic = (topic: LiteGroup) => (topics: LiteGroup[]) =>
+    [...topics, topic]
+
+  const onAddAbove = (topic: LiteGroup) => {
+    setAbove(withTopic(topic))
+    save({ topId: topic.id, bottomId: props.topicId }, () =>
+      setAbove(without(topic))
+    )
   }
 
   const onRemoveAbove = (topic: LiteGroup) => {
-    setAbove(above.filter((g) => g.id !== topic.id))
-    api('group/by-id/:topId/group/:bottomId', {
-      topId: topic.id,
-      bottomId: props.topicId,
-      remove: true,
-    })
+    setAbove(without(topic))
+    save({ topId: topic.id, bottomId: props.topicId, remove: true }, () =>
+      setAbove(withTopic(topic))
+    )
   }
 
   const onAddBelow = (topic: LiteGroup) => {
-    setBelow([...below, topic])
-    api('group/by-id/:topId/group/:bottomId', {
-      topId: props.topicId,
-      bottomId: topic.id,
-    })
+    setBelow(withTopic(topic))
+    save({ topId: props.topicId, bottomId: topic.id }, () =>
+      setBelow(without(topic))
+    )
   }
 
   const onRemoveBelow = (topic: LiteGroup) => {
-    setBelow(below.filter((g) => g.id !== topic.id))
-    api('group/by-id/:topId/group/:bottomId', {
-      topId: props.topicId,
-      bottomId: topic.id,
-      remove: true,
-    })
+    setBelow(without(topic))
+    save({ topId: props.topicId, bottomId: topic.id, remove: true }, () =>
+      setBelow(withTopic(topic))
+    )
   }
 
   const user = useUser()
@@ -97,7 +107,6 @@ export const TopicsSidebar = (props: {
               setSelectedGroup={(group) => onAddAbove(group)}
               placeholder="Add main topic..."
               selectedIds={above.map((g) => g.id)}
-              onCreateTopic={(group) => setAbove((a) => [...a, group])}
               addingToContract={false}
               className="[&_input]:bg-canvas-0 focus:[&_input]:bg-canvas-0 [&_input]:text-sm"
             />
@@ -134,7 +143,6 @@ export const TopicsSidebar = (props: {
               setSelectedGroup={(group) => onAddBelow(group)}
               placeholder="Add subtopic..."
               selectedIds={below.map((g) => g.id)}
-              onCreateTopic={(group) => setBelow((b) => [...b, group])}
               addingToContract={false}
               className="[&_input]:bg-canvas-0 focus:[&_input]:bg-canvas-0 [&_input]:text-sm"
             />
@@ -167,6 +175,7 @@ const TopicRow = (props: {
       {/* Only mods can remove parent/subtopics */}
       {onRemove && (
         <IconButton
+          aria-label={`Remove ${topic.name}`}
           onClick={(e) => {
             e.stopPropagation()
             e.preventDefault()

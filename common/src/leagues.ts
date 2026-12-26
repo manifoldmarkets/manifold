@@ -3,6 +3,7 @@ import { Bet } from './bet'
 import { getProfitMetrics } from './calculate'
 import { Contract } from './contract'
 import { LeagueChangeData } from './notification'
+import { pacificStartOfDayMs } from './streak-snapshot'
 import { Row } from './supabase/utils'
 import { HOUR_MS } from './util/time'
 
@@ -165,8 +166,25 @@ export type League = {
 export const getSeasonMonth = (season: number) => {
   return getApproximateSeasonDates(season).start.toLocaleString('default', {
     month: 'long',
+    timeZone: 'America/Los_Angeles',
   })
 }
+
+// Seasons turn over at midnight Pacific, wherever the reader is. Local Date
+// setters gave other months and hours in other time zones.
+const getPacificMidnight = (monthsAfterStart: number, dayOfMonth: number) =>
+  new Date(
+    pacificStartOfDayMs(
+      new Date(
+        Date.UTC(
+          LEAGUES_START.getUTCFullYear(),
+          LEAGUES_START.getUTCMonth() + monthsAfterStart,
+          dayOfMonth,
+          20 // around noon in Pacific time
+        )
+      )
+    )
+  )
 
 // NOTE: This function calculates approximate dates for display purposes.
 // The ACTUAL season boundaries used for scoring are determined by:
@@ -174,22 +192,15 @@ export const getSeasonMonth = (season: number) => {
 // - End time: Current season's end_time from leagues_season_end_times
 // See getSeasonStartAndEnd() in backend/shared for the authoritative implementation.
 export const getApproximateSeasonDates = (season: number) => {
-  const start = new Date(LEAGUES_START)
-  start.setMonth(start.getMonth() + season - 1)
-
-  const approxEnd = new Date(LEAGUES_START)
-  approxEnd.setMonth(approxEnd.getMonth() + season)
+  const start = getPacificMidnight(season - 1, 1)
   // Add a day, just to be safely after the potential random close time.
-  approxEnd.setDate(approxEnd.getDate() + 1)
+  const approxEnd = getPacificMidnight(season, 2)
 
   return { start, approxEnd }
 }
 
-export const getSeasonCountdownEnd = (season: number) => {
-  const end = new Date(LEAGUES_START)
-  end.setMonth(end.getMonth() + season)
-  return end
-}
+export const getSeasonCountdownEnd = (season: number) =>
+  getPacificMidnight(season, 1)
 
 export type LeagueChangeNotificationData = LeagueChangeData & {
   userId: string

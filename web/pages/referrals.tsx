@@ -4,6 +4,7 @@ import { SEO } from 'web/components/SEO'
 import { useUser } from 'web/hooks/use-user'
 import { Page } from 'web/components/layout/page'
 import { redirectIfLoggedOut } from 'web/lib/firebase/server-auth'
+import { Button } from 'web/components/buttons/button'
 import { CopyLinkRow } from 'web/components/buttons/copy-link-button'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { QRCode } from 'web/components/widgets/qr-code'
@@ -36,12 +37,19 @@ export default function ReferralsPage() {
   const [referredUsers, setReferredUsers] = useState<
     DisplayUser[] | undefined
   >()
+  const [failed, setFailed] = useState(false)
 
-  useEffect(() => {
-    if (user) {
-      getReferrals(user.id).then(setReferredUsers)
-    }
-  }, [user?.id])
+  const loadReferrals = () => {
+    if (!user) return
+    setFailed(false)
+    getReferrals(user.id)
+      .then(setReferredUsers)
+      .catch((e) => {
+        console.error('Failed to load referrals', e)
+        setFailed(true)
+      })
+  }
+  useEffect(loadReferrals, [user?.id])
 
   const { data: earnings } = useAPIGetter(
     'get-referral-earnings',
@@ -170,7 +178,7 @@ export default function ReferralsPage() {
         {/* Pro Tip */}
         <div className="bg-canvas-0 border-ink-200 dark:border-ink-300 rounded-xl border p-4">
           <Row className="items-start gap-3">
-            <div className="bg-ink-100 dark:bg-ink-800 rounded-lg p-2">
+            <div className="bg-ink-100 rounded-lg p-2">
               <LightBulbIcon className="text-primary-600 h-5 w-5" />
             </div>
             <div>
@@ -191,13 +199,20 @@ export default function ReferralsPage() {
               <h2 className="text-lg font-semibold">Your referrals</h2>
             </Row>
             {referredUsers && referredUsers.length > 0 && (
-              <span className="bg-primary-100 text-primary-700 dark:bg-primary-900/50 dark:text-primary-300 rounded-full px-2.5 py-0.5 text-sm font-medium">
+              <span className="bg-primary-100 text-primary-700 rounded-full px-2.5 py-0.5 text-sm font-medium">
                 {referredUsers.length}
               </span>
             )}
           </Row>
 
-          {referredUsers === undefined ? (
+          {failed ? (
+            <Col className="text-ink-600 items-center gap-3 py-8" role="alert">
+              Couldn't load your referrals.
+              <Button size="sm" color="gray-outline" onClick={loadReferrals}>
+                Try again
+              </Button>
+            </Col>
+          ) : referredUsers === undefined ? (
             <Col className="items-center justify-center py-8">
               <LoadingIndicator />
             </Col>
@@ -223,7 +238,7 @@ function HowItWorksStep(props: {
   const { number, title, description } = props
   return (
     <Row className="gap-4">
-      <div className="bg-primary-100 text-primary-700 dark:bg-primary-900/50 dark:text-primary-300 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-sm font-bold">
+      <div className="bg-primary-100 text-primary-700 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-sm font-bold">
         {number}
       </div>
       <div className="pt-0.5">

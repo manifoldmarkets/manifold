@@ -1,5 +1,5 @@
 import { sortBy, sum } from 'lodash'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { XCircleIcon } from '@heroicons/react/solid'
 import { FaSearch } from 'react-icons/fa'
@@ -51,7 +51,11 @@ function ResolutionSearchInput(props: {
       />
       <FaSearch className="text-ink-400 absolute left-2 top-2 h-4 w-4" />
       {query && (
-        <button className="absolute right-2 top-1" onClick={() => setQuery('')}>
+        <button
+          aria-label="Clear search"
+          className="absolute right-2 top-1"
+          onClick={() => setQuery('')}
+        >
           <XCircleIcon className="fill-ink-500 h-6 w-6" />
         </button>
       )}
@@ -472,6 +476,17 @@ export function ResolutionAnswerItem(props: {
   )
 }
 
+// The review step is much shorter than the list of answers it replaces. Bring it
+// into view: the page stays scrolled to where the end of the list was.
+const useReviewInView = (isShowingConfirmation: boolean) => {
+  const reviewRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (isShowingConfirmation)
+      reviewRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [isShowingConfirmation])
+  return reviewRef
+}
+
 export const IndependentAnswersResolvePanel = (props: {
   contract: MultiContract
   onClose: () => void
@@ -487,19 +502,24 @@ export const IndependentAnswersResolvePanel = (props: {
   const sortedAnswers = getSortedIndependentAnswers(contract)
   const [query, setQuery] = useState('')
 
-  // Track resolutions for batch submission
+  // Track resolutions for batch submission. These outlive the panel, so key them
+  // by market: another market would reject this one's answer ids.
   const [selectedResolutions, setSelectedResolutions] =
     usePersistentInMemoryState<{
       [answerId: string]: resolution
-    }>({}, 'selectedResolutions')
+    }>({}, `selectedResolutions-${contract.id}`)
   const [isShowingConfirmation, setIsShowingConfirmation] = useState(false)
+  const reviewRef = useReviewInView(isShowingConfirmation)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const [completedResolutions, setCompletedResolutions] =
-    usePersistentInMemoryState<string[]>([], 'completedResolutions')
+    usePersistentInMemoryState<string[]>(
+      [],
+      `completedResolutions-${contract.id}`
+    )
   const [resolutionProbs, setResolutionProbs] = usePersistentInMemoryState<{
     [answerId: string]: number | undefined
-  }>({}, 'resolutionProbs')
+  }>({}, `resolutionProbs-${contract.id}`)
 
   const handleSelectResolution = (answerId: string, resolution: resolution) => {
     setSelectedResolutions((prev) => ({
@@ -553,7 +573,7 @@ export const IndependentAnswersResolvePanel = (props: {
           continue
         }
         if (outcome === 'MKT') {
-          if (!resolutionProbs[answerId]) {
+          if (resolutionProbs[answerId] === undefined) {
             setError(
               `Please set a probability for ${
                 answers.find((a) => a.id === answerId)?.text
@@ -677,7 +697,7 @@ export const IndependentAnswersResolvePanel = (props: {
 
     return (
       <GradientContainer>
-        <Col className="gap-3">
+        <Col ref={reviewRef} className="scroll-my-16 gap-3">
           <div className="text-lg font-semibold">
             {!isProcessing && !hasCompletedAll && !hasPartiallyCompleted
               ? 'Confirm Resolution'
@@ -732,7 +752,7 @@ export const IndependentAnswersResolvePanel = (props: {
                       >
                         {resolution}
                         {resolution === 'MKT' &&
-                          resolutionProbs[answerId] &&
+                          resolutionProbs[answerId] !== undefined &&
                           ` ${resolutionProbs[answerId]}%`}
                       </div>
 
@@ -868,6 +888,7 @@ export const IndependentAnswersUnresolvePanel = (props: {
   const sortedAnswers = getSortedIndependentAnswers(contract)
   const [selectedAnswerIds, setSelectedAnswerIds] = useState<string[]>([])
   const [isShowingConfirmation, setIsShowingConfirmation] = useState(false)
+  const reviewRef = useReviewInView(isShowingConfirmation)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const [completedAnswerIds, setCompletedAnswerIds] = useState<string[]>([])
@@ -928,7 +949,7 @@ export const IndependentAnswersUnresolvePanel = (props: {
   if (isShowingConfirmation) {
     return (
       <GradientContainer>
-        <Col className="gap-3">
+        <Col ref={reviewRef} className="scroll-my-16 gap-3">
           <div className="text-lg font-semibold">
             {!isSubmitting && !hasCompletedAll && !hasPartiallyCompleted
               ? 'Confirm Unresolution'
@@ -1169,7 +1190,7 @@ function IndependentResolutionAnswerItem(props: {
       onSelectResolution(answer.id, outcome)
 
       // Set default probability if MKT selected
-      if (outcome === 'MKT' && !resolutionProb) {
+      if (outcome === 'MKT' && resolutionProb === undefined) {
         onSetResolutionProb(answer.id, Math.round(prob * 100))
       }
     }
@@ -1223,7 +1244,7 @@ function IndependentResolutionAnswerItem(props: {
             >
               {selectedResolution}
               {selectedResolution === 'MKT' &&
-                resolutionProb &&
+                resolutionProb !== undefined &&
                 ` ${resolutionProb}%`}
             </div>
           ) : null
@@ -1245,9 +1266,13 @@ function IndependentResolutionAnswerItem(props: {
               <AmountInput
                 inputClassName="w-20 h-9"
                 label="%"
-                amount={resolutionProb ? Math.round(resolutionProb) : undefined}
+                amount={
+                  resolutionProb !== undefined
+                    ? Math.round(resolutionProb)
+                    : undefined
+                }
                 onChangeAmount={(value) =>
-                  onSetResolutionProb(answer.id, value ? value : undefined)
+                  onSetResolutionProb(answer.id, value)
                 }
                 disableClearButton
               />

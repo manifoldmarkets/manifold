@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd'
+import { SEO } from 'web/components/SEO'
 import { Modal } from 'web/components/layout/modal'
 import { Page } from 'web/components/layout/page'
 import { Input } from 'web/components/widgets/input'
@@ -200,6 +201,11 @@ export default function TodoPage() {
 
   return (
     <Page trackPageView="todo">
+      <SEO
+        title="Todo"
+        description="Track your tasks on Manifold."
+        url="/todo"
+      />
       <DragDropContext
         onDragEnd={async (result) => {
           console.log('Drag ended:', result)

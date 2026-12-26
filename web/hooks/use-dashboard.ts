@@ -8,9 +8,14 @@ export function useDashboardFromSlug(slug: string) {
   const [dashboard, setDashboard] = useState<Dashboard>()
 
   useEffect(() => {
+    let stale = false
     api('get-dashboard-from-slug', { dashboardSlug: slug }).then((result) => {
-      setDashboard(result as Dashboard)
+      // An answer for the last slug can come after the one for this slug
+      if (!stale) setDashboard(result as Dashboard)
     })
+    return () => {
+      stale = true
+    }
   }, [slug])
 
   return dashboard

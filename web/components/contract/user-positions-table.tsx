@@ -24,8 +24,9 @@ import {
 import { User } from 'common/user'
 import { getVersusAnswers, mergeVersusMetricsByUser } from 'common/versus'
 import { first, orderBy, partition, uniqBy } from 'lodash'
-import { memo, ReactNode, useEffect, useState } from 'react'
+import { memo, ReactNode, useEffect, useRef, useState } from 'react'
 import { FaArrowTrendUp } from 'react-icons/fa6'
+import { Button } from 'web/components/buttons/button'
 import { PillButton } from 'web/components/buttons/pill-button'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
@@ -117,6 +118,8 @@ export const UserPositionsTable = memo(
     )
     const [page, setPage] = useState(0)
     const [loading, setLoading] = useState(false)
+    const [failed, setFailed] = useState(false)
+    const latestRequest = useRef(0)
     const [totalYesPositions, setTotalYesPositions] = useState(0)
     const [totalNoPositions, setTotalNoPositions] = useState(0)
     const [profitCounts, setProfitCounts] = useState({ profit: 0, loss: 0 })
@@ -129,23 +132,17 @@ export const UserPositionsTable = memo(
       answerIdForShares?: string,
       loadMore = false
     ) => {
-      const currentLoading = loading
       const currentHasMore =
         newSortBy === 'profit' ? hasMoreProfit : hasMoreShares
+      if (loadMore && (loading || !currentHasMore)) return
 
-      if (loadMore && (currentLoading || !currentHasMore)) {
-        if (!currentHasMore && !currentLoading) setLoading(false) // If no more, ensure loading is false
-        return
-      }
-      // If a full refresh is requested while loading something else, allow it if it's not for the same sort type or not a loadMore operation.
-      // This condition might need refinement based on desired UX for rapid changes.
-      if (currentLoading && !loadMore && newSortBy !== sortBy) {
-        // Allow if changing sort type
-      } else if (currentLoading) {
-        return
-      }
+      // Picking another answer or sort replaces the request in progress, whose
+      // rows must not count towards the new list.
+      const request = ++latestRequest.current
+      const isStale = () => request !== latestRequest.current
 
       setLoading(true)
+      setFailed(false)
 
       const offsetToUse = loadMore
         ? newSortBy === 'profit'
@@ -165,70 +162,79 @@ export const UserPositionsTable = memo(
           setHasMoreShares(true)
         }
       }
-      let newMetrics: ContractMetric[]
-      let hasMore: boolean
-      let users = versusPositionUsers
-      if (versusAnswers && newSortBy === 'shares' && (!users || !loadMore)) {
-        users = await getVersusPositionUsers(
-          contractId,
-          db,
-          versusAnswers.main.id,
-          versusAnswers.other.id
-        )
-        setVersusPositionUsers(users)
-        setTotalYesPositions(users.yes.length)
-        setTotalNoPositions(users.no.length)
-      }
-      if (newSortBy === 'shares' && versusAnswers && users) {
-        const end = offsetToUse + ROWS_PER_CALL
-        newMetrics = await getVersusPositionMetrics(
-          contractId,
-          db,
-          [versusAnswers.main.id, versusAnswers.other.id],
-          users.yes
-            .slice(offsetToUse, end)
-            .concat(users.no.slice(offsetToUse, end))
-        )
-        hasMore = end < Math.max(users.yes.length, users.no.length)
-      } else {
-        const [rows, counts] = await Promise.all([
-          getOrderedContractMetricRowsForContractId(
+      try {
+        let newMetrics: ContractMetric[]
+        let hasMore: boolean
+        let users = versusPositionUsers
+        if (versusAnswers && newSortBy === 'shares' && (!users || !loadMore)) {
+          users = await getVersusPositionUsers(
             contractId,
             db,
-            newSortBy === 'profit' ? undefined : answerIdForShares,
-            newSortBy,
-            ROWS_PER_CALL,
-            offsetToUse
-          ),
-          newSortBy === 'profit' && !loadMore
-            ? getContractProfitCounts(contractId, db)
-            : undefined,
-        ])
-        if (counts) setProfitCounts(counts)
-        newMetrics = convertContractMetricRows(rows)
-        hasMore = rows.length > 0
-      }
+            versusAnswers.main.id,
+            versusAnswers.other.id
+          )
+          if (isStale()) return
+          setVersusPositionUsers(users)
+          setTotalYesPositions(users.yes.length)
+          setTotalNoPositions(users.no.length)
+        }
+        if (newSortBy === 'shares' && versusAnswers && users) {
+          const end = offsetToUse + ROWS_PER_CALL
+          newMetrics = await getVersusPositionMetrics(
+            contractId,
+            db,
+            [versusAnswers.main.id, versusAnswers.other.id],
+            users.yes
+              .slice(offsetToUse, end)
+              .concat(users.no.slice(offsetToUse, end))
+          )
+          if (isStale()) return
+          hasMore = end < Math.max(users.yes.length, users.no.length)
+        } else {
+          const [rows, counts] = await Promise.all([
+            getOrderedContractMetricRowsForContractId(
+              contractId,
+              db,
+              newSortBy === 'profit' ? undefined : answerIdForShares,
+              newSortBy,
+              ROWS_PER_CALL,
+              offsetToUse
+            ),
+            newSortBy === 'profit' && !loadMore
+              ? getContractProfitCounts(contractId, db)
+              : undefined,
+          ])
+          if (isStale()) return
+          if (counts) setProfitCounts(counts)
+          newMetrics = convertContractMetricRows(rows)
+          hasMore = rows.length > 0
+        }
 
-      if (newSortBy === 'profit') {
-        setContractMetricsOrderedByProfit((prev) =>
-          uniqBy(
-            (loadMore && prev ? prev : []).concat(newMetrics),
-            (cm) => cm.userId + (cm.answerId ?? '') + cm.contractId
+        if (newSortBy === 'profit') {
+          setContractMetricsOrderedByProfit((prev) =>
+            uniqBy(
+              (loadMore && prev ? prev : []).concat(newMetrics),
+              (cm) => cm.userId + (cm.answerId ?? '') + cm.contractId
+            )
           )
-        )
-        setNextProfitOffset(offsetToUse + ROWS_PER_CALL)
-        setHasMoreProfit(hasMore)
-      } else {
-        setContractMetricsOrderedByShares((prev) =>
-          uniqBy(
-            (loadMore && prev ? prev : []).concat(newMetrics),
-            (cm) => cm.userId + (cm.answerId ?? '') + cm.contractId
+          setNextProfitOffset(offsetToUse + ROWS_PER_CALL)
+          setHasMoreProfit(hasMore)
+        } else {
+          setContractMetricsOrderedByShares((prev) =>
+            uniqBy(
+              (loadMore && prev ? prev : []).concat(newMetrics),
+              (cm) => cm.userId + (cm.answerId ?? '') + cm.contractId
+            )
           )
-        )
-        setNextSharesOffset(offsetToUse + ROWS_PER_CALL)
-        setHasMoreShares(hasMore)
+          setNextSharesOffset(offsetToUse + ROWS_PER_CALL)
+          setHasMoreShares(hasMore)
+        }
+      } catch (e) {
+        console.error('Error loading holders', e)
+        if (!isStale()) setFailed(true)
+      } finally {
+        if (!isStale()) setLoading(false)
       }
-      setLoading(false)
     }
 
     useEffect(() => {
@@ -240,12 +246,16 @@ export const UserPositionsTable = memo(
     useEffect(() => {
       // Versus counts come from the same combined ranking as the rows.
       if (!versusAnswers) {
+        let stale = false
         getContractMetricsCount(contractId, db, 'yes', currentAnswerId).then(
-          setTotalYesPositions
+          (count) => !stale && setTotalYesPositions(count)
         )
         getContractMetricsCount(contractId, db, 'no', currentAnswerId).then(
-          setTotalNoPositions
+          (count) => !stale && setTotalNoPositions(count)
         )
+        return () => {
+          stale = true
+        }
       }
     }, [currentAnswerId, contractId])
 
@@ -270,9 +280,12 @@ export const UserPositionsTable = memo(
       )
       setMetricsCountsByAnswerId(allCounts)
     }
+    // `answers` is a new array on every trade, so count again only when the set
+    // of answers changes.
+    const answerIds = answers.map((a) => a.id).join()
     useEffect(() => {
       getAllAnswerPositionCounts()
-    }, [contract.id, contract.mechanism, answers, setTotalPositions]) // Added dependencies
+    }, [contract.id, contract.mechanism, answerIds, setTotalPositions])
 
     const positionsToDisplay = !contractMetricsOrderedByShares
       ? undefined
@@ -285,7 +298,7 @@ export const UserPositionsTable = memo(
 
     // Effect to load more data when user scrolls near the end of the list
     useEffect(() => {
-      if (loading) return
+      if (loading || failed) return
 
       const currentHasMore = sortBy === 'profit' ? hasMoreProfit : hasMoreShares
       if (!currentHasMore) return
@@ -345,12 +358,33 @@ export const UserPositionsTable = memo(
       hasMoreProfit,
       hasMoreShares,
       loading,
+      failed,
       currentAnswerId,
       nextProfitOffset,
       nextSharesOffset,
       totalYesPositions,
       totalNoPositions,
     ])
+
+    const failedNotice = failed && (
+      <Row className="text-ink-600 items-center justify-center gap-2 py-2 text-sm">
+        Couldn't load holders.
+        <Button
+          size="xs"
+          color="gray-outline"
+          onClick={() =>
+            updateContractMetrics(
+              sortBy,
+              currentAnswerId,
+              // Keep the rows already here and ask for the next ones again.
+              (sortBy === 'profit' ? nextProfitOffset : nextSharesOffset) > 0
+            )
+          }
+        >
+          Try again
+        </Button>
+      </Row>
+    )
 
     if (contract.mechanism === 'cpmm-1' || isBinaryMulti(contract)) {
       return (
@@ -365,6 +399,7 @@ export const UserPositionsTable = memo(
               }}
             />
           </Row>
+          {failedNotice}
           <BinaryUserPositionsTable
             loading={
               loading &&
@@ -462,6 +497,7 @@ export const UserPositionsTable = memo(
               }}
             />
           </Row>
+          {failedNotice}
           <BinaryUserPositionsTable
             loading={
               loading &&
@@ -621,7 +657,7 @@ const BinaryUserPositionsTable = memo(
             <LoadingResults placeholderCount={numPlaceholders} />
           ) : (
             <Row className={'gap-1'}>
-              <Col className={'w-1/2'}>
+              <Col className={'w-1/2 min-w-0'}>
                 <Row className={'justify-between p-2'}>
                   {sortBy === 'profit' ? (
                     <span>Profit</span>
@@ -674,7 +710,7 @@ const BinaryUserPositionsTable = memo(
                   )
                 })}
               </Col>
-              <Col className={'w-1/2'}>
+              <Col className={'w-1/2 min-w-0'}>
                 <Row className={'justify-between p-2'}>
                   {sortBy === 'profit' ? (
                     <span>Loss</span>
@@ -817,7 +853,7 @@ const PositionRow = memo(function PositionRow(props: {
           }
         }}
       >
-        <div onClick={(e) => e.stopPropagation()}>
+        <div className="min-w-0" onClick={(e) => e.stopPropagation()}>
           <Row
             className={clsx(
               'max-w-[7rem] shrink items-center gap-2 overflow-hidden sm:max-w-none'

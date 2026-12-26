@@ -46,9 +46,8 @@ export const CommentEditHistoryButton = (props: { comment: Comment }) => {
   }
 
   useEffect(() => {
-    if (showEditHistory && edits === undefined) {
-      loadEdits()
-    }
+    // Every time, as there can be another edit since it was last opened.
+    if (showEditHistory) loadEdits()
   }, [showEditHistory])
 
   if (!comment.editedTime) return null

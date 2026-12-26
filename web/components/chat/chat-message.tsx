@@ -70,6 +70,7 @@ export const ChatMessageItem = memo(function ChatMessageItem(props: {
             </Link>
             {onReplyClick && (
               <DropdownMenu
+                ariaLabel="Message options"
                 items={[
                   {
                     name: 'Reply',
@@ -80,6 +81,7 @@ export const ChatMessageItem = memo(function ChatMessageItem(props: {
                 buttonContent={
                   <DotsHorizontalIcon className="text-ink-400 h-4 w-4" />
                 }
+                buttonClass="-m-1 p-1"
               />
             )}
           </Row>
@@ -181,7 +183,11 @@ export const MultiUserModal = (props: {
 }) => {
   const { showUsers, setShowUsers, otherUsers } = props
   return (
-    <Modal open={showUsers} setOpen={setShowUsers}>
+    <Modal
+      ariaLabel="Users who joined the chat"
+      open={showUsers}
+      setOpen={setShowUsers}
+    >
       <Col className={clsx(MODAL_CLASS)}>
         {otherUsers?.map((user) => (
           <Row

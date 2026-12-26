@@ -11,6 +11,7 @@ import { Title } from 'web/components/widgets/title'
 import { ModActionTag } from 'web/components/moderation/mod-action'
 import { api } from 'web/lib/api/api'
 import { useEffect, useMemo, useState } from 'react'
+import toast from 'react-hot-toast'
 import { PaginationNextPrev } from 'web/components/widgets/pagination'
 import {
   getReportBatch,
@@ -163,8 +164,9 @@ export default function ReportsPage() {
     useState<FilterState>('exclude')
   const [userReasonFilter, setUserReasonFilter] = useState<FilterState>('off')
   const [bannedIds, setBannedIds] = useState<string[]>([])
+  const [dismissedIds, setDismissedIds] = useState<string[]>([])
   const {
-    reports: allUserReports,
+    reports: loadedUserReports,
     error: userReportsError,
     isLoading: userReportsLoading,
     hasMore: hasMoreUserReports,
@@ -174,6 +176,10 @@ export default function ReportsPage() {
     (after) =>
       getReportBatch({ limit: 50, ascending: userSort === 'asc', after }),
     !!isAdminOrMod && userTabOpened
+  )
+  const allUserReports = useMemo(
+    () => loadedUserReports?.filter((r) => !dismissedIds.includes(r.id)),
+    [loadedUserReports, dismissedIds]
   )
 
   const isBanned = (report: LiteReport) =>
@@ -219,21 +225,33 @@ export default function ReportsPage() {
     reportId: number,
     newStatus: ReportStatus
   ) => {
+    const oldStatus = reportStatuses[reportId]
     setReportStatuses((prevStatuses) => ({
       ...prevStatuses,
       [reportId]: newStatus,
     }))
 
-    await updateModReport(reportId, { status: newStatus })
+    try {
+      await updateModReport(reportId, { status: newStatus })
+    } catch (e) {
+      console.error(e)
+      toast.error("Couldn't save the status. Try again?")
+      // Unless it has been changed again since.
+      setReportStatuses((prevStatuses) =>
+        prevStatuses[reportId] === newStatus
+          ? { ...prevStatuses, [reportId]: oldStatus }
+          : prevStatuses
+      )
+    }
   }
 
   const handleNoteSave = async (reportId: number, newNote: string) => {
+    await updateModReport(reportId, { mod_note: newNote })
+
     setModNotes((prevNotes) => ({
       ...prevNotes,
       [reportId]: newNote,
     }))
-
-    await updateModReport(reportId, { mod_note: newNote })
   }
 
   if (!isAdminOrMod)
@@ -350,6 +368,7 @@ export default function ReportsPage() {
         allReportsError={userReportsError}
         bannedIds={bannedIds}
         onBan={(userId) => setBannedIds((ids) => [...ids, userId])}
+        onDismiss={(reportId) => setDismissedIds((ids) => [...ids, reportId])}
         filterKey={JSON.stringify([
           userSort,
           typeFilters,
@@ -482,9 +501,11 @@ function UserReportsListInner(props: {
   allReportsError: boolean
   bannedIds: string[]
   onBan: (userId: string) => void
+  onDismiss: (reportId: string) => void
   filterKey: string
 }) {
-  const { reports, allReportsError, bannedIds, onBan, filterKey } = props
+  const { reports, allReportsError, bannedIds, onBan, onDismiss, filterKey } =
+    props
   const [page, setPage] = useState(0)
 
   useEffect(() => setPage(0), [filterKey])
@@ -526,6 +547,7 @@ function UserReportsListInner(props: {
             report={report}
             bannedIds={bannedIds}
             onBan={onBan}
+            onDismiss={onDismiss}
           />
         ))
       ) : (

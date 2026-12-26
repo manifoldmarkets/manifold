@@ -68,6 +68,16 @@ const MAX_DESCRIPTION_LENGTH = 16000
 import { NewQuestionParams } from './contract-types'
 export type { NewQuestionParams } from './contract-types'
 
+// Number and date markets make their own answers, and other types have none.
+const getTypedAnswers = (state: FormState) => {
+  const { outcomeType, answers, typedAnswers } = state
+  const typed =
+    outcomeType === 'MULTIPLE_CHOICE' || outcomeType === 'POLL'
+      ? answers
+      : typedAnswers
+  return typed?.some((answer) => answer.trim()) ? typed : undefined
+}
+
 export type CreateContractStateType =
   | 'choosing contract'
   | 'filling contract params'
@@ -136,10 +146,11 @@ export function NewContractPanel(props: {
     linkRelation: params?.linkRelation,
   })
 
-  const [formState, setFormState] = usePersistentLocalState<FormState>(
-    getDefaultFormState(),
-    'new-contract-form'
-  )
+  const [formState, setFormState, isFormLoaded] =
+    usePersistentLocalState<FormState>(
+      getDefaultFormState(),
+      'new-contract-form'
+    )
 
   // Fetch groups from slugs when duplicating a market
   const groupsFromSlugs = useListGroupsBySlug(params?.groupSlugs ?? [])
@@ -148,10 +159,14 @@ export function NewContractPanel(props: {
   useEffect(() => {
     if (params?.rand && groupsFromSlugs && groupsFromSlugs.length > 0) {
       // Only update if this is a duplication (has rand param) and groups were resolved
-      setFormState((prev) => ({
-        ...prev,
-        selectedGroups: groupsFromSlugs,
-      }))
+      setFormState((prev) => {
+        if (prev.hasTopicsFromLink) return prev
+        return {
+          ...prev,
+          selectedGroups: groupsFromSlugs,
+          hasTopicsFromLink: true,
+        }
+      })
     }
   }, [params?.rand, groupsFromSlugs])
 
@@ -224,20 +239,26 @@ export function NewContractPanel(props: {
     if (descriptionEditor && formState.description) {
       setStoredContent(descriptionEditor, formState.description)
     }
-  }, []) // Only on mount
+  }, [descriptionEditor]) // Only once: the editor isn't there yet on mount
 
   // Override persistent state when params are provided (e.g., from duplicate market)
   useEffect(() => {
-    if (params?.rand) {
-      // rand param indicates this is a duplicate/template, override localStorage
-      const newState = getDefaultFormState()
-      setFormState(newState)
-      // Also set the description in the editor
-      if (descriptionEditor && newState.description) {
-        setStoredContent(descriptionEditor, newState.description)
+    if (params?.rand && isFormLoaded) {
+      // rand param indicates this is a duplicate/template, override localStorage,
+      // unless that still has the form from this link: after a reload or Back it
+      // has the user's changes. All tabs share it, so it can be another's form.
+      const fromLink = JSON.stringify(params)
+      let form = formState
+      if (form.fromLink !== fromLink) {
+        form = { ...getDefaultFormState(), fromLink }
+        setFormState(form)
+      }
+      // Also set the description in the editor, or clear the one from before
+      if (descriptionEditor) {
+        setStoredContent(descriptionEditor, form.description ?? '')
       }
     }
-  }, [params?.rand, descriptionEditor]) // Include descriptionEditor so it re-runs when editor is ready
+  }, [params?.rand, isFormLoaded, descriptionEditor]) // Include descriptionEditor so it re-runs when editor is ready
 
   // Update placeholder when outcome type changes
   useEffect(() => {
@@ -431,6 +452,11 @@ export function NewContractPanel(props: {
       }
       setShowDraftsModal(false)
       toast.success('Draft loaded')
+      // The draft replaces what the link filled in, after a reload too.
+      if (params?.rand) {
+        const fromLink = JSON.stringify(params)
+        setFormState((prev) => ({ ...prev, fromLink, hasTopicsFromLink: true }))
+      }
     } catch (error) {
       console.error('Error loading draft:', error)
     }
@@ -615,8 +641,20 @@ export function NewContractPanel(props: {
       })
 
       if (result?.answers && result.answers.length > 0) {
-        // Append new answers to existing ones
-        updateField('answers', [...formState.answers, ...result.answers])
+        // Fill the rows that are still blank, then append the rest. A row that
+        // was typed in meanwhile stays where it is, and so does the cursor.
+        setFormState((prev) => {
+          if (prev.outcomeType !== 'MULTIPLE_CHOICE') return prev
+          // The AI doesn't know what was typed meanwhile, so it can repeat it.
+          const typed = prev.answers.map((a) => a.trim().toLowerCase())
+          const added = result.answers.filter(
+            (a) => !typed.includes(a.trim().toLowerCase())
+          )
+          const answers = prev.answers.map((a) =>
+            a.trim() ? a : added.shift() ?? a
+          )
+          return { ...prev, answers: [...answers, ...added] }
+        })
         // New answers arrive without probabilities, so fall back to an even split.
         updateField('answerProbs', undefined)
         // Clear answers error when generating answers
@@ -759,7 +797,8 @@ export function NewContractPanel(props: {
   const numAnswers = getAnteAnswerCount(
     formState.answers,
     formState.addAnswersMode,
-    formState.shouldAnswersSumToOne
+    formState.shouldAnswersSumToOne,
+    formState.outcomeType
   )
   const cost = getAnte(
     formState.outcomeType as any,
@@ -792,6 +831,13 @@ export function NewContractPanel(props: {
         }
       : {}),
   }
+
+  // The errors to show: those Create was refused for, as long as they are true.
+  // Not everything that fixes a field clears its error, such as loading a draft.
+  const shownErrors = Object.fromEntries(
+    Object.entries(validationErrors).filter(([key]) => key in fieldErrors)
+  )
+
   const isFormValid =
     validation.isValid &&
     Object.keys(validationErrors).length === 0 &&
@@ -814,12 +860,12 @@ export function NewContractPanel(props: {
       // The answer list is rebuilt below, so any starting probabilities the
       // creator set no longer line up with it.
       answerProbs: undefined,
+      typedAnswers: getTypedAnswers(prev),
       // Clear all market-specific data for discussion posts
       answers:
         newType === 'MULTIPLE_CHOICE' || newType === 'POLL'
-          ? prev.answers.length > 0
-            ? prev.answers
-            : ['', '', '']
+          ? getTypedAnswers(prev) ??
+            (prev.answers.length > 0 ? prev.answers : ['', '', ''])
           : newType === 'MULTI_NUMERIC' || newType === 'DATE'
           ? [] // Start with empty answers for numeric/date, will be generated
           : [],
@@ -1475,7 +1521,8 @@ export function NewContractPanel(props: {
             setDismissedSimilarContractTitles={
               setDismissedSimilarContractTitles
             }
-            fieldErrors={submitAttemptCount > 0 ? fieldErrors : {}}
+            fieldErrors={submitAttemptCount > 0 ? shownErrors : {}}
+            submitAttemptCount={submitAttemptCount}
             isEditable
             onToggleIncludeSeeResults={() =>
               updateField('includeSeeResults', !formState.includeSeeResults)

@@ -145,7 +145,7 @@ export function MarketListRow(props: { contract: Contract; section: string }) {
           ...traderColumn,
           width: hasMobileAnswer
             ? 'hidden sm:flex sm:w-[70px]'
-            : 'w-12 shrink-0 sm:w-[70px]',
+            : 'w-14 shrink-0 sm:w-[70px]',
         },
         {
           ...liquidityColumn,
@@ -157,12 +157,12 @@ export function MarketListRow(props: { contract: Contract; section: string }) {
           ...probColumn,
           width: hasMobileAnswer
             ? 'min-w-0 flex-1 pr-2 sm:flex-none sm:w-[80px] sm:pr-0'
-            : 'w-[60px] shrink-0 sm:w-[80px]',
+            : 'w-[72px] shrink-0 sm:w-[80px]',
           content: ({ contract }) => <ListProbability contract={contract} />,
         },
         {
           ...actionColumn,
-          width: 'w-10 shrink-0 sm:w-12',
+          width: 'w-11 shrink-0 sm:w-12',
         },
       ]}
     />
@@ -256,8 +256,8 @@ export function ChangeBadge(props: {
       className={clsx(
         'inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-xs font-medium tabular-nums',
         up
-          ? 'bg-teal-600/10 text-teal-600'
-          : 'text-scarlet-500 bg-scarlet-500/10',
+          ? 'bg-teal-600/10 text-teal-700'
+          : 'text-scarlet-700 bg-scarlet-500/10',
         className
       )}
       title="Change in the last 24 hours"
@@ -468,7 +468,7 @@ function YesNoButtons(props: { contract: BinaryContract; compact?: boolean }) {
         onClick={open('YES')}
         aria-label={`${capitalize(TRADE_TERM)} YES on ${contract.question}`}
         className={clsx(
-          'rounded-md bg-teal-600/10 text-sm font-semibold text-teal-700 transition-colors hover:bg-teal-600 hover:text-white dark:text-teal-400',
+          'hover:text-ink-0 rounded-md bg-teal-600/10 text-sm font-semibold text-teal-700 transition-colors hover:bg-teal-600',
           size
         )}
       >
@@ -479,7 +479,7 @@ function YesNoButtons(props: { contract: BinaryContract; compact?: boolean }) {
         onClick={open('NO')}
         aria-label={`${capitalize(TRADE_TERM)} NO on ${contract.question}`}
         className={clsx(
-          'bg-scarlet-500/10 text-scarlet-600 hover:bg-scarlet-500 dark:text-scarlet-400 rounded-md text-sm font-semibold transition-colors hover:text-white',
+          'bg-scarlet-500/10 text-scarlet-600 hover:bg-scarlet-500 hover:text-ink-0 rounded-md text-sm font-semibold transition-colors',
           size
         )}
       >
@@ -537,7 +537,7 @@ export function TradeButton(props: { contract: Contract; compact?: boolean }) {
           setOpen(true)
         }}
         className={clsx(
-          'bg-primary-600/10 text-primary-700 hover:bg-primary-600 dark:text-primary-300 rounded-md text-sm font-semibold transition-colors hover:text-white',
+          'bg-primary-600/10 text-primary-700 hover:bg-primary-600 hover:text-ink-0 rounded-md text-sm font-semibold transition-colors',
           compact ? 'px-2.5 py-1 sm:py-0.5' : 'px-3 py-1'
         )}
       >

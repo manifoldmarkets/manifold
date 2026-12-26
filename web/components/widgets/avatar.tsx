@@ -350,6 +350,9 @@ export const Avatar = memo(
             )}
             style={{ position: 'relative', zIndex: 0 }}
             onClick={onClick}
+            role="img"
+            aria-hidden={undefined}
+            aria-label={`${username ?? 'Unknown user'} avatar`}
           />
         )}
         {/* Fire item foreground flames - rendered ON TOP of avatar */}

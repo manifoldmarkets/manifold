@@ -8,12 +8,12 @@ import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { Button } from 'web/components/buttons/button'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Modal } from 'web/components/layout/modal'
 import { SelectUsers } from 'web/components/select-users'
 import { DisplayUser } from 'common/api/user-types'
 import { AmountInput } from 'web/components/widgets/amount-input'
-import { api } from 'web/lib/api/api'
+import { api, APIError } from 'web/lib/api/api'
 import { useUser } from 'web/hooks/use-user'
 import { ENV_CONFIG, isAdminId } from 'common/envs/constants'
 import { uniq } from 'lodash'
@@ -26,7 +26,7 @@ import {
   ArrowDownIcon,
   PaperAirplaneIcon,
 } from '@heroicons/react/outline'
-import { User } from 'web/lib/firebase/users'
+import { firebaseLogin, User } from 'web/lib/firebase/users'
 import { Avatar } from 'web/components/widgets/avatar'
 import { formatSpice, formatWithToken } from 'common/util/format'
 import { Linkify } from 'web/components/widgets/linkify'
@@ -45,7 +45,7 @@ import { ModActionTag } from 'web/components/moderation/mod-action'
 import { TokenNumber } from 'web/components/widgets/token-number'
 
 export default function Payments() {
-  const { payments, load } = useAllManaPayments()
+  const { payments, failed, load } = useAllManaPayments()
   return (
     <Page trackPageView={'managrams page'}>
       <SEO
@@ -55,11 +55,12 @@ export default function Payments() {
       />
       <Col>
         <span className={'text-primary-700 py-4 text-2xl'}>Managrams</span>
-        {payments ? (
-          <PaymentsContent payments={payments} forUser={null} refresh={load} />
-        ) : (
-          <LoadingIndicator />
-        )}
+        <PaymentsContent
+          payments={payments}
+          failed={failed}
+          forUser={null}
+          refresh={load}
+        />
       </Col>
     </Page>
   )
@@ -67,28 +68,30 @@ export default function Payments() {
 export const UserPayments = (props: { userId: string }) => {
   const { userId } = props
   const user = useDisplayUserById(userId)
-  const { payments, load } = useManaPayments(userId)
+  const { payments, failed, load } = useManaPayments(userId)
   return (
-    <Col className="w-full">
-      {payments ? (
-        <PaymentsContent payments={payments} forUser={user} refresh={load} />
-      ) : (
-        <Col className="items-center justify-center py-12">
-          <LoadingIndicator />
-        </Col>
-      )}
-    </Col>
+    <PaymentsContent
+      payments={payments}
+      failed={failed}
+      forUser={user}
+      refresh={load}
+    />
   )
 }
 export const PaymentsContent = (props: {
-  payments: ManaPayTxn[]
+  // Undefined until they load; the buttons work without them.
+  payments: ManaPayTxn[] | undefined
+  failed: boolean
   forUser: DisplayUser | undefined | null
   refresh: () => void
 }) => {
-  const { payments, forUser, refresh } = props
+  const { payments, failed, forUser, refresh } = props
   const user = useUser()
+  const qrUser = forUser ?? user
   const users = useUsers(
-    uniq(payments.map((payment) => [payment.fromId, payment.toId]).flat())
+    uniq(
+      (payments ?? []).map((payment) => [payment.fromId, payment.toId]).flat()
+    )
   )
 
   const [showPayModal, setShowPayModal] = useState(false)
@@ -112,23 +115,44 @@ export const PaymentsContent = (props: {
       {/* Action Buttons */}
       <Row className="mb-6 gap-3">
         <button
-          onClick={() => setShowPayModal(true)}
+          onClick={() =>
+            user === null ? firebaseLogin() : setShowPayModal(true)
+          }
           className="bg-primary-500 hover:bg-primary-600 active:bg-primary-700 flex items-center gap-2 rounded-lg px-5 py-2.5 font-medium text-white shadow-sm transition-all hover:shadow-md"
         >
           <PaperAirplaneIcon className="h-4 w-4 rotate-45" />
           Send
         </button>
-        <button
-          onClick={() => setShowQRModal(true)}
-          className="border-ink-200 dark:border-ink-300 bg-canvas-0 hover:bg-canvas-50 text-ink-700 flex items-center gap-2 rounded-lg border px-5 py-2.5 font-medium shadow-sm transition-all hover:shadow-md"
-        >
-          <QrcodeIcon className="h-4 w-4" />
-          {user && user.id === forUser?.id ? 'Receive' : 'QR Code'}
-        </button>
+        {/* Signed out, there's a code to show only on someone's profile. */}
+        {qrUser !== null && (
+          <button
+            onClick={() => setShowQRModal(true)}
+            className="border-ink-200 dark:border-ink-300 bg-canvas-0 hover:bg-canvas-50 text-ink-700 flex items-center gap-2 rounded-lg border px-5 py-2.5 font-medium shadow-sm transition-all hover:shadow-md"
+          >
+            <QrcodeIcon className="h-4 w-4" />
+            {user && user.id === forUser?.id ? 'Receive' : 'QR Code'}
+          </button>
+        )}
       </Row>
 
       {/* Payments List */}
-      {payments.length === 0 ? (
+      {!payments ? (
+        <Col
+          className="text-ink-600 items-center gap-3 py-12"
+          role={failed ? 'alert' : undefined}
+        >
+          {failed ? (
+            <>
+              Couldn't load payments.
+              <Button size="sm" color="gray-outline" onClick={refresh}>
+                Try again
+              </Button>
+            </>
+          ) : (
+            <LoadingIndicator />
+          )}
+        </Col>
+      ) : payments.length === 0 ? (
         <EmptyPaymentsState />
       ) : (
         <PaymentCards
@@ -138,30 +162,20 @@ export const PaymentsContent = (props: {
         />
       )}
 
-      {user && (
-        <>
-          {router.isReady && (
-            <PaymentsModal
-              toUser={
-                forUser
-                  ? forUser.id === user.id
-                    ? undefined
-                    : forUser
-                  : undefined
-              }
-              fromUser={user}
-              show={showPayModal}
-              setShow={setShowPayModal}
-              defaultMessage={defaultMessage}
-              defaultAmount={typeof a === 'string' ? parseInt(a) : undefined}
-            />
-          )}
-          <QRModal
-            user={forUser ?? user}
-            show={showQRModal}
-            setShow={setShowQRModal}
-          />
-        </>
+      {user && router.isReady && (
+        <PaymentsModal
+          toUser={
+            forUser ? (forUser.id === user.id ? undefined : forUser) : undefined
+          }
+          fromUser={user}
+          show={showPayModal}
+          setShow={setShowPayModal}
+          defaultMessage={defaultMessage}
+          defaultAmount={typeof a === 'string' ? parseInt(a) : undefined}
+        />
+      )}
+      {qrUser && (
+        <QRModal user={qrUser} show={showQRModal} setShow={setShowQRModal} />
       )}
     </Col>
   )
@@ -355,21 +369,42 @@ export const PaymentsModal = (props: {
   const [amount, setAmount] = useState<number | undefined>(defaultAmount)
   const [message, setMessage] = useState(defaultMessage)
   const [loading, setLoading] = useState(false)
+  const [isSlow, setIsSlow] = useState(false)
   const [error, setError] = useState('')
   const [toUsers, setToUsers] = useState<DisplayUser[]>([])
   const [removedToUser, setRemovedToUser] = useState(false)
   const { canSend, message: cannotSendMessage } = useCanSendMana(fromUser)
   const isAdmin = isAdminId(fromUser.id)
+  // The same list each time, or the picker searches again and loses your place.
+  const ignoreUserIds = useMemo(() => [fromUser.id], [fromUser.id])
 
   useEffect(() => {
     if (toUser) setToUsers([toUser])
   }, [toUser])
 
+  // Closing the dialog doesn't stop a send, and a dialog opened again could send
+  // the same mana twice. So it stays open until the send succeeds or fails. The
+  // request itself never times out, so after a while let people out anyway.
+  const canClose = !loading || isSlow
+  useEffect(() => {
+    if (!loading) return
+    const timeout = setTimeout(() => setIsSlow(true), 30_000)
+    return () => {
+      clearTimeout(timeout)
+      setIsSlow(false)
+    }
+  }, [loading])
+
   const canSubmit =
     canSend && amount && (amount >= 10 || isAdmin) && toUsers.length > 0
 
   return (
-    <Modal open={show} setOpen={setShow} size="sm">
+    <Modal
+      open={show}
+      setOpen={(open) => canClose && setShow(open)}
+      hideCloseButton={!canClose}
+      size="sm"
+    >
       <Col className="bg-canvas-0 overflow-hidden rounded-xl shadow-xl">
         {/* Header */}
         <div className="from-primary-600 to-primary-500 bg-gradient-to-r px-6 py-5">
@@ -384,7 +419,7 @@ export const PaymentsModal = (props: {
         {/* Body */}
         <Col className="gap-5 p-6">
           {!canSend && (
-            <div className="bg-scarlet-50 dark:bg-scarlet-900/20 border-scarlet-200 dark:border-scarlet-800 text-scarlet-700 dark:text-scarlet-400 rounded-lg border px-4 py-3 text-sm">
+            <div className="bg-scarlet-50 border-scarlet-200 text-scarlet-700 rounded-lg border px-4 py-3 text-sm">
               {cannotSendMessage}
             </div>
           )}
@@ -412,6 +447,7 @@ export const PaymentsModal = (props: {
                   </Col>
                 </Row>
                 <button
+                  aria-label={`Remove ${toUser.name}`}
                   onClick={() => {
                     setToUsers([])
                     setRemovedToUser(true)
@@ -425,7 +461,7 @@ export const PaymentsModal = (props: {
               <SelectUsers
                 setSelectedUsers={setToUsers}
                 selectedUsers={toUsers}
-                ignoreUserIds={[fromUser.id]}
+                ignoreUserIds={ignoreUserIds}
                 showUserUsername
               />
             )}
@@ -475,9 +511,15 @@ export const PaymentsModal = (props: {
 
           {/* Error Message */}
           {error && (
-            <div className="bg-scarlet-50 dark:bg-scarlet-900/20 border-scarlet-200 dark:border-scarlet-800 text-scarlet-600 dark:text-scarlet-400 rounded-lg border px-4 py-3 text-sm">
+            <div className="bg-scarlet-50 border-scarlet-200 text-scarlet-600 rounded-lg border px-4 py-3 text-sm">
               {error}
             </div>
+          )}
+          {isSlow && (
+            <p role="status" className="text-ink-600 text-sm">
+              This is taking longer than usual. The mana may still be sent, so
+              check your payments before you try again.
+            </p>
           )}
         </Col>
 
@@ -485,7 +527,8 @@ export const PaymentsModal = (props: {
         <div className="border-ink-100 dark:border-ink-300 flex items-center justify-between border-t px-6 py-4">
           <button
             onClick={() => setShow(false)}
-            className="text-ink-600 hover:text-ink-800 text-sm font-medium transition-colors"
+            disabled={!canClose}
+            className="text-ink-600 enabled:hover:text-ink-800 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
           >
             Cancel
           </button>
@@ -505,13 +548,20 @@ export const PaymentsModal = (props: {
                 setError('')
                 setShow(false)
                 onSuccess?.(amount)
-              } catch (e: any) {
-                setError(e.message)
+              } catch (e) {
+                // Only a refusal means that nothing was sent. The API can also
+                // break (500), or its answer get lost, after the mana has moved.
+                setError(
+                  e instanceof APIError && e.code !== 500
+                    ? e.message
+                    : 'Something went wrong. The mana may have been sent, so check your payments before you try again.'
+                )
                 console.error(e)
               }
               setLoading(false)
             }}
-            disabled={!canSubmit || loading}
+            // The dialog can still be clicked while it fades out after a send.
+            disabled={!canSubmit || loading || !show}
             loading={loading}
             size="lg"
             className="min-w-[120px]"
@@ -552,7 +602,7 @@ export const QRModal = (props: {
         <div className="from-primary-600 to-primary-500 bg-gradient-to-r px-6 py-5">
           <h2 className="text-lg font-semibold text-white">Receive Mana</h2>
           <p className="text-sm text-white/70">
-            Share this QR code to receive mana from {user.name}
+            Anyone who scans this code can send mana to {user.name}
           </p>
         </div>
 

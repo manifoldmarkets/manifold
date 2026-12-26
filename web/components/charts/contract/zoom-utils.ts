@@ -67,24 +67,37 @@ export const useDataZoomFetcher = <T>(props: {
   const [data, setData] = useState(props.points)
   const [loading, setLoading] = useState(false)
 
+  // Requests can overlap, and only the latest one matches what is on screen.
+  const latestRequest = useRef(0)
+
   const onZoomData = useEvent(
     debounce(async (min: number, max: number) => {
       if (min && max) {
+        const request = ++latestRequest.current
+        const isLatest = () => request === latestRequest.current
         setLoading(true)
-        const zoomedPoints = await getPointsBetween(contract, min, max)
-        const pointsAfterMax = data.filter((p) => p.x >= max)
-        const pointsBeforeMin = data.filter((p) => p.x <= min)
-        const latestPointBeforeMin = maxBy(pointsBeforeMin, 'x')
-        const earliestPointAfterMax = minBy(pointsAfterMax, 'x')
-        setData(
-          buildArray(
-            zoomedPoints.length > 0
-              ? (zoomedPoints as HistoryPoint<T>[])
-              : [latestPointBeforeMin, earliestPointAfterMax]
-          ).sort((a, b) => a.x - b.x)
-        )
-
-        setLoading(false)
+        try {
+          const zoomedPoints = await getPointsBetween(contract, min, max)
+          if (!isLatest()) return
+          const pointsAfterMax = data.filter((p) => p.x >= max)
+          const pointsBeforeMin = data.filter((p) => p.x <= min)
+          const latestPointBeforeMin = maxBy(pointsBeforeMin, 'x')
+          const earliestPointAfterMax = minBy(pointsAfterMax, 'x')
+          setData(
+            buildArray(
+              zoomedPoints.length > 0
+                ? (zoomedPoints as HistoryPoint<T>[])
+                : [latestPointBeforeMin, earliestPointAfterMax]
+            ).sort((a, b) => a.x - b.x)
+          )
+        } catch (e) {
+          console.error('Failed to load chart points', e)
+          // What is on screen may cover only an earlier zoom. The page's own
+          // points cover the whole history. The next zoom tries again.
+          if (isLatest()) setData(props.points)
+        } finally {
+          if (isLatest()) setLoading(false)
+        }
       } else {
         setData(props.points)
       }

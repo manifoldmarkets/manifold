@@ -35,7 +35,7 @@ import {
 } from 'web/components/trophies/trophy-count-bubble'
 import { useNavTrophyCount } from 'web/components/trophies/trophy-nudge-provider'
 import { useIsIframe } from 'web/hooks/use-is-iframe'
-import { useJobsNewBadge } from 'web/hooks/use-jobs-new-badge'
+import { isJobsPage, useJobsNewBadge } from 'web/hooks/use-jobs-new-badge'
 import {
   mergeEntitlements,
   useOptimisticEntitlements,
@@ -320,7 +320,11 @@ function NavBarItem(props: {
 
   const currentBasePath = currentPage?.split('/')[1] ?? ''
   const itemPath = item.href.split('/')[1]
-  const isCurrentPage = currentBasePath === itemPath
+  // A page below /jobs is a market, so only the board itself counts there.
+  const isCurrentPage =
+    item.href === '/jobs'
+      ? isJobsPage(currentPage)
+      : currentBasePath === itemPath
 
   // Use solid icon if available and page is active
   const IconComponent =
@@ -373,6 +377,7 @@ export function MobileSidebar(props: {
       <Transition show={sidebarOpen} as={Fragment}>
         <Dialog
           as="div"
+          aria-label="More menu"
           className="fixed inset-0 z-50 flex justify-end"
           onClose={setSidebarOpen}
         >
@@ -399,7 +404,10 @@ export function MobileSidebar(props: {
           >
             <DialogPanel className="bg-canvas-0 relative w-full max-w-xs">
               <Sidebar className="mx-2 overflow-y-auto" isMobile />
-              <CloseButton className="hover:text-primary-600 focus:text-primary-600 text-ink-500 absolute left-0 top-0 z-50 -translate-x-full outline-none">
+              <CloseButton
+                aria-label="Close menu"
+                className="hover:text-primary-600 focus:text-primary-600 text-ink-500 absolute left-0 top-0 z-50 -translate-x-full focus-visible:-outline-offset-2"
+              >
                 <XIcon className="m-2 h-8 w-8" />
               </CloseButton>
             </DialogPanel>

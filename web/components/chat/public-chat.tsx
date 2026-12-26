@@ -52,7 +52,7 @@ export const PublicChat = (props: {
 
   const otherUsers = useUsersInStore(messageUserIds, `${channelId}`, 100)
   const { topVisibleRef, showMessages, messages, innerDiv, outerDiv } =
-    usePaginatedScrollingMessages(realtimeMessages, 200, user?.id)
+    usePaginatedScrollingMessages(realtimeMessages, user?.id)
 
   const editor = useTextEditor({
     key: `public-chat-message-${channelId}-${user?.id}`,

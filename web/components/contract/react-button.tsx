@@ -6,7 +6,7 @@ import { User } from 'common/user'
 import { buildArray } from 'common/util/array'
 import { removeUndefinedProps } from 'common/util/object'
 import { capitalize } from 'lodash'
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { Button, ColorType, SizeType } from 'web/components/buttons/button'
 import useLongTouch from 'web/hooks/use-long-touch'
@@ -24,7 +24,8 @@ import { Avatar } from '../widgets/avatar'
 import { LoadingIndicator } from '../widgets/loading-indicator'
 import { Tooltip } from '../widgets/tooltip'
 import { UserLink } from '../widgets/user-link'
-import { api } from 'web/lib/api/api'
+import { api, APIError } from 'web/lib/api/api'
+import { firebaseLogin } from 'web/lib/firebase/users'
 
 const LIKES_SHOWN = 3
 
@@ -101,15 +102,19 @@ export const ReactButton = memo(function ReactButton(props: {
       ? reactions.filter((l: Reaction) => l.user_id != user?.id).length
       : 0) + (reacted ? 1 : 0)
 
-  const disabled = props.disabled || !user
+  // Undefined means we don't know yet if they are signed in.
+  const disabled = props.disabled || user === undefined
   const isMe = contentCreatorId === user?.id
   const [modalOpen, setModalOpen] = useState(false)
 
-  const onReact = async (shouldReact: boolean) => {
-    if (!user) return
-    setReacted(shouldReact)
+  const showReacted = (nowReacted: boolean) => {
+    setReacted(nowReacted)
+    if (nowReacted) props.onReact?.()
+    else props.onUnreact?.()
+  }
+
+  const saveReacted = async (shouldReact: boolean) => {
     if (shouldReact) {
-      if (props.onReact) props.onReact()
       await api('react', {
         remove: false,
         contentId,
@@ -132,7 +137,6 @@ export const ReactButton = memo(function ReactButton(props: {
         })
       )
     } else {
-      if (props.onUnreact) props.onUnreact()
       await api('react', {
         remove: true,
         contentId,
@@ -143,8 +147,34 @@ export const ReactButton = memo(function ReactButton(props: {
     }
   }
 
+  // Quick presses are saved one at a time, so the last answer is always about
+  // the last press. `saved` is what the server has.
+  const saves = useRef({ queue: Promise.resolve(), waiting: 0, saved: false })
+
   function handleReacted(liked: boolean) {
-    onReact(liked)
+    const s = saves.current
+    if (s.waiting++ === 0) s.saved = !liked
+    showReacted(liked)
+    s.queue = s.queue
+      .then(() => saveReacted(liked))
+      .then(() => {
+        s.saved = liked
+      })
+      .catch((e) => {
+        console.error(e)
+        // Take it back, unless they have pressed again since, or this is what
+        // was saved anyway.
+        if (s.waiting > 1 || s.saved === liked) return
+        showReacted(!liked)
+        toast.error(
+          e instanceof APIError
+            ? e.message
+            : `Failed to ${liked ? 'save' : 'remove'} your ${reactionType}`
+        )
+      })
+      .finally(() => {
+        s.waiting--
+      })
   }
 
   const likeLongPress = useLongTouch(
@@ -155,7 +185,10 @@ export const ReactButton = memo(function ReactButton(props: {
     },
     () => {
       if (!disabled) {
-        if (isMe && reactionType === 'like') {
+        if (!user) {
+          // Rejects when they close the sign-in window, or it is blocked.
+          firebaseLogin().catch((e) => console.error(e))
+        } else if (isMe && reactionType === 'like') {
           toast("Of course you'd like yourself", { icon: '🙄' })
         } else {
           handleReacted(!reacted)
@@ -166,6 +199,11 @@ export const ReactButton = memo(function ReactButton(props: {
 
   const otherLikes = reacted ? totalReactions - 1 : totalReactions
   const showList = otherLikes > 0 && !hideReactList
+  // Callers that pass children bring their own visible label.
+  const ariaLabel = children
+    ? undefined
+    : capitalize(reactionType) +
+      (totalReactions > 0 ? ` (${totalReactions})` : '')
 
   return (
     <>
@@ -192,6 +230,8 @@ export const ReactButton = memo(function ReactButton(props: {
       >
         {size == '2xs' ? (
           <button
+            aria-label={ariaLabel}
+            aria-pressed={reacted}
             disabled={disabled}
             className={clsx(
               'disabled:cursor-not-allowed',
@@ -220,6 +260,8 @@ export const ReactButton = memo(function ReactButton(props: {
           </button>
         ) : (
           <Button
+            aria-label={ariaLabel}
+            aria-pressed={reacted}
             color={color}
             disabled={disabled}
             size={size}
@@ -305,6 +347,7 @@ function UserReactedFullList(props: {
 
   return (
     <MultiUserTransactionModal
+      ariaLabel={capitalize(reactionType) + 's'}
       userInfos={displayInfos}
       modalLabel={
         <span>

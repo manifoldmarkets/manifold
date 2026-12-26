@@ -2,6 +2,7 @@ import { ExternalLinkIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import Link from 'next/link'
 
+import { isJobsPage } from 'web/hooks/use-jobs-new-badge'
 import { track } from 'web/lib/service/analytics'
 import {
   MOD_ACTION_TEXT_CLASS,
@@ -41,8 +42,12 @@ export function SidebarItem(props: { item: NavItem; currentPage?: string }) {
     queryCleanedHref.split('/').length > 2
       ? '/' + queryCleanedHref.split('/')[1]
       : queryCleanedHref
+  // A page below /jobs is a market, so only the board itself counts there.
   const isCurrentPage =
-    currentBasePath === segmentCleanedHref && !item.href?.startsWith('https://')
+    queryCleanedHref === '/jobs'
+      ? isJobsPage(currentPage)
+      : currentBasePath === segmentCleanedHref &&
+        !item.href?.startsWith('https://')
 
   const onMouseMove = item.flagHover
     ? (e: React.MouseEvent<HTMLElement>) => {
@@ -68,7 +73,9 @@ export function SidebarItem(props: { item: NavItem; currentPage?: string }) {
       ? 'bg-ink-200 text-ink-900'
       : 'text-ink-600 hover:bg-primary-100 hover:text-ink-700',
     'group flex w-full items-center rounded-md px-3 py-2 text-sm font-medium',
-    'focus-visible:bg-primary-100 outline-none',
+    // The outline is drawn inside the edge: the phone drawer scrolls, and
+    // would cut off one drawn outside.
+    'focus-visible:bg-primary-100 focus-visible:-outline-offset-2',
     item.flagHover && 'flag-hover-item'
   )
 
