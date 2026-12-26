@@ -34,7 +34,10 @@ import { useEffect, useId, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { LuShare } from 'react-icons/lu'
 import { Input } from 'web/components/widgets/input'
-import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
+import {
+  getPersistentLocalState,
+  usePersistentLocalState,
+} from 'web/hooks/use-persistent-local-state'
 import { api } from 'web/lib/api/api'
 import { firebaseLogin, User } from 'web/lib/firebase/users'
 import { track, withTracking } from 'web/lib/service/analytics'
@@ -154,8 +157,18 @@ export default function LimitOrderPanel(props: {
   const [expirationHoursMinutes, setExpirationHoursMinutes] =
     usePersistentLocalState<string>(initTime, 'limit-order-expiration-time')
 
-  const [selectedExpiration, setSelectedExpiration] =
-    usePersistentLocalState<number>(0, 'limit-order-expiration')
+  // The expiry of an order pressed in the order book used to be saved here too,
+  // so a 1 ("Expires immediately") may not be what the user picked.
+  const oldExpiration = getPersistentLocalState('limit-order-expiration')
+  const [pickedExpiration, setPickedExpiration] =
+    usePersistentLocalState<number>(
+      oldExpiration === 1 ? 0 : oldExpiration ?? 0,
+      'limit-order-picked-expiration'
+    )
+  // The expiry that came with an order you pressed or copied. Not saved: it is
+  // meant for that order only.
+  const [filledInExpiration, setFilledInExpiration] = useState<number>()
+  const selectedExpiration = filledInExpiration ?? pickedExpiration
 
   const [isSharing, setIsSharing] = useState(false)
   const [lastBetDetails, setLastBetDetails] = useState<Bet | null>(null)
@@ -173,18 +186,12 @@ export default function LimitOrderPanel(props: {
   })
 
   useEffect(() => {
-    if (expiration === 0) {
-      setSelectedExpiration(0)
-    } else if (expiration) {
-      const matchingOption = expirationOptions.find(
-        (option) => option.value === expiration && option.value !== -1
-      )
-      if (matchingOption) {
-        setSelectedExpiration(matchingOption.value)
-      }
-    }
+    const matchingOption = expirationOptions.find(
+      (option) => option.value === expiration && option.value !== -1
+    )
+    setFilledInExpiration(matchingOption?.value)
     // Include prefillTimestamp so clicking the same order again resets expiration
-  }, [expiration, setSelectedExpiration, props.prefillTimestamp])
+  }, [expiration, props.prefillTimestamp])
 
   const addCustomExpiration = selectedExpiration === -1
   const expiresAt = addCustomExpiration
@@ -366,6 +373,7 @@ export default function LimitOrderPanel(props: {
         token: contract.token,
       })
       setLastBetDetails(fullBet)
+      setFilledInExpiration(undefined)
       setIsSharing(false)
       setBetAmount(undefined)
       setTimeout(() => {
@@ -439,7 +447,10 @@ export default function LimitOrderPanel(props: {
 
   const expirationItems = expirationOptions.map((option) => ({
     name: option.label,
-    onClick: () => setSelectedExpiration(option.value),
+    onClick: () => {
+      setFilledInExpiration(undefined)
+      setPickedExpiration(option.value)
+    },
   }))
 
   return (
