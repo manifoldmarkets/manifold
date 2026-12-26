@@ -180,6 +180,7 @@ export function NewContractPanel(props: {
   const [isSavingDraft, setIsSavingDraft] = useState(false)
   const [deletingDraftId, setDeletingDraftId] = useState<number | null>(null)
   // Goes up when a draft is loaded, so answers requested before that are ignored.
+  // So are midpoints on their way when the range they were asked for changes.
   const draftLoads = useRef(0)
 
   // Similar/duplicate contracts detection
@@ -1353,6 +1354,7 @@ export function NewContractPanel(props: {
             isGeneratingDateRanges={isGeneratingDateRanges}
             onDateRangeChange={(field, value) => {
               updateField(field, value)
+              if (needsMidpoints) draftLoads.current++
               // Clear range error when date range fields are updated
               clearError('range')
             }}
@@ -1436,6 +1438,7 @@ export function NewContractPanel(props: {
             isGeneratingNumericRanges={isGeneratingNumericRanges}
             onNumericRangeChange={(field, value) => {
               updateField(field, value)
+              if (needsMidpoints) draftLoads.current++
               // Clear range error when numeric range fields are updated
               clearError('range')
             }}
