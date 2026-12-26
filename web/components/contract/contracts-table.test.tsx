@@ -5,6 +5,7 @@ import { after, beforeEach, test } from 'node:test'
 import { useState } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { Contract } from 'common/contract'
+import type { ContractMetric } from 'common/contract-metric'
 import { restoreModules, standIn } from 'web/lib/native/test-page'
 
 const contract = {
@@ -20,7 +21,7 @@ const columns = [
 ]
 
 let reads: string[] = []
-let position: Record<string, unknown> | undefined
+let position: Partial<ContractMetric>[] | undefined
 let arrivesLater = false
 
 for (const ext of ['.svg', '.css']) {
@@ -30,7 +31,7 @@ for (const ext of ['.svg', '.css']) {
 }
 standIn({
   'web/hooks/use-saved-contract-metrics': {
-    useSavedContractMetrics: (c: Contract) => {
+    useAllSavedContractMetrics: (c: Contract) => {
       reads.push(c.id)
       const [loaded, setLoaded] = useState(!arrivesLater)
       if (!loaded) setLoaded(true)
@@ -68,12 +69,15 @@ test('a row that shows no position does not read it', () => {
 })
 
 test('a row that shows the position reads it once and shows it', () => {
-  position = {
-    payout: 1234,
-    profit: 56,
-    maxSharesOutcome: 'YES',
-    totalShares: { YES: 789 },
-  }
+  position = [
+    {
+      answerId: null,
+      payout: 1234,
+      profit: 56,
+      maxSharesOutcome: 'YES',
+      totalShares: { YES: 789 },
+    },
+  ]
   const html = renderToStaticMarkup(
     <ContractRow contract={contract} columns={columns} showPosition />
   )
@@ -95,7 +99,9 @@ test('with no position yet, only the market shows', () => {
 
 test('the position can arrive after the first render', () => {
   arrivesLater = true
-  position = { payout: 1234, profit: 56, totalShares: { YES: 789 } }
+  position = [
+    { answerId: null, payout: 1234, profit: 56, totalShares: { YES: 789 } },
+  ]
   // Like the traders column, whose content uses a hook.
   const Traders = () => <b>{useState('an action')[0]}</b>
   const html = renderToStaticMarkup(
@@ -106,4 +112,33 @@ test('the position can arrive after the first render', () => {
     />
   )
   assert.equal(actions(html), 3)
+})
+
+test('YES on two answers that cannot both win is not added up', () => {
+  const metric = (answerId: string | null, YES: number) => ({
+    answerId,
+    payout: 90,
+    profit: 5,
+    maxSharesOutcome: 'YES',
+    totalShares: { YES },
+  })
+  position = [metric(null, 700), metric('a', 400), metric('b', 300)]
+  const html = renderToStaticMarkup(
+    <ContractRow
+      contract={
+        {
+          ...contract,
+          outcomeType: 'MULTIPLE_CHOICE',
+          mechanism: 'cpmm-multi-1',
+          shouldAnswersSumToOne: true,
+          answers: [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+        } as unknown as Contract
+      }
+      columns={columns}
+      showPosition
+    />
+  )
+  // On the phone row and on the desktop row.
+  assert.equal(html.match(/>[^<]*400/g)?.length, 2)
+  assert.doesNotMatch(html, />[^<]*700/)
 })
