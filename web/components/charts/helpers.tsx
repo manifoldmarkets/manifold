@@ -696,7 +696,12 @@ export const getVisibleNumericYRange = (params: {
   contractMax = Math.max(contractMax, dataMax)
 
   const contractRange = contractMax - contractMin
-  if (dataMin === dataMax) {
+  // Two expected values that should be the same can differ in their last
+  // digits, because the chances behind one of them were rescaled to add up to
+  // 100%. Fitting the axis to that difference would only show noise. Compared
+  // with the values, not the market's range, which can be huge on a log scale.
+  const noise = 1e-9 * Math.max(Math.abs(dataMin), Math.abs(dataMax))
+  if (dataMax - dataMin <= noise) {
     const flatPad = Number.isFinite(contractRange) ? contractRange * 0.05 : 0
     return [
       Math.max(dataMin - flatPad, contractMin),

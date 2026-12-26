@@ -72,6 +72,17 @@ describe('the axis in a short range', () => {
     assert.ok(min < low && max > high)
   })
 
+  it('does not zoom in on a difference in the last digits', () => {
+    // No trades in the range: the line enters at `low` and ends at `low`, give
+    // or take a rounding error. The axis labels never ended on such a range.
+    const day = 24 * 60 * 60 * 1000
+    for (const noise of [0, 2 ** -12, 2 ** -10]) {
+      const [min, max] = rangeOf([low, low, low + noise], 52)
+      assert.ok(max - min > 30 * day)
+      assert.ok(min < low && max > low)
+    }
+  })
+
   it('leaves out what came before that', () => {
     const [min] = rangeOf([low, high, high, high], 52)
     assert.ok(min > low)
