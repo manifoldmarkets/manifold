@@ -110,10 +110,11 @@ const AddDashboardModal = (props: {
         <ControlledTabs
           activeIndex={tab}
           onClick={(title, index) => {
-            setTab(index as 0 | 1 | 2 | 3)
             if (title === 'add text') {
               insertItems([newTextItem()])
               setOpen(false)
+            } else {
+              setTab(index as 0 | 1 | 2 | 3)
             }
           }}
           tabs={[
