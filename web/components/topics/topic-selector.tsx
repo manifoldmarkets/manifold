@@ -23,6 +23,7 @@ import { PRIVACY_STATUS_ITEMS } from './topic-privacy-modal'
 import { uniqBy } from 'lodash'
 import { Col } from '../layout/col'
 import { buildArray } from 'common/util/array'
+import { maybePluralize } from 'common/util/format'
 import DropdownMenu from '../widgets/dropdown-menu'
 import { DropdownPill } from '../search/filter-pills'
 
@@ -177,7 +178,8 @@ export function TopicSelector(props: {
                     <span className="truncate">{group.name}</span>
                     <Row className="items-center gap-2">
                       <span className="text-ink-400 text-xs">
-                        {group.totalMembers} followers
+                        {group.totalMembers}{' '}
+                        {maybePluralize('follower', group.totalMembers)}
                       </span>
                       {group.privacyStatus != 'public' && (
                         <span className="text-ink-400">

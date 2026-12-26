@@ -13,6 +13,7 @@ import { isUserLikelySpammer } from 'common/user'
 import { unauthedApi } from 'common/util/api'
 import { buildArray } from 'common/util/array'
 import { removeUndefinedProps } from 'common/util/object'
+import { maybePluralize } from 'common/util/format'
 import { OPEN_SHOWCASE_PICKER_EVENT } from 'web/components/trophies/open-showcase-picker'
 import { ProfileShowcase } from 'web/components/trophies/profile-showcase'
 import { TrophiesTab } from 'web/components/trophies/trophies-tab'
@@ -602,7 +603,7 @@ function ProfilePublicStats(props: {
         <span className={clsx('font-semibold')}>
           {followerIds?.length ?? ''}
         </span>{' '}
-        Followers
+        {maybePluralize('Follower', followerIds?.length ?? 0)}
       </TextButton>
 
       {isCurrentUser && <UserLikedContractsButton user={user} />}

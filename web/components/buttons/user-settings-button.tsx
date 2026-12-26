@@ -6,6 +6,7 @@ import {
 } from 'common/envs/constants'
 import { User, UserBan } from 'common/user'
 import { buildArray } from 'common/util/array'
+import { maybePluralize } from 'common/util/format'
 import { useRouter } from 'next/router'
 import { useEffect, useState } from 'react'
 import { toast } from 'react-hot-toast'
@@ -264,7 +265,10 @@ export function UserSettingButton(props: { user: User }) {
                   content: <AdminPrivateUserData userId={userId} />,
                 },
                 {
-                  title: `${numReferrals} Referrals`,
+                  title: `${numReferrals} ${maybePluralize(
+                    'Referral',
+                    numReferrals
+                  )}`,
                   content: <Referrals user={user} />,
                 },
                 // TODO: if isYou include a tab for users you've blocked?
