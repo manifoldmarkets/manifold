@@ -5,6 +5,11 @@ import { filterDefined } from 'common/util/array'
 import { chunk } from 'lodash'
 import { db } from './db'
 
+// Most comments have no `deleted` field: it is only written when one is
+// deleted. In SQL, `not deleted = 'true'` is unknown when the field is missing,
+// and so leaves those comments out.
+const NOT_DELETED = 'data->>deleted.eq.false,data->>deleted.is.null'
+
 export async function getComment(commentId: string) {
   const res = await db
     .from('contract_comments')
@@ -32,7 +37,7 @@ export async function getCommentThread(commentId: string) {
           .select()
           .eq('contract_id', comment.contractId)
           .not('data->>replyToCommentId', 'is', null)
-          .not('data->>deleted', 'eq', 'true')
+          .or(NOT_DELETED)
           .in('data->>replyToCommentId', [comment.replyToCommentId])
           .order('created_time', { ascending: true })
       ),
@@ -48,7 +53,7 @@ export async function getCommentThread(commentId: string) {
       .select()
       .eq('contract_id', comment.contractId)
       .not('data->>replyToCommentId', 'is', null)
-      .not('data->>deleted', 'eq', 'true')
+      .or(NOT_DELETED)
       .in('data->>replyToCommentId', [commentId])
       .order('created_time', { ascending: true })
   )
@@ -62,7 +67,7 @@ export async function getAllCommentRows(limit: number) {
     db
       .from('contract_comments')
       .select('*')
-      .not('data->>deleted', 'eq', 'true')
+      .or(NOT_DELETED)
       .order('created_time', {
         ascending: false,
       })
@@ -77,7 +82,7 @@ export async function getCommentRows(contractId: string) {
       .from('contract_comments')
       .select()
       .eq('contract_id', contractId)
-      .not('data->>deleted', 'eq', 'true')
+      .or(NOT_DELETED)
       .order('created_time', { ascending: false })
   )
   return data
@@ -93,7 +98,7 @@ export async function getNewCommentRows(
     .select()
     .eq('contract_id', contractId)
     .gt('created_time', afterTime)
-    .not('data->>deleted', 'eq', 'true')
+    .or(NOT_DELETED)
     .order('created_time', { ascending: false })
 
   if (userId) q = q.eq('user_id', userId)
@@ -114,7 +119,7 @@ export async function getRecentCommentsOnContracts(
           .from('contract_comments')
           .select()
           .in('contract_id', ids)
-          .not('data->>deleted', 'eq', 'true')
+          .or(NOT_DELETED)
           .limit(limit)
           .order('created_time', { ascending: false })
       )
@@ -130,6 +135,7 @@ export async function getNumContractComments(contractId: string) {
       .from('contract_comments')
       .select('*', { head: true, count: 'exact' })
       .eq('contract_id', contractId)
+      .or(NOT_DELETED)
   )
   return count ?? 0
 }
