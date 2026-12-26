@@ -2,13 +2,15 @@ import { useEffect, useState } from 'react'
 
 import { assertPerpPositionNumbers } from 'common/perps/amm'
 import { api } from 'web/lib/api/api'
+import { setVisibleInterval } from 'web/lib/util/visible-interval'
 
 // One polled source of truth for a perp market's open positions, shared by
 // the chart overlays, position panel, bet panel, and holders tab.
 //
 // - Polls every POSITIONS_POLL_MS with normal HTTP caching: passive
 //   staleness within the endpoint's max-age is fine, and the shared cache
-//   sheds load at launch scale.
+//   sheds load at launch scale. A hidden tab doesn't poll; it catches up
+//   when it is shown again.
 // - When `refreshKey` bumps (a trade/close just happened on this page), the
 //   refetch bypasses the browser cache. The endpoint is served with
 //   max-age + stale-while-revalidate, so a cached response can legally be
@@ -121,11 +123,11 @@ export const usePerpPositions = (contractId: string, refreshKey = 0) => {
       refreshKey > 0
         ? scheduleFreshBurst(() => load(true))
         : (load(false), undefined)
-    const id = setInterval(() => load(false), POSITIONS_POLL_MS)
+    const stop = setVisibleInterval(() => load(false), POSITIONS_POLL_MS)
     return () => {
       cancelled = true
       cancelBurst?.()
-      clearInterval(id)
+      stop()
     }
   }, [contractId, refreshKey])
 
