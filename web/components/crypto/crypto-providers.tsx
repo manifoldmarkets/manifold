@@ -1,6 +1,4 @@
 'use client'
-import { DaimoSDKProvider } from '@daimo/sdk/web'
-import '@daimo/sdk/web/theme.css'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createContext,
@@ -12,21 +10,6 @@ import {
 import { http, createConfig, WagmiProvider } from 'wagmi'
 import { base, mainnet } from 'wagmi/chains'
 import { injected, walletConnect } from 'wagmi/connectors'
-
-const centerModalStyles = `
-  /* Override Daimo's desktop bottom-sheet positioning to center the modal */
-  @media (min-width: 640px) {
-    .daimo-modal-backdrop + .daimo-fixed.daimo-inset-x-0.daimo-bottom-0.daimo-z-50.daimo-flex.daimo-justify-center.daimo-pointer-events-none {
-      inset: 0 !important;
-      align-items: center !important;
-    }
-  }
-  /* @tailwindcss/forms adds padding to input[type="text"] which collapses
-     Daimo's dynamic-width amount input (width: Nch) to 0px content area */
-  input.daimo-bg-transparent {
-    padding: 0;
-  }
-`
 
 // Context to track if crypto providers are ready
 const CryptoReadyContext = createContext(false)
@@ -83,15 +66,5 @@ export function CryptoProviders({ children }: { children: ReactNode }) {
         </QueryClientProvider>
       </WagmiProvider>
     </CryptoReadyContext.Provider>
-  )
-}
-
-// DaimoProviders - Daimo SDK for payment modals (used by checkout page)
-export function DaimoProviders({ children }: { children: ReactNode }) {
-  return (
-    <DaimoSDKProvider>
-      <style dangerouslySetInnerHTML={{ __html: centerModalStyles }} />
-      {children}
-    </DaimoSDKProvider>
   )
 }
