@@ -159,11 +159,17 @@ export const useSortedPrivateMessageMemberships = (
   const [emptyKey, setEmptyKey] = useState<string>()
 
   useEffect(() => {
-    if (userId)
-      getSortedChatMessageChannels(limit, forChannelId).then((memberships) => {
-        setChannelMemberships(memberships)
-        setEmptyKey(memberships.channels.length ? undefined : key)
-      })
+    if (!userId) return
+    let stale = false
+    getSortedChatMessageChannels(limit, forChannelId).then((memberships) => {
+      // A late answer for the previous chat says nothing about this one.
+      if (stale) return
+      setChannelMemberships(memberships)
+      setEmptyKey(memberships.channels.length ? undefined : key)
+    })
+    return () => {
+      stale = true
+    }
   }, [userId, forChannelId])
   return {
     ...(channelMemberships ?? {
