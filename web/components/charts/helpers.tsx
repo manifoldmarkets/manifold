@@ -673,7 +673,14 @@ export const getVisibleNumericYRange = (params: {
   }
 
   const contractRange = contractMax - contractMin
-  if (dataMin === dataMax) {
+  // Expected values that should be the same can differ in their last digits,
+  // because they are summed in a different order. Fitting the axis to that
+  // difference would only show noise.
+  const isFlat =
+    dataMin === dataMax ||
+    (Number.isFinite(contractRange) &&
+      dataMax - dataMin <= contractRange * 1e-6)
+  if (isFlat) {
     const flatPad = Number.isFinite(contractRange) ? contractRange * 0.05 : 0
     return [
       Math.max(dataMin - flatPad, contractMin),
