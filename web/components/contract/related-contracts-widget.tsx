@@ -257,7 +257,7 @@ const RelatedContractCard = memo(function (props: {
             <span
               className={clsx(
                 'mr-1 text-sm',
-                probChange > 0 ? 'text-green-500' : 'text-red-500'
+                probChange > 0 ? 'text-teal-700' : 'text-scarlet-700'
               )}
             >
               {probChange > 0 ? '+' : ''}
