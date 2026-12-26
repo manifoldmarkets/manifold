@@ -308,7 +308,7 @@ export const AnswerProbInput = (props: {
   const [text, setText] = useState(formatAnswerProb(prob))
 
   useEffect(() => {
-    if (parseFloat(text) !== prob) setText(formatAnswerProb(prob))
+    if (parseAnswerProb(text) !== prob) setText(formatAnswerProb(prob))
     // Only resync when the parent changes the value out from under us.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prob])
@@ -328,9 +328,9 @@ export const AnswerProbInput = (props: {
         value={text}
         onChange={(e) => {
           const value = e.target.value
-          if (value !== '' && !/^\d{0,3}(\.\d{0,2})?$/.test(value)) return
+          if (value !== '' && !/^\d{0,3}([.,]\d{0,2})?$/.test(value)) return
           setText(value)
-          const parsed = parseFloat(value)
+          const parsed = parseAnswerProb(value)
           if (isFinite(parsed)) onChange(parsed)
         }}
         onBlur={() => setText(formatAnswerProb(prob))}
@@ -341,6 +341,9 @@ export const AnswerProbInput = (props: {
     </label>
   )
 }
+
+// Where decimals are written with a comma, phones only offer a comma here.
+const parseAnswerProb = (text: string) => parseFloat(text.replace(',', '.'))
 
 // Trims the float noise that comes out of rescaling an even split.
 const formatAnswerProb = (prob: number) =>
