@@ -12,7 +12,7 @@ import { pointer, select } from 'd3-selection'
 import { CurveFactory, area, line } from 'd3-shape'
 import { ZoomBehavior, zoom, zoomIdentity } from 'd3-zoom'
 import dayjs from 'dayjs'
-import { clamp, sortBy } from 'lodash'
+import { clamp, last, max, min, sortBy } from 'lodash'
 import React, {
   ReactNode,
   SVGProps,
@@ -622,6 +622,23 @@ export const getRightmostVisibleDate = (
   }
 }
 
+// The expected value can lie outside the answers. On a "before ..." market it is
+// after the last date when that date is unlikely to be met. The axis then covers
+// the whole line. It doesn't when only earlier values are outside: an
+// "above ..." market starts at half its highest number.
+export const widenToValues = (
+  range: { min: number; max: number },
+  data: { y: number }[]
+) => {
+  const value = last(data)?.y ?? NaN
+  if (!(value < range.min || value > range.max)) return range
+  const values = data.map((p) => p.y).filter(Number.isFinite)
+  return {
+    min: Math.min(range.min, min(values) ?? value),
+    max: Math.max(range.max, max(values) ?? value),
+  }
+}
+
 // Numeric analogue of binary.tsx's getVisibleYRange. Returns the full contract
 // range by default; when the user has zoomed the x-axis (e.g. by clicking 1D /
 // 1W), returns a padded y-range fit to the visible-window data, clamped to
@@ -635,14 +652,8 @@ export const getVisibleNumericYRange = (params: {
   zoomParams?: ZoomParams
   paddingFraction?: number
 }): [number, number] => {
-  const {
-    data,
-    contractMin,
-    contractMax,
-    zoomY,
-    zoomParams,
-    paddingFraction = 0.1,
-  } = params
+  const { data, zoomY, zoomParams, paddingFraction = 0.1 } = params
+  let { contractMin, contractMax } = params
 
   if (!zoomY || !zoomParams?.xScale) return [contractMin, contractMax]
 
@@ -671,6 +682,9 @@ export const getVisibleNumericYRange = (params: {
   if (!Number.isFinite(dataMin) || !Number.isFinite(dataMax)) {
     return [contractMin, contractMax]
   }
+  // An earlier value can lie outside the answers too
+  contractMin = Math.min(contractMin, dataMin)
+  contractMax = Math.max(contractMax, dataMax)
 
   const contractRange = contractMax - contractMin
   if (dataMin === dataMax) {
