@@ -13,6 +13,7 @@ import { formatLargeNumber, formatPercent } from 'common/util/format'
 import { Bet } from 'common/bet'
 import { STONK_NO, STONK_YES } from 'common/stonk'
 import { AnswerLabel } from './answers/answer-components'
+import { AnswerColorText } from './widgets/answer-color-text'
 import { Answer } from 'common/answer'
 
 export function OutcomeLabel(props: {
@@ -39,6 +40,13 @@ export function OutcomeLabel(props: {
     pseudonym?.[outcome as 'YES' | 'NO'] ?? {}
 
   if (pseudonymName && pseudonymColor) {
+    // An answer's own colour, rather than a colour name.
+    if (pseudonymColor.startsWith('#'))
+      return (
+        <AnswerColorText color={pseudonymColor}>
+          {pseudonymName}
+        </AnswerColorText>
+      )
     return (
       <span
         className={clsx(

@@ -70,6 +70,7 @@ function BetTooltipContent(props: {
   const answerFromContract = getAnswerFromContract(contract, answerId)
   const { answer: fetchedAnswer } = useAnswer(answerId)
   const answer = answerFromContract ?? fetchedAnswer
+  const versusAnswer = versusSide(contract, bet)?.answer
   const isLimitOrder = isNormalLimitOrder(bet)
   const isOrderSale = (bet.orderAmount ?? 0) < 0
   const isAmountSale = bet.amount < 0
@@ -142,20 +143,32 @@ function BetTooltipContent(props: {
         <div>
           Order: {isOrderSale ? 'Sell ' : ''}
           {formatAmount(Math.abs(bet.orderAmount))}{' '}
-          <OutcomeLabel
-            pseudonym={getPseudonym(contract)}
-            outcome={bet.outcome}
-            answer={answer}
-            contract={contract}
-            truncate="short"
-          />
+          {versusAnswer ? (
+            // Uncoloured: the tooltip is dark in light mode and light in dark
+            // mode, the opposite of the page the colours are adjusted for.
+            versusAnswer.text
+          ) : (
+            <OutcomeLabel
+              outcome={bet.outcome}
+              answer={answer}
+              contract={contract}
+              truncate="short"
+            />
+          )}
         </div>
       )}
       <div>
         {amountLabel}: {formatAmount(Math.abs(bet.amount))}
       </div>
       {bet.limitProb !== undefined && (
-        <div>Limit: {formatPercent(bet.limitProb)}</div>
+        <div>
+          Limit:{' '}
+          {formatPercent(
+            versusAnswer
+              ? versusSideProb(bet.outcome, bet.limitProb)
+              : bet.limitProb
+          )}
+        </div>
       )}
       <div>
         {isLimitOrder ? 'Shares filled' : 'Shares'}:{' '}
