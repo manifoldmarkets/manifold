@@ -28,6 +28,8 @@ import { Button } from 'web/components/buttons/button'
 import { buildArray } from 'common/util/array'
 import { getCurrentPortfolio } from 'common/supabase/portfolio-metrics'
 import Link from 'next/link'
+import { useRouter } from 'next/router'
+import { useDefinedSearchParams } from 'web/hooks/use-defined-search-params'
 
 const LEADERBOARD_TYPES = [
   { name: 'Profit', value: 'profit' },
@@ -59,7 +61,19 @@ export default function Leaderboards() {
     setPickedTopic(newTopic)
     setTopicSlug(newTopic?.slug ?? '')
   }
-  const [type, setType] = useState<LeaderboardType>('profit')
+
+  // The tab is in the address, so that Back returns to it.
+  const router = useRouter()
+  const { searchParams, createQueryString } = useDefinedSearchParams()
+  const type: LeaderboardType =
+    LEADERBOARD_TYPES.find((t) => t.value === searchParams.get('tab'))?.value ??
+    'profit'
+  const setType = (newType: LeaderboardType) =>
+    router.replace(
+      '/leaderboards?' + createQueryString('tab', newType),
+      undefined,
+      { shallow: true }
+    )
 
   const [myScores, setMyScores] = useState<MyScores>()
   const user = useUser()
