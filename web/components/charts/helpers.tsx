@@ -673,11 +673,20 @@ export const getVisibleNumericYRange = (params: {
 
   let dataMin = Infinity
   let dataMax = -Infinity
+  // The last value before the range counts too: it is where the line enters.
+  let entry = { x: -Infinity, y: NaN }
   for (const { x, y } of data) {
-    if (x < minXMs || x > maxXMs) continue
-    if (!Number.isFinite(y)) continue
+    if (x > maxXMs || !Number.isFinite(y)) continue
+    if (x < minXMs) {
+      if (x >= entry.x) entry = { x, y }
+      continue
+    }
     if (y < dataMin) dataMin = y
     if (y > dataMax) dataMax = y
+  }
+  if (Number.isFinite(entry.y)) {
+    dataMin = Math.min(dataMin, entry.y)
+    dataMax = Math.max(dataMax, entry.y)
   }
   if (!Number.isFinite(dataMin) || !Number.isFinite(dataMax)) {
     return [contractMin, contractMax]
