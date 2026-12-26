@@ -17,11 +17,11 @@ const zoomedTo = (from: number, to: number) => {
   } as unknown as ZoomParams
 }
 
-const rangeOf = (values: number[]) =>
+const rangeOf = (values: number[], [min, max] = [contractMin, contractMax]) =>
   getVisibleNumericYRange({
     data: values.map((y, i) => ({ x: 50 + i, y })),
-    contractMin,
-    contractMax,
+    contractMin: min,
+    contractMax: max,
     zoomY: true,
     zoomParams: zoomedTo(40, 100),
   })
@@ -41,6 +41,11 @@ describe('the axis of a chart whose value has not moved', () => {
   it('still fits the axis to a small real move', () => {
     const [min, max] = rangeOf([expected, expected + DAY / 24])
     assert.ok(max - min < DAY)
+  })
+
+  it('fits the axis to a move that is small beside a huge range', () => {
+    const [min, max] = rangeOf([5, 14], [0, 10_000_000])
+    assert.ok(min > 4 && max < 15)
   })
 })
 
