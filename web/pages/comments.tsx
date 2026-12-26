@@ -1,5 +1,6 @@
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useUser } from 'web/hooks/use-user'
+import { SEO } from 'web/components/SEO'
 import { Page } from 'web/components/layout/page'
 import { Col } from 'web/components/layout/col'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
@@ -16,6 +17,11 @@ const limit = 20
 export default function CommentsPage() {
   return (
     <Page trackPageView={'comments page'}>
+      <SEO
+        title="Comments"
+        description="The best recent comments on Manifold."
+        url="/comments"
+      />
       <Comments />
       {/* <Tabs
         className={'p-2'}
