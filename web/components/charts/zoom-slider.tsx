@@ -5,6 +5,13 @@ import { useMemo } from 'react'
 import { Col } from '../layout/col'
 import { clamp } from 'lodash'
 
+// How far an arrow key moves a handle: a 500th of the range (ten times that with
+// Shift). Dragging moves in the same steps, which are too small to notice.
+// Rounded up, so that on all but the shortest ranges the last step still
+// reaches the end.
+const getSliderStep = (min: Date, max: Date) =>
+  Math.max(1, Math.ceil((max.valueOf() - min.valueOf()) / 500))
+
 // assumes x is time and we're zooming over a time period
 export const ZoomSlider = (props: {
   zoomParams: ZoomParams
@@ -33,6 +40,7 @@ export const ZoomSlider = (props: {
         highValue={hi.valueOf()}
         min={min.valueOf()}
         max={max.valueOf()}
+        step={getSliderStep(min, max)}
         setValues={rescaleBetween}
         color={color}
         ariaLabel="Chart date range"
