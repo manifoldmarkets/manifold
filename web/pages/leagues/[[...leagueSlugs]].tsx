@@ -63,11 +63,13 @@ export async function getStaticProps(props: {
         ? parseInt(seasonParam)
         : undefined
 
-    const currentSeasonInfo = await api('get-season-info', {})
-    const seasonInfo = await api('get-season-info', season ? { season } : {})
+    const [currentSeasonInfo, seasonInfo] = await Promise.all([
+      api('get-season-info', {}),
+      season ? api('get-season-info', { season }) : undefined,
+    ])
     return {
       props: {
-        initialSeasonInfo: seasonInfo,
+        initialSeasonInfo: seasonInfo ?? currentSeasonInfo,
         currentSeasonInfo,
       },
       revalidate: 60,
