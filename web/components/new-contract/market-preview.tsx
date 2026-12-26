@@ -604,7 +604,7 @@ export function MarketPreview(props: {
                 </span>
                 <button
                   onClick={() => onOpenCloseDateModal()}
-                  className="text-ink-600 hover:text-ink-700 flex items-center gap-1 text-xs transition-colors"
+                  className="text-ink-600 hover:text-ink-700 -my-1 flex items-center gap-1 py-1 text-xs transition-colors"
                 >
                   <span>
                     {props.closeTimeDescription ??
