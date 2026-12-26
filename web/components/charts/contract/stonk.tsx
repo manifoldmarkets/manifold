@@ -3,6 +3,7 @@ import { last, maxBy, minBy } from 'lodash'
 import { scaleTime, scaleLinear } from 'd3-scale'
 import { getInitialProbability, getProbability } from 'common/calculate'
 import { formatLargeNumber } from 'common/util/format'
+import { floatingEqual } from 'common/util/math'
 import { StonkContract } from 'common/contract'
 import { getEndDate, getRightmostVisibleDate, ZoomParams } from '../helpers'
 import { SingleValueHistoryChart } from '../generic-charts'
@@ -19,6 +20,19 @@ const getBetPoints = (
   scaleP: (p: number) => number
 ) => {
   return bets.map((pt) => ({ x: pt.x, y: scaleP(pt.y), obj: pt.obj }))
+}
+
+// A price that hasn't moved would give the axis no height. It then opens by 5
+// percentage points of the chance behind the price, each way.
+export const getPriceRange = (
+  contract: StonkContract,
+  minProb: number,
+  maxProb: number
+) => {
+  const pad = floatingEqual(minProb, maxProb) ? 0.05 : 0
+  return [minProb - pad, maxProb + pad].map((p) =>
+    getStonkPriceAtProb(contract, p)
+  )
 }
 
 export const StonkContractChart = (props: {
@@ -45,8 +59,7 @@ export const StonkContractChart = (props: {
     () => maxBy(betPointsInRange, (pt) => pt.y)?.y ?? 0.9999,
     [betPointsInRange]
   )
-  const min = getStonkPriceAtProb(contract, minProb)
-  const max = getStonkPriceAtProb(contract, maxProb)
+  const [min, max] = getPriceRange(contract, minProb, maxProb)
   const scaleP = useMemo(getScaleP, [])
   const startP = scaleP(getInitialProbability(contract))
   const endP = scaleP(getProbability(contract))
