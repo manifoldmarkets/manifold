@@ -41,6 +41,10 @@ export const usePerpOrder = (contractId: string, onFilled?: () => void) => {
     let disposed = false
     let loading = false
     let lookedAt = -Infinity
+    // The newest order there was when none was waiting, by the server's clock:
+    // any later one is new. A waiting order hides whether a newer one had
+    // already finished before the page was opened, so until then: not known.
+    let newestAt = Infinity
     const load = async () => {
       if (loading) return
       loading = true
@@ -74,12 +78,12 @@ export const usePerpOrder = (contractId: string, onFilled?: () => void) => {
           return
         // A new order can also come and go between two slow looks. After a
         // longer gap, hidden or offline, it may be hours old: don't report it.
-        const missed =
-          Date.now() - lookedAt < 2 * IDLE_POLL_MS &&
-          next &&
-          next.id !== previous?.id &&
-          !reported.has(next.id)
+        if (Date.now() - lookedAt >= 2 * IDLE_POLL_MS) newestAt = Infinity
         lookedAt = Date.now()
+        const missed =
+          next && next.createdTime > newestAt && !reported.has(next.id)
+        if (!watching && next?.status !== 'pending')
+          newestAt = next?.createdTime ?? 0
         current.current = next
         setOrder(next)
         if (

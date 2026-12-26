@@ -38,6 +38,8 @@ const pendingOrder: Order = {
 let page: ReturnType<typeof openPage>
 let user: { id: string } | null
 let order: Order | null
+// When the answer depends on whether the page asks for one order by id.
+let answer: ((props: { orderId?: string }) => Order) | undefined
 let calls: { path: string; props: object }[]
 let toasts: string[]
 
@@ -62,6 +64,7 @@ beforeEach(() => {
   Object.assign(page.document, { hidden: false })
   user = { id: 'me' }
   order = null
+  answer = undefined
   calls = []
   toasts = []
   const toast = (text: string) => void toasts.push(text)
@@ -69,7 +72,9 @@ beforeEach(() => {
     'web/lib/api/api': {
       api: async (path: string, props: object) => {
         calls.push({ path, props })
-        return path === 'get-perp-order' ? { order } : []
+        return path === 'get-perp-order'
+          ? { order: answer ? answer(props) : order }
+          : []
       },
     },
     'web/hooks/use-user': { useUser: () => user },
@@ -135,6 +140,49 @@ test('an order placed elsewhere and filled between two looks is reported', async
   await setHidden(false)
   assert.equal(toasts.length, 1)
   assert.equal(filled, 1)
+})
+
+test('an order that finished before the page was opened is not reported', async () => {
+  const { usePerpOrder } = await import('./use-perp-order')
+  // A waiting order comes first, so it hides the newer one that is done.
+  const newer = { ...pendingOrder, id: 'newer', status: 'filled' }
+  newer.createdTime = 2
+  order = pendingOrder
+  let filled = 0
+  await mountComponent(
+    () => void usePerpOrder('market', () => filled++) ?? null
+  )
+  answer = ({ orderId }) =>
+    orderId ? { ...pendingOrder, status: 'filled' } : newer
+  await pass(2000)
+  assert.deepEqual(calls.at(-1)?.props, { contractId: 'market' })
+  assert.equal(filled, 1)
+  assert.equal(toasts.length, 1)
+
+  // One placed elsewhere after that is.
+  answer = undefined
+  order = { ...newer, id: 'latest', createdTime: 3 }
+  await pass(15_000)
+  assert.equal(filled, 2)
+  assert.equal(toasts.length, 2)
+})
+
+test('an order placed elsewhere while another waits is reported', async () => {
+  const { usePerpOrder } = await import('./use-perp-order')
+  let filled = 0
+  await mountComponent(
+    () => void usePerpOrder('market', () => filled++) ?? null
+  )
+  // The page saw no order at all when it was opened.
+  order = pendingOrder
+  await pass(15_000)
+  const newer = { ...pendingOrder, id: 'newer', status: 'filled' }
+  newer.createdTime = 2
+  answer = ({ orderId }) =>
+    orderId ? { ...pendingOrder, status: 'filled' } : newer
+  await pass(2000)
+  assert.equal(filled, 2)
+  assert.equal(toasts.length, 2)
 })
 
 test('an order placed in one panel is followed by the others', async () => {
