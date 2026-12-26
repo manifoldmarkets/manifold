@@ -269,7 +269,8 @@ export default function LimitOrderPanel(props: {
                 contract.max,
                 contract.isLogScale
               )
-            : limitProbInt / 100,
+            : // The server only takes whole percents.
+              Math.round(limitProbInt) / 100,
           0.001,
           0.999
         )
@@ -499,6 +500,11 @@ export default function LimitOrderPanel(props: {
                 const val =
                   e.target.value === '' ? undefined : Number(e.target.value)
                 setLimitProbIntClamped(val)
+              }}
+              // Not while you type: 42.5 would be 43, and the next key 435.
+              onBlur={() => {
+                if (limitProbInt !== undefined && !isPseudoNumeric)
+                  setLimitProbInt(Math.round(limitProbInt))
               }}
             />
             <Row
