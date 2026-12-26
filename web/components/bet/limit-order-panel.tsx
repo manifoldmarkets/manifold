@@ -12,6 +12,7 @@ import {
   MarketContract,
   MultiContract,
 } from 'common/contract'
+import { readableTextColor } from 'common/sports-team-colors'
 import { showsSideProbability, versusSide, versusSideProb } from 'common/versus'
 import { TRADE_TERM } from 'common/envs/constants'
 import { CandidateBet } from 'common/new-bet'
@@ -385,6 +386,10 @@ export default function LimitOrderPanel(props: {
   const returnPercent = formatPercent(currentReturn)
 
   const hideYesNo = isBinaryMC || !!pseudonym
+  // The button's colour on a versus market.
+  const answerColor = compact
+    ? undefined
+    : binaryMCColors?.[outcome == 'YES' ? 0 : 1]
 
   const expirationItems = expirationOptions.map((option) => ({
     name: option.label,
@@ -655,11 +660,14 @@ export default function LimitOrderPanel(props: {
                   }
                   loading={isSubmitting}
                   className={clsx('flex-1 text-white')}
-                  style={{
-                    backgroundColor: compact
-                      ? undefined
-                      : binaryMCColors?.[outcome == 'YES' ? 0 : 1],
-                  }}
+                  style={
+                    answerColor
+                      ? {
+                          backgroundColor: answerColor,
+                          color: readableTextColor(answerColor),
+                        }
+                      : undefined
+                  }
                   onClick={submitBet}
                 >
                   {isSubmitting ? (
