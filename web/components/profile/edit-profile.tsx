@@ -1,7 +1,7 @@
 import { PrivateUser, User } from 'common/user'
 
 import { useRouter } from 'next/router'
-import { ReactNode, useCallback, useState } from 'react'
+import { ReactNode, useCallback, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { Button } from 'web/components/buttons/button'
 import { Col } from 'web/components/layout/col'
@@ -89,6 +89,9 @@ export const EditProfile = (props: {
   }, [bio, website, twitterHandle, discordHandle, name, username, user])
   const updates = getUpdates()
 
+  const typed = useRef({ name, username })
+  typed.current = { name, username }
+
   const handleSave = async () => {
     if (Object.keys(updates).length > 0) {
       setLoading(true)
@@ -96,8 +99,10 @@ export const EditProfile = (props: {
         const saved = await api('me/update', updates)
         toast.success('Profile updated successfully')
         // The server drops accents, spaces and symbols from a username, and cuts
-        // long names: show what was really saved.
-        updateUserState({ name: saved.name, username: saved.username })
+        // long names: show what was really saved, unless you typed on meanwhile.
+        if (typed.current.name === name) updateUserState({ name: saved.name })
+        if (typed.current.username === username)
+          updateUserState({ username: saved.username })
         // A profile's address is its username, so the old one stops working.
         if (
           saved.username !== user.username &&
