@@ -91,8 +91,10 @@ export const UserLikedContractsButton = memo(
                       {contract.question}
                     </Link>
                   </Col>
-                  <XIcon
-                    className="ml-2 h-5 w-5 shrink-0 cursor-pointer"
+                  <button
+                    type="button"
+                    aria-label={`Unlike ${contract.question}`}
+                    className="ml-2 shrink-0"
                     onClick={() => {
                       unreact(contract.id, 'contract', 'like')
                       setLikedContent((liked) =>
@@ -100,7 +102,9 @@ export const UserLikedContractsButton = memo(
                       )
                       setLikedContentCount(likedContentCount - 1)
                     }}
-                  />
+                  >
+                    <XIcon className="h-5 w-5" aria-hidden="true" />
+                  </button>
                 </Row>
               ))}
             </Col>
