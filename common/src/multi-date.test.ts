@@ -14,7 +14,7 @@ describe('formatExpectedDate', () => {
 
   // Run with TZ=America/Los_Angeles and TZ=Asia/Tokyo too: it can't be changed
   // from inside a test.
-  it("reads the same in every timezone", () => {
+  it('reads the same in every timezone', () => {
     expect(formatExpectedDate(july8, days)).toBe('July 8, 2027')
     expect(formatExpectedDate(july8, days, false)).toBe('7/8/27')
     expect(
