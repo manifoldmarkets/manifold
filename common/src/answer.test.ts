@@ -1,5 +1,10 @@
 import { MultiContract, SORTS } from './contract'
-import { Answer, getSortedAnswers, sortAnswers } from './answer'
+import {
+  Answer,
+  getSortedAnswers,
+  MAX_DEFAULT_ANSWERS,
+  sortAnswers,
+} from './answer'
 
 const makeAnswer = (id: string, prob: number, index: number): Answer => ({
   id,
@@ -54,5 +59,41 @@ describe('prob-mid answer sort', () => {
     expect(
       getSortedAnswers(contract, sorted, 'prob-mid', ['a']).map((a) => a.id)
     ).toEqual(['b', 'd', 'e', 'a'])
+  })
+})
+
+describe('a market with a hundred answers', () => {
+  // Each one starts at the same small chance.
+  const many = Array.from({ length: 101 }, (_, i) =>
+    makeAnswer(`${i}`, 1 / 101, i)
+  )
+  const market = { ...contract, answers: many } as MultiContract
+  const shown = (sort: 'prob-desc' | 'prob-mid', selected?: string[]) =>
+    getSortedAnswers(
+      market,
+      sortAnswers(market, many, sort),
+      sort,
+      selected
+    ).map((a) => a.id)
+  const firstTwenty = many.slice(0, MAX_DEFAULT_ANSWERS).map((a) => a.id)
+
+  it('lists answers although none is above 1%', () => {
+    expect(shown('prob-desc')).toEqual(firstTwenty)
+    expect(shown('prob-mid')).toEqual(firstTwenty)
+  })
+
+  it('keeps the list when an answer is selected', () => {
+    expect(shown('prob-desc', ['3'])).toEqual(firstTwenty)
+  })
+
+  it('hides the others again once one is above 1%', () => {
+    const traded = many.map((a) => (a.id === '7' ? { ...a, prob: 0.4 } : a))
+    expect(
+      getSortedAnswers(
+        market,
+        sortAnswers(market, traded, 'prob-desc'),
+        'prob-desc'
+      ).map((a) => a.id)
+    ).toEqual(['7'])
   })
 })
