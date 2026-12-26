@@ -12,6 +12,7 @@ import { useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 import { FaUserFriends, FaUserMinus } from 'react-icons/fa'
 import { GiSpeakerOff } from 'react-icons/gi'
+import { SEO } from 'web/components/SEO'
 import {
   ChatMessageItem,
   SystemChatMessageItem,
@@ -68,6 +69,12 @@ export default function PrivateMessagesPage() {
 
   return (
     <Page trackPageView={'private messages page'}>
+      {/* Don't name the members: titles end up in history and analytics. */}
+      <SEO
+        title="Private chat"
+        description="A private chat on Manifold."
+        url={channelId ? `/messages/${channelId}` : undefined}
+      />
       {router.isReady && channelId && user ? (
         <PrivateMessagesContent user={user} channelId={channelId} />
       ) : (
