@@ -1113,6 +1113,53 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
+test('a failed notifications request is reported, keeps a cached list and can be retried', async () => {
+  const cached = { id: 'cached', createdTime: 10 }
+  const loaded = { id: 'loaded', createdTime: 20 }
+  const { useNotifications } = load(
+    'client-common/src/hooks/use-notifications.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'client-common/hooks/use-api-subscription': {
+        useApiSubscription: () => undefined,
+      },
+    },
+    { console: { ...console, error: () => undefined } }
+  )
+
+  for (const cache of [undefined, [cached]]) {
+    const requests = []
+    const api = () => {
+      requests.push(deferred())
+      return requests.at(-1).promise
+    }
+    const useCachedState = (_, key) => {
+      const [value, setValue] = React.useState(
+        key === 'notifications-bob' ? cache : undefined
+      )
+      return [value, setValue, true]
+    }
+    const page = await mount(() => useNotifications('bob', api, useCachedState))
+    assert.equal(page.value.error, false)
+
+    await act(async () => requests[0].reject(new Error('offline')))
+    assert.equal(page.value.error, true)
+    assert.deepEqual(page.value.notifications, cache)
+
+    await act(async () => page.value.retry())
+    assert.equal(requests.length, 2)
+    assert.equal(page.value.error, false, 'loading again, so no error')
+
+    await act(async () => requests[1].resolve([loaded]))
+    assert.equal(page.value.error, false)
+    assert.deepEqual(
+      Array.from(page.value.notifications, (n) => n.id),
+      ['loaded', ...(cache ?? []).map((n) => n.id)]
+    )
+  }
+})
+
 test('the notification bell resumes from the newest HTTP row after a live delivery', async () => {
   const first = { id: 'first', createdTime: 10 }
   const missed = { id: 'missed', createdTime: 20 }
