@@ -323,8 +323,8 @@ const QuestRow = (props: {
             </span>
             <span
               className={clsx(
-                'text-ink-500 text-sm',
-                complete && 'text-indigo-500'
+                'text-sm',
+                complete ? 'text-primary-600' : 'text-ink-500'
               )}
             >
               {complete ? 'Complete!' : status}
