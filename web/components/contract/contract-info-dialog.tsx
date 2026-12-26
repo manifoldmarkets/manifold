@@ -171,11 +171,11 @@ export const Stats = (props: {
       contract.outcomeType === 'BOUNTIED_QUESTION')
 
   return (
-    <Table className="table-fixed whitespace-normal sm:whitespace-nowrap">
+    <Table className="table-fixed max-sm:whitespace-normal sm:whitespace-nowrap">
       <tbody>
         <tr>
           <td>Type</td>
-          <td className="flex gap-1">
+          <td className="flex gap-1 max-sm:flex-wrap">
             {typeDisplay}
             {mechanismDisplay && (
               <>
