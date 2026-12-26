@@ -51,7 +51,14 @@ type MyScores = {
 export default function Leaderboards() {
   const [topicSlug, setTopicSlug] = usePersistentQueryState(TOPIC_KEY, '')
   const topicFromRouter = useTopicFromRouter(topicSlug)
-  const [topic, setTopic] = useState<LiteGroup | undefined>()
+  // A picked topic shows at once. One from a link has to be looked up first.
+  const [pickedTopic, setPickedTopic] = useState<LiteGroup>()
+  const topic: LiteGroup | undefined =
+    pickedTopic?.slug === topicSlug ? pickedTopic : topicFromRouter
+  const setTopic = (newTopic: LiteGroup | undefined) => {
+    setPickedTopic(newTopic)
+    setTopicSlug(newTopic?.slug ?? '')
+  }
   const [type, setType] = useState<LeaderboardType>('profit')
 
   const [myScores, setMyScores] = useState<MyScores>()
@@ -109,17 +116,6 @@ export default function Leaderboards() {
       })
     })()
   }, [user?.id])
-
-  useEffect(() => {
-    setTopic(topicFromRouter)
-  }, [topicFromRouter])
-  useEffect(() => {
-    if (topic) {
-      setTopicSlug(topic.slug)
-    } else {
-      setTopicSlug('')
-    }
-  }, [topic])
 
   const token = 'MANA'
 
