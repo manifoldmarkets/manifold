@@ -119,6 +119,7 @@ function NotificationsContent(props: {
     groupedMentionNotifications,
     markAllAsSeen,
     error,
+    loaded,
     retry,
   } = useGroupedNotifications(
     user,
@@ -185,6 +186,7 @@ function NotificationsContent(props: {
                   mostRecentNotification={mostRecentNotification}
                   markAllAsSeen={markAllAsSeen}
                   error={error}
+                  loaded={loaded}
                   retry={retry}
                 />
               ),
@@ -314,6 +316,7 @@ export function NotificationsList(props: {
   emptyTitle?: string
   markAllAsSeen?: () => void
   error?: boolean
+  loaded?: boolean
   retry?: () => void
 }) {
   const {
@@ -324,6 +327,7 @@ export function NotificationsList(props: {
     markAllAsSeen,
     pinnedNotifications,
     error,
+    loaded,
     retry,
   } = props
   const [queryPage, setPage] = useState(0)
@@ -349,12 +353,15 @@ export function NotificationsList(props: {
   const { isNative } = useNativeInfo()
 
   useEffect(() => {
-    if (!privateUser || !isPageVisible) return
+    // This marks all of them, also any that this page never got to show, so
+    // wait until the list has loaded.
+    if (!privateUser || !isPageVisible || !loaded) return
     markAllNotifications({ seen: true })
     markAllAsSeen?.()
   }, [
     privateUser?.id,
     isPageVisible,
+    loaded,
     mostRecentNotification?.id,
     markAllAsSeen,
   ])
