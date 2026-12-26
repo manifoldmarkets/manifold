@@ -7,10 +7,11 @@ import {
 import { LinkPreviews } from 'common/link-preview'
 import { useUser } from 'web/hooks/use-user'
 import { useDashboardFromSlug } from 'web/hooks/use-dashboard'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ENV_CONFIG, isAdminId, isModId } from 'common/envs/constants'
 import { useWarnUnsavedChanges } from 'web/hooks/use-warn-unsaved-changes'
 import { SEO } from 'web/components/SEO'
+import { isEqual, pickBy } from 'lodash'
 import Head from 'next/head'
 import { Col } from 'web/components/layout/col'
 import { InputWithLimit } from 'web/components/dashboard/input-with-limit'
@@ -77,12 +78,27 @@ export function DashboardPage(props: {
     dashboard.title.length > 0 &&
     dashboard.title.length <= MAX_DASHBOARD_TITLE_LENGTH
 
-  // Update the dashboard state if a new fetchedDashboard becomes available
+  // Update the dashboard state if a new fetchedDashboard becomes available. It
+  // can be slow, so don't let it replace the parts they changed meanwhile, or
+  // what they saved.
+  const hasSaved = useRef(false)
   useEffect(() => {
-    if (fetchedDashboard) {
-      setDashboard(fetchedDashboard)
-      setSavedDashboard(fetchedDashboard)
-    }
+    if (!fetchedDashboard) return
+    const isAnother = (d: Dashboard) => d.id !== fetchedDashboard.id
+    if (hasSaved.current && !isAnother(dashboard)) return
+    setDashboard((d) =>
+      isAnother(d)
+        ? fetchedDashboard
+        : {
+            ...fetchedDashboard,
+            ...pickBy(
+              d,
+              (value, key) =>
+                !isEqual(value, savedDashboard[key as keyof Dashboard])
+            ),
+          }
+    )
+    setSavedDashboard(fetchedDashboard)
   }, [fetchedDashboard])
 
   const updateItems = (newItems: DashboardItem[]) =>
@@ -111,6 +127,7 @@ export function DashboardPage(props: {
         items: dashboard.items,
         topics: dashboard.topics,
       })
+      hasSaved.current = true
       setEditMode(false)
       // Don't pull the user back if they went to another page meanwhile
       if (window.location.pathname !== pathName) return
