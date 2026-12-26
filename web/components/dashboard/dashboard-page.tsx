@@ -69,6 +69,9 @@ export function DashboardPage(props: {
   } = props
   const fetchedDashboard = useDashboardFromSlug(slug)
   const [dashboard, setDashboard] = useState<Dashboard>(initialDashboard)
+  // The last version from the server, for Cancel to go back to
+  const [savedDashboard, setSavedDashboard] =
+    useState<Dashboard>(initialDashboard)
 
   const isValid =
     dashboard.title.length > 0 &&
@@ -78,6 +81,7 @@ export function DashboardPage(props: {
   useEffect(() => {
     if (fetchedDashboard) {
       setDashboard(fetchedDashboard)
+      setSavedDashboard(fetchedDashboard)
     }
   }, [fetchedDashboard])
 
@@ -111,7 +115,11 @@ export function DashboardPage(props: {
       // Don't pull the user back if they went to another page meanwhile
       if (window.location.pathname !== pathName) return
       if (data?.updateDashboard) {
-        setDashboard(convertDashboardSqltoTS(data.updateDashboard) as any)
+        const updated = convertDashboardSqltoTS(
+          data.updateDashboard
+        ) as Dashboard
+        setDashboard(updated)
+        setSavedDashboard(updated)
       }
       router.replace(pathName)
     } catch (e) {
@@ -223,8 +231,7 @@ export function DashboardPage(props: {
               color="gray"
               disabled={saving}
               onClick={() => {
-                // reset to original state
-                setDashboard(fetchedDashboard || initialDashboard)
+                setDashboard(savedDashboard)
                 setEditMode(false)
                 router.replace(pathName.split('?')[0])
               }}
