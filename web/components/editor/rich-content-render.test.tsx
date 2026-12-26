@@ -27,6 +27,7 @@ import { Node as ProseMirrorNode } from 'prosemirror-model'
 import { renderToStaticMarkup } from 'react-dom/server'
 import Iframe from 'common/util/tiptap-iframe'
 import { JSONEmpty } from 'web/components/contract/contract-description'
+import { NativeContext } from 'web/components/native-message-provider'
 import { Content, editorExtensions } from 'web/components/widgets/editor'
 import {
   cleanStoredDoc,
@@ -1098,6 +1099,24 @@ test('link marks only ever point at http(s), a site path or an anchor', () => {
     render(doc(paragraph(text('x', link(href))))).match(/<a [^>]*>/)?.[0]
   assert.ok(!anchor('/browse')?.includes('target='))
   assert.ok(!anchor('https://manifold.markets/browse')?.includes('target='))
+  // a file on this site is not a page, so it opens like an outside link
+  for (const file of ['/maniperp.pdf', 'https://manifold.markets/a.PDF?x=1#p2'])
+    assert.ok(anchor(file)?.includes('target="_blank"'), file)
+  assert.ok(!anchor('/browse?q=a.pdf#b.pdf')?.includes('target='))
+  // except in the app, which ignores new windows for our own site
+  const inApp = (href: string) => {
+    const content = doc(paragraph(text('x', link(href)))) as JSONContent
+    return renderToStaticMarkup(
+      <NativeContext.Provider
+        value={{ isNative: true, platform: 'ios', version: '1', isIOS: true }}
+      >
+        <Content content={content} size="md" />
+      </NativeContext.Provider>
+    )
+  }
+  assert.match(inApp('/maniperp.pdf'), /target="_self"/)
+  assert.match(inApp('https://manifold.markets/a.pdf'), /target="_self"/)
+  assert.match(inApp('https://example.com/a.pdf'), /target="_blank"/)
   assert.ok(anchor('https://example.com/')?.includes('target="_blank"'))
   assert.ok(anchor('https://example.com/')?.includes('rel="noopener ugc"'))
 })
