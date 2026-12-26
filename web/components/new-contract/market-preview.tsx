@@ -22,7 +22,6 @@ import {
 } from 'common/contract'
 import { Group } from 'common/group'
 import { User } from 'common/user'
-import { formatMoney } from 'common/util/format'
 import { removeEmojis } from 'common/util/string'
 import { sum } from 'lodash'
 import dayjs from 'dayjs'
@@ -52,6 +51,7 @@ import { TopicTag } from '../topics/topic-tag'
 import { InfoTooltip } from '../widgets/info-tooltip'
 import { ProbabilitySlider } from '../widgets/probability-input'
 import ShortToggle from '../widgets/short-toggle'
+import { AddedAnswerCost } from './added-answer-cost'
 import { MarketTypeSuggestionBanner } from './market-type-suggestion-banner'
 import {
   MarketTypeSuggestion,
@@ -1348,42 +1348,7 @@ export function MarketPreview(props: {
                       >
                         <PlusIcon className="h-4 w-4" />
                         Add answer
-                        {(() => {
-                          // Calculate marginal cost for adding one more answer
-                          const currentCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    answers.length * answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const newCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    (answers.length + 1) *
-                                      answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const marginalCost = newCost - currentCost
-                          return marginalCost > 0 ? (
-                            <span className="text-ink-500 text-xs">
-                              +{formatMoney(marginalCost)}
-                            </span>
-                          ) : null
-                        })()}
+                        <AddedAnswerCost data={data} />
                       </button>
                     )}
                   </Row>
@@ -1865,43 +1830,7 @@ export function MarketPreview(props: {
                         <PlusIcon className="h-4 w-4" />
                         Add{' '}
                         {data.shouldAnswersSumToOne ? 'bucket' : 'threshold'}
-                        {(() => {
-                          // Calculate marginal cost for adding one more answer
-                          const currentCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    answers.length * answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const newCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    (answers.length + 1) *
-                                      answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const marginalCost = newCost - currentCost
-
-                          return marginalCost > 0 ? (
-                            <span className="text-ink-500 text-xs">
-                              +{formatMoney(marginalCost)}
-                            </span>
-                          ) : null
-                        })()}
+                        <AddedAnswerCost data={data} />
                       </button>
                     )}
                   </Col>
@@ -2246,43 +2175,7 @@ export function MarketPreview(props: {
                         <PlusIcon className="h-4 w-4" />
                         Add{' '}
                         {data.shouldAnswersSumToOne ? 'bucket' : 'threshold'}
-                        {(() => {
-                          // Calculate marginal cost for adding one more answer
-                          const currentCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    answers.length * answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const newCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    (answers.length + 1) *
-                                      answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const marginalCost = newCost - currentCost
-
-                          return marginalCost > 0 ? (
-                            <span className="text-ink-500 text-xs">
-                              +{formatMoney(marginalCost)}
-                            </span>
-                          ) : null
-                        })()}
+                        <AddedAnswerCost data={data} />
                       </button>
                     )}
                   </Col>
