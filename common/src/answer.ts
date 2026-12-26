@@ -143,14 +143,16 @@ export function getSortedAnswers(
     }
     return true
   }
+  const isSelected = (answer: Answer) => selectedAnswerIds?.includes(answer.id)
   // With 100 answers each one starts at 1% or less. Hiding them all would
   // leave an empty list.
-  const hideNone = !sortedAnswers.some(isInPlay)
-  return sortedAnswers
-    .filter(
-      (answer) =>
-        hideNone || selectedAnswerIds?.includes(answer.id) || isInPlay(answer)
+  if (!sortedAnswers.some(isInPlay)) {
+    return sortedAnswers.filter(
+      (answer, i) => i < MAX_DEFAULT_ANSWERS || isSelected(answer)
     )
+  }
+  return sortedAnswers
+    .filter((answer) => isSelected(answer) || isInPlay(answer))
     .slice(0, MAX_DEFAULT_ANSWERS)
 }
 

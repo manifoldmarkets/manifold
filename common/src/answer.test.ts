@@ -86,6 +86,10 @@ describe('a market with a hundred answers', () => {
     expect(shown('prob-desc', ['3'])).toEqual(firstTwenty)
   })
 
+  it('also lists a selected answer from further down', () => {
+    expect(shown('prob-desc', ['50'])).toEqual([...firstTwenty, '50'])
+  })
+
   it('hides the others again once one is above 1%', () => {
     const traded = many.map((a) => (a.id === '7' ? { ...a, prob: 0.4 } : a))
     expect(
