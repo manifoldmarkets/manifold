@@ -50,18 +50,21 @@ export const QuestionsTopicTitle = forwardRef(
               color={isFollowing ? 'indigo' : 'indigo-outline'}
               className="gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium shadow-sm"
               loading={loading}
-              disabled={loading || !user || isFollowing === undefined}
+              disabled={loading || isFollowing === undefined}
               size="sm"
               onClick={async () => {
                 setLoading(true)
-                if (isFollowing) {
-                  await internalUnfollowTopic(user, topic)
-                  setIsFollowing(false)
-                } else {
-                  await internalFollowTopic(user, topic)
-                  setIsFollowing(true)
+                try {
+                  const changed = isFollowing
+                    ? await internalUnfollowTopic(user, topic)
+                    : await internalFollowTopic(user, topic)
+                  if (changed) setIsFollowing(!isFollowing)
+                } catch (e) {
+                  // They closed the sign-in window, or it was blocked.
+                  console.error(e)
+                } finally {
+                  setLoading(false)
                 }
-                setLoading(false)
               }}
             >
               {loading ? null : isFollowing ? (
@@ -100,9 +103,9 @@ export const QuestionsTopicTitle = forwardRef(
             isMember={!!isFollowing}
             unfollow={() => {
               setIsFollowing(false)
-              internalUnfollowTopic(user, topic).catch(() =>
-                setIsFollowing(true)
-              )
+              internalUnfollowTopic(user, topic).then((changed) => {
+                if (!changed) setIsFollowing(true)
+              })
             }}
             addAbout={addAbout}
             user={user}
