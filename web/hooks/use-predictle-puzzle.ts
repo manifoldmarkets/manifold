@@ -10,10 +10,14 @@ export const getTodayDateStringPT = () =>
 // which can be days in the app or a forgotten tab, so ask again when the
 // reader comes back to a puzzle from an earlier day.
 export const usePredictlePuzzle = () => {
-  const { data, error, loading, refresh } = useAPIGetter(
-    'get-predictle-markets',
-    {}
-  )
+  // Skips the browser's own cache, which keeps an answer for a minute: just
+  // after midnight that could still be yesterday's puzzle.
+  const {
+    data,
+    error,
+    loading,
+    refreshFresh: refresh,
+  } = useAPIGetter('get-predictle-markets', {})
   const isPageVisible = useIsPageVisible()
   const isOld = () => !!data && data.dateString < getTodayDateStringPT()
 
