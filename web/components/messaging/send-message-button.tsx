@@ -150,7 +150,7 @@ export const SendMessageButton = (props: {
               hideToolbar={true}
             />
             {error && (
-              <div className="bg-scarlet-50 dark:bg-scarlet-900/20 text-scarlet-600 dark:text-scarlet-400 mt-3 rounded-lg px-3 py-2 text-sm">
+              <div className="bg-scarlet-50 text-scarlet-600 mt-3 rounded-lg px-3 py-2 text-sm">
                 {error}
               </div>
             )}
