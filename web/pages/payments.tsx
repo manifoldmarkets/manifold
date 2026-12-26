@@ -525,7 +525,8 @@ export const PaymentsModal = (props: {
               }
               setLoading(false)
             }}
-            disabled={!canSubmit || loading}
+            // The dialog can still be clicked while it fades out after a send.
+            disabled={!canSubmit || loading || !show}
             loading={loading}
             size="lg"
             className="min-w-[120px]"
