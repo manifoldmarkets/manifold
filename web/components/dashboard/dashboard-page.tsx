@@ -130,6 +130,22 @@ export function DashboardPage(props: {
     }
   }
 
+  const [deleting, setDeleting] = useState(false)
+  const deleteAsSpam = async () => {
+    setDeleting(true)
+    try {
+      await deleteDashboard({ dashboardId: dashboard.id })
+      setEditMode(false)
+      if (window.location.pathname !== pathName) return
+      router.replace(pathName.split('?')[0])
+    } catch (e) {
+      console.error('error deleting dashboard', e)
+      toast.error(e instanceof Error ? e.message : 'Error deleting dashboard')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   return (
     <>
       {!embeddedInParent && (
@@ -164,7 +180,7 @@ export function DashboardPage(props: {
         className={clsx('w-full px-1 sm:px-2', className)}
         // Anything changed while saving would be lost when the answer comes.
         // Spread because the installed React types predate `inert`.
-        {...{ inert: saving }}
+        {...{ inert: saving || deleting }}
       >
         <div className="my-2 sm:mt-4 lg:mt-0">
           {editMode ? (
@@ -217,11 +233,8 @@ export function DashboardPage(props: {
               <Button
                 color="purple"
                 className="mr-auto"
-                onClick={() => {
-                  deleteDashboard({ dashboardId: dashboard.id })
-                  setEditMode(false)
-                  router.replace(pathName.split('?')[0])
-                }}
+                loading={deleting}
+                onClick={deleteAsSpam}
               >
                 <ModActionBadge className="mr-1" />
                 Delete (mark as spam)
