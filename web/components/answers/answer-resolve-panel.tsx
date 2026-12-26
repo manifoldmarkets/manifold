@@ -1,5 +1,5 @@
 import { sortBy, sum } from 'lodash'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { XCircleIcon } from '@heroicons/react/solid'
 import { FaSearch } from 'react-icons/fa'
@@ -476,6 +476,17 @@ export function ResolutionAnswerItem(props: {
   )
 }
 
+// The review step is much shorter than the list of answers it replaces. Bring it
+// into view: the page stays scrolled to where the end of the list was.
+const useReviewInView = (isShowingConfirmation: boolean) => {
+  const reviewRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (isShowingConfirmation)
+      reviewRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [isShowingConfirmation])
+  return reviewRef
+}
+
 export const IndependentAnswersResolvePanel = (props: {
   contract: MultiContract
   onClose: () => void
@@ -498,6 +509,7 @@ export const IndependentAnswersResolvePanel = (props: {
       [answerId: string]: resolution
     }>({}, `selectedResolutions-${contract.id}`)
   const [isShowingConfirmation, setIsShowingConfirmation] = useState(false)
+  const reviewRef = useReviewInView(isShowingConfirmation)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const [completedResolutions, setCompletedResolutions] =
@@ -685,7 +697,7 @@ export const IndependentAnswersResolvePanel = (props: {
 
     return (
       <GradientContainer>
-        <Col className="gap-3">
+        <Col ref={reviewRef} className="scroll-my-16 gap-3">
           <div className="text-lg font-semibold">
             {!isProcessing && !hasCompletedAll && !hasPartiallyCompleted
               ? 'Confirm Resolution'
@@ -876,6 +888,7 @@ export const IndependentAnswersUnresolvePanel = (props: {
   const sortedAnswers = getSortedIndependentAnswers(contract)
   const [selectedAnswerIds, setSelectedAnswerIds] = useState<string[]>([])
   const [isShowingConfirmation, setIsShowingConfirmation] = useState(false)
+  const reviewRef = useReviewInView(isShowingConfirmation)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const [completedAnswerIds, setCompletedAnswerIds] = useState<string[]>([])
@@ -936,7 +949,7 @@ export const IndependentAnswersUnresolvePanel = (props: {
   if (isShowingConfirmation) {
     return (
       <GradientContainer>
-        <Col className="gap-3">
+        <Col ref={reviewRef} className="scroll-my-16 gap-3">
           <div className="text-lg font-semibold">
             {!isSubmitting && !hasCompletedAll && !hasPartiallyCompleted
               ? 'Confirm Unresolution'
