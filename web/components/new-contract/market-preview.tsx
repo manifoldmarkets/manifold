@@ -2381,7 +2381,7 @@ export function MarketPreview(props: {
 }
 
 // Binary Probability Section Component
-function BinaryProbabilitySection(props: {
+export function BinaryProbabilitySection(props: {
   probability: number
   isEditable: boolean
   onProbabilityChange?: (newProb: number) => void
@@ -2389,12 +2389,19 @@ function BinaryProbabilitySection(props: {
   const { probability, isEditable, onProbabilityChange } = props
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [localProb, setLocalProb] = useState(probability)
+  // The text in the box while you type. On the way to 30 it is 3, which is out
+  // of range: the box keeps the 3, and the market has the nearest number, 5.
+  const [typedProb, setTypedProb] = useState<string>()
 
   useEffect(() => {
     setLocalProb(probability)
   }, [probability])
 
+  // Closing the window with Escape doesn't blur the box.
+  useEffect(() => setTypedProb(undefined), [isModalOpen])
+
   const handleProbChange = (newProb: number) => {
+    setTypedProb(undefined)
     const clamped = Math.max(5, Math.min(95, newProb))
     setLocalProb(clamped)
     onProbabilityChange?.(clamped)
@@ -2441,12 +2448,14 @@ function BinaryProbabilitySection(props: {
                   max={95}
                   step={1}
                   className="h-[60px] w-full !text-xl"
-                  value={localProb}
+                  value={typedProb ?? localProb}
                   onChange={(e) => {
                     const val =
                       e.target.value === '' ? 50 : Number(e.target.value)
                     handleProbChange(val)
+                    setTypedProb(e.target.value)
                   }}
+                  onBlur={() => setTypedProb(undefined)}
                 />
                 <Row className="absolute right-2 top-3.5 gap-1.5 sm:gap-2">
                   <button
