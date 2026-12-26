@@ -191,7 +191,7 @@ export default function ReferralsPage() {
               <h2 className="text-lg font-semibold">Your referrals</h2>
             </Row>
             {referredUsers && referredUsers.length > 0 && (
-              <span className="bg-primary-100 text-primary-700 dark:bg-primary-900/50 dark:text-primary-300 rounded-full px-2.5 py-0.5 text-sm font-medium">
+              <span className="bg-primary-100 text-primary-700 rounded-full px-2.5 py-0.5 text-sm font-medium">
                 {referredUsers.length}
               </span>
             )}
@@ -223,7 +223,7 @@ function HowItWorksStep(props: {
   const { number, title, description } = props
   return (
     <Row className="gap-4">
-      <div className="bg-primary-100 text-primary-700 dark:bg-primary-900/50 dark:text-primary-300 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-sm font-bold">
+      <div className="bg-primary-100 text-primary-700 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-sm font-bold">
         {number}
       </div>
       <div className="pt-0.5">
