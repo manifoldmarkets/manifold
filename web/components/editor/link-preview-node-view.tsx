@@ -82,9 +82,11 @@ export const insertLinkPreviews = async (
       .map(async (link) => {
         try {
           // Manifold market URLs become inline contract-mention widgets
-          // (same as typing % and picking from the dropdown).
+          // (same as typing % and picking from the dropdown). A link to one
+          // comment (/user/market#comment) stays a link: the widget always
+          // goes to the top of the market.
           const manifold = matchManifoldMarketUrl(link)
-          if (manifold) {
+          if (manifold && !new URL(link).hash) {
             await replaceManifoldUrlWithMention(editor, link, manifold.slug)
             // Don't re-process this URL on future transactions (e.g. if the
             // user undoes our replacement they shouldn't see it re-trigger).
