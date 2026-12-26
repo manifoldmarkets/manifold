@@ -205,6 +205,11 @@ test('dashboards: a list is not shown as the answer to another search', async ()
   assert.ok(!list())
   await tryAgain()
   await waitForRequest(3)
+  // The list from before shows meanwhile. Its end is in view, so it asks for
+  // more, which must not cancel the request for this search.
+  assert.deepEqual(loaded(), ['a'])
+  await settled(() => void list()?.loadMore())
+  await new Promise((resolve) => setTimeout(resolve, 300))
   await settled(() => answers[2].ok([{ id: 'space' }]))
   assert.deepEqual(loaded(), ['space'])
 

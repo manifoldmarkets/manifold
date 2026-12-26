@@ -46,10 +46,13 @@ export function DashboardSearch() {
     `dashboard-search`
   )
 
-  const loadMoreDashboards = () => performQuery(state)
-
   const searchTerm = useRef<string>('')
   const [inputTerm, setInputTerm] = usePersistentQueryState('search', '')
+
+  // The last search's list shows until this one's arrives. Loading more of it
+  // then would cancel this one.
+  const loadMoreDashboards = async () =>
+    state.term === searchTerm.current && performQuery(state)
 
   const isEmpty = searchTerm.current.length === 0
 
