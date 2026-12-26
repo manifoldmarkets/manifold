@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import toast from 'react-hot-toast'
 import { CheckIcon, XIcon, PencilIcon } from '@heroicons/react/solid'
 import { IconButton } from '../buttons/button'
 import { Input } from '../widgets/input'
@@ -23,8 +24,13 @@ export const EditableModNote = ({
   }
 
   const handleSave = async () => {
-    await onSave(reportId, modNote)
-    setEditing(false)
+    try {
+      await onSave(reportId, modNote)
+      setEditing(false)
+    } catch (e) {
+      console.error(e)
+      toast.error("Couldn't save the note. Try again?")
+    }
   }
 
   const handleCancel = () => {
