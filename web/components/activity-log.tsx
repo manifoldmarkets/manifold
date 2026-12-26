@@ -263,6 +263,7 @@ export function ActivityLog(props: {
   ).filter(
     (c) =>
       c.commentType === 'contract' &&
+      !c.hidden &&
       !blockedContractIds.includes(c.contractId) &&
       !blockedUserIds.includes(c.userId)
   )
