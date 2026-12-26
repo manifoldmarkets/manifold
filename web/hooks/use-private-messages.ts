@@ -164,22 +164,28 @@ export const useSortedPrivateMessageMemberships = (
   limit: number = 100,
   forChannelId?: number
 ) => {
+  const key = `private-message-memberships-${userId}-${forChannelId}-v1`
   const [channelMemberships, setChannelMemberships] = usePersistentLocalState<
     ChannelMembership | undefined
-  >(undefined, `private-message-memberships-${userId}-${forChannelId}-v1`)
+  >(undefined, key)
+  // The key the server last answered with no channels. `channels` can't tell
+  // us that: it starts from local storage, which can be older than the chat.
+  const [emptyKey, setEmptyKey] = useState<string>()
 
   useEffect(() => {
     if (userId)
-      getSortedChatMessageChannels(limit, forChannelId).then(
-        setChannelMemberships
-      )
+      getSortedChatMessageChannels(limit, forChannelId).then((memberships) => {
+        setChannelMemberships(memberships)
+        setEmptyKey(memberships.channels.length ? undefined : key)
+      })
   }, [userId, forChannelId])
-  return (
-    channelMemberships ?? {
+  return {
+    ...(channelMemberships ?? {
       channels: undefined,
       memberIdsByChannelId: undefined,
-    }
-  )
+    }),
+    confirmedEmpty: emptyKey === key,
+  }
 }
 
 export const useMessagesCount = (
