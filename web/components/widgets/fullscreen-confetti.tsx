@@ -1,4 +1,8 @@
-import Confetti, { Props as ConfettiProps } from 'react-confetti'
+import dynamic from 'next/dynamic'
+import type { Props as ConfettiProps } from 'react-confetti'
+
+// Shows nothing until it has loaded, or if it can't be loaded.
+const Confetti = dynamic(() => import('react-confetti'), { ssr: false })
 
 export function FullscreenConfetti(props: ConfettiProps) {
   return (
