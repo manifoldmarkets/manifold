@@ -143,17 +143,19 @@ function BetTooltipContent(props: {
         <div>
           Order: {isOrderSale ? 'Sell ' : ''}
           {formatAmount(Math.abs(bet.orderAmount))}{' '}
+          {/* Uncoloured: the tooltip is dark in light mode and light in dark
+              mode, the opposite of the page the colours are adjusted for. */}
           {versusAnswer ? (
-            // Uncoloured: the tooltip is dark in light mode and light in dark
-            // mode, the opposite of the page the colours are adjusted for.
             versusAnswer.text
           ) : (
-            <OutcomeLabel
-              outcome={bet.outcome}
-              answer={answer}
-              contract={contract}
-              truncate="short"
-            />
+            <span className="[&_span]:text-inherit">
+              <OutcomeLabel
+                outcome={bet.outcome}
+                answer={answer}
+                contract={contract}
+                truncate="short"
+              />
+            </span>
           )}
         </div>
       )}
