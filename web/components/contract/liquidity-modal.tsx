@@ -41,8 +41,13 @@ export function AddLiquidityModal(props: {
 
   // Fetched again whenever the pools or pending liquidity change: the
   // drizzle rewrites the rows as it puts liquidity in, and a preview from
-  // stale rows would split a withdrawal wrongly.
-  const liquidities = useLiquidity(contract.id, getLiquidityRevision(contract))
+  // stale rows would split a withdrawal wrongly. Only while open: a market
+  // page keeps this modal mounted, and its pools change on every trade.
+  const liquidities = useLiquidity(
+    contract.id,
+    getLiquidityRevision(contract),
+    isOpen
+  )
   // Opened for an answer, its own contributors: those who subsidized it,
   // whoever added it, and those whose liquidity for the whole market was
   // split among answers including it, at its share.
