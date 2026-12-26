@@ -5,6 +5,8 @@ import { Row } from '../layout/row'
 import {
   DashboardNewsItem,
   DashboardNewsItemPlaceholder,
+  LinkWithoutPreview,
+  parseWebLink,
 } from '../news/dashboard-news-item'
 import { ExpandingInput } from '../widgets/expanding-input'
 import { DashboardLinkItem } from 'common/dashboard'
@@ -29,14 +31,16 @@ export function DashboardAddLink(props: {
       />
       {!linkInput ? (
         <DashboardNewsItemPlaceholder />
-      ) : !preview ? (
+      ) : preview === undefined ? (
         <DashboardNewsItemPlaceholder pulse />
-      ) : !preview ? (
-        <div className="text-error p-8 text-center">Error fetching preview</div>
       ) : (
         <div className="relative">
           <div className="absolute inset-0 z-40 rounded-lg bg-white opacity-10" />
-          <DashboardNewsItem {...preview} />
+          {preview ? (
+            <DashboardNewsItem {...preview} />
+          ) : (
+            <LinkWithoutPreview url={linkInput} />
+          )}
         </div>
       )}
       <Row className="w-full justify-end gap-4">
@@ -49,7 +53,11 @@ export function DashboardAddLink(props: {
             setLinkInput('')
           }}
           color="indigo"
-          disabled={!linkInput || !preview}
+          disabled={
+            !linkInput ||
+            preview === undefined ||
+            (!preview && !parseWebLink(linkInput))
+          }
         >
           Add link
         </Button>
