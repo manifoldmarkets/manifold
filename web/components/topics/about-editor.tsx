@@ -1,7 +1,7 @@
 import { PencilIcon } from '@heroicons/react/solid'
 import { JSONContent } from '@tiptap/core'
 import { MAX_DESCRIPTION_LENGTH } from 'common/contract'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 import { Button } from '../buttons/button'
 import { JSONEmpty } from '../contract/contract-description'
@@ -79,6 +79,11 @@ function AboutTextEditor(props: {
     defaultValue: initialContent,
     autofocus: true,
   })
+
+  // The editor closes once it's saved, so text typed meanwhile would be lost.
+  useEffect(() => {
+    editor?.setEditable(!isSaving)
+  }, [isSaving, editor])
 
   const save = async () => {
     if (!editor) return
