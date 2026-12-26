@@ -36,7 +36,10 @@ import { Modal } from 'web/components/layout/modal'
 import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
 import { Spacer } from 'web/components/layout/spacer'
-import { QueryUncontrolledTabs, Tabs } from 'web/components/layout/tabs'
+import {
+  ControlledTabs,
+  QueryUncontrolledTabs,
+} from 'web/components/layout/tabs'
 import { SendMessageButton } from 'web/components/messaging/send-message-button'
 import { BalanceChangeTable } from 'web/components/portfolio/balance-change-table'
 import { PortfolioSummary } from 'web/components/portfolio/portfolio-summary'
@@ -568,7 +571,7 @@ function UserProfile(props: {
 
 type FollowsDialogTab = 'following' | 'followers'
 
-function ProfilePublicStats(props: {
+export function ProfilePublicStats(props: {
   user: User
   currentUser: User | undefined | null
   className?: string
@@ -641,7 +644,8 @@ function ProfilePublicStats(props: {
 
       <FollowsDialog
         user={user}
-        defaultTab={followsTab}
+        tab={followsTab}
+        setTab={setFollowsTab}
         followingIds={followingIds}
         followerIds={followerIds}
         isOpen={followsOpen}
@@ -655,18 +659,19 @@ function FollowsDialog(props: {
   user: User
   followingIds: string[] | undefined
   followerIds: string[] | undefined
-  defaultTab: FollowsDialogTab
+  tab: FollowsDialogTab
+  setTab: (tab: FollowsDialogTab) => void
   isOpen: boolean
   setIsOpen: (isOpen: boolean) => void
 }) {
-  const { user, followingIds, followerIds, defaultTab, isOpen, setIsOpen } =
+  const { user, followingIds, followerIds, tab, setTab, isOpen, setIsOpen } =
     props
 
   return (
     <Modal ariaLabel={user.name} open={isOpen} setOpen={setIsOpen}>
       <Col className="bg-canvas-0 max-h-[90vh] rounded pt-6">
         <div className="px-6 pb-1 text-center text-xl">{user.name}</div>
-        <Tabs
+        <ControlledTabs
           className="mx-6"
           tabs={[
             {
@@ -678,7 +683,8 @@ function FollowsDialog(props: {
               content: <FollowList userIds={followerIds} />,
             },
           ]}
-          defaultIndex={defaultTab === 'following' ? 0 : 1}
+          activeIndex={tab === 'following' ? 0 : 1}
+          onClick={(_, i) => setTab(i === 0 ? 'following' : 'followers')}
         />
       </Col>
     </Modal>
