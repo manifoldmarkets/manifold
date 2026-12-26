@@ -1129,6 +1129,8 @@ export const BuyPanelBody = (
                                 if (e.key === 'Enter') {
                                   handlePayoutEdited()
                                 } else if (e.key === 'Escape') {
+                                  // Don't also close the dialog this panel can be in.
+                                  e.preventDefault()
                                   setIsEditingPayout(false)
                                 }
                               }}
