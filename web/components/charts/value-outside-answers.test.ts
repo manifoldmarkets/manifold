@@ -62,3 +62,41 @@ describe('the axis when the expected value lies outside the answers', () => {
     ])
   })
 })
+
+describe('the axis in a short range', () => {
+  const [low, high] = [dates[1], dates[2]]
+
+  it('holds the value at which the line enters the range', () => {
+    // The market stood at `low` until its one trade in the range.
+    const [min, max] = rangeOf([high, low, high, high], 52)
+    assert.ok(min < low && max > high)
+  })
+
+  it('does not zoom in on a difference in the last digits', () => {
+    // No trades in the range: the line enters at `low` and ends at `low`, give
+    // or take a rounding error. The axis labels never ended on such a range.
+    const day = 24 * 60 * 60 * 1000
+    for (const noise of [0, 2 ** -12, 2 ** -10]) {
+      const [min, max] = rangeOf([low, low, low + noise], 52)
+      assert.ok(max - min > 30 * day)
+      assert.ok(min < low && max > low)
+    }
+  })
+
+  it('leaves out what came before that', () => {
+    const [min] = rangeOf([low, high, high, high], 52)
+    assert.ok(min > low)
+  })
+
+  it('takes the last of several values at the same time', () => {
+    const at = (x: number, y: number) => ({ x, y })
+    const [min] = getVisibleNumericYRange({
+      data: [at(50, low), at(50, high), at(60, high)],
+      contractMin,
+      contractMax,
+      zoomY: true,
+      zoomParams: view(55, 100),
+    })
+    assert.ok(min > low)
+  })
+})
