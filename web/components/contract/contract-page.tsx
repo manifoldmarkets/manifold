@@ -331,7 +331,7 @@ export function ContractPageContent(props: ContractParams) {
                 !user && 'hidden md:flex'
               )}
             >
-              <Row className="mr-4 grow items-center">
+              <Row className="mr-4 min-w-0 grow items-center">
                 {(headerStuck || !coverImageUrl) && (
                   <BackButton className="self-stretch pr-8" />
                 )}
@@ -339,7 +339,7 @@ export function ContractPageContent(props: ContractParams) {
                   <span
                     role="button"
                     tabIndex={0}
-                    className="text-ink-1000 line-clamp-2 cursor-pointer select-none first:ml-4"
+                    className="text-ink-1000 line-clamp-2 cursor-pointer select-none break-words first:ml-4"
                     onClick={() =>
                       window.scrollTo({ top: 0, behavior: 'smooth' })
                     }

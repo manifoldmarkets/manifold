@@ -160,7 +160,7 @@ export const ReviewPanel = (props: {
               choicesMap={tipChoices}
               setChoice={handleTipChoice}
               color="indigo"
-              className="self-start"
+              className="self-start max-[359px]:gap-0"
             />
             {tipChoice === 'custom' && (
               <AmountInput
