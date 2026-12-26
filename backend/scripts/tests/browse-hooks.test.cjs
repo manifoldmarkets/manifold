@@ -697,6 +697,50 @@ test('inactive search categories do not request data', async () => {
   assert.equal(calls, 1)
 })
 
+// A page load at a URL: the hook starts with an empty in-memory store, and
+// router.query is what Next's own parser makes of the search string.
+function queryStatePage(search) {
+  const {
+    searchParamsToUrlQuery,
+  } = require('next/dist/shared/lib/router/utils/querystring')
+  const router = {
+    isReady: true,
+    pathname: '/browse',
+    query: searchParamsToUrlQuery(new URLSearchParams(search)),
+    replace: (url) => (router.url = url),
+  }
+  const { usePersistentQueriesState } = load(
+    'web/hooks/use-persistent-query-state.ts',
+    {
+      react: React,
+      lodash: { ...require('lodash'), debounce: (update) => update },
+      'next/router': { useRouter: () => router },
+      'client-common/hooks/use-persistent-in-memory-state': load(
+        'client-common/src/hooks/use-persistent-in-memory-state.ts',
+        {
+          react: React,
+          'common/util/json': json,
+          'client-common/hooks/use-event': useEvent,
+        }
+      ),
+    }
+  )
+  return { router, useQuery: () => usePersistentQueriesState({ q: '' }, 'b') }
+}
+
+for (const q of ['50%', '%41 & 100%25', 'a+b=c #1?']) {
+  test(`a search for "${q}" survives a refresh`, async () => {
+    const before = queryStatePage('')
+    const typed = await mount(before.useQuery)
+    await act(async () => typed.value[1]({ q }))
+    const { search } = new URL(before.router.url, 'https://manifold.markets')
+
+    const refreshed = await mount(queryStatePage(search).useQuery)
+    assert.equal(refreshed.value[0].q, q)
+    assert.equal(refreshed.value[2], true)
+  })
+}
+
 test('Supabase auth can reset REST and realtime credentials after logout', () => {
   const realtime = []
   const db = {
