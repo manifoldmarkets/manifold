@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { getVisibleNumericYRange, widenToValues, ZoomParams } from './helpers'
+
+const dates = [2027, 2028, 2029, 2030].map((year) => Date.UTC(year, 6, 2))
+const [contractMin, contractMax] = [dates[0], dates[3]]
+const afterLast = Date.UTC(2031, 1, 1)
+
+const scale = (min: number, max: number) => ({
+  domain: () => [new Date(min), new Date(max)],
+})
+const view = (from: number, to: number) =>
+  ({
+    xScale: scale(0, 100),
+    viewXScale: scale(from, to),
+  } as unknown as ZoomParams)
+
+const rangeOf = (values: number[], from: number) => {
+  const data = values.map((y, i) => ({ x: 50 + i, y }))
+  const range = widenToValues({ min: contractMin, max: contractMax }, data)
+  return getVisibleNumericYRange({
+    data,
+    contractMin: range.min,
+    contractMax: range.max,
+    zoomY: true,
+    zoomParams: view(from, 100),
+  })
+}
+
+describe('the axis when the expected value lies outside the answers', () => {
+  it('reaches the value in the whole view', () => {
+    assert.deepEqual(rangeOf([dates[3], afterLast], 0), [
+      contractMin,
+      afterLast,
+    ])
+  })
+
+  it('covers the whole line then', () => {
+    const evenLater = Date.UTC(2031, 5, 1)
+    assert.deepEqual(rangeOf([evenLater, NaN, afterLast], 0), [
+      contractMin,
+      evenLater,
+    ])
+  })
+
+  it('holds the value in a short range where it has not moved', () => {
+    const [min, max] = rangeOf([afterLast, afterLast], 40)
+    assert.ok(min < afterLast && max >= afterLast)
+  })
+
+  it('holds an earlier value in a short range', () => {
+    const [min, max] = rangeOf([afterLast, dates[2]], 40)
+    assert.ok(min < dates[2] && max >= afterLast)
+  })
+
+  it('is unchanged when the value lies between the answers', () => {
+    // An "above ..." market starts far below its answers.
+    const early = Date.UTC(2026, 0, 1)
+    assert.deepEqual(rangeOf([early, dates[1], dates[2]], 0), [
+      contractMin,
+      contractMax,
+    ])
+  })
+})
