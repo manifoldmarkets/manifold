@@ -1307,7 +1307,12 @@ const StonkOverview = (props: {
           color="green"
         />
       </Row>
-      <SizedContainer className="h-[150px] w-full pb-4 pr-10 sm:h-[250px]">
+      <SizedContainer
+        className={clsx(
+          'h-[150px] w-full pb-4 pr-10 sm:h-[250px]',
+          showZoomer && 'mb-12'
+        )}
+      >
         {(w, h) => (
           <StonkContractChart
             width={w}
