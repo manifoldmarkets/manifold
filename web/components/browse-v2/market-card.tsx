@@ -157,7 +157,7 @@ export function MarketListRow(props: { contract: Contract; section: string }) {
           ...probColumn,
           width: hasMobileAnswer
             ? 'min-w-0 flex-1 pr-2 sm:flex-none sm:w-[80px] sm:pr-0'
-            : 'w-[60px] shrink-0 sm:w-[80px]',
+            : 'w-[72px] shrink-0 sm:w-[80px]',
           content: ({ contract }) => <ListProbability contract={contract} />,
         },
         {
