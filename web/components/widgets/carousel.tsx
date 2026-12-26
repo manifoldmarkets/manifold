@@ -43,6 +43,9 @@ export function Carousel(props: CarouselProps) {
 
   useEffect(onScroll, [children, onScroll])
 
+  // How much of an end the arrow covers (w-10) when it's always there.
+  const arrowWidth = fadeEdges || showArrowsOnHover ? 0 : 40
+
   useEffect(() => {
     if (!el || !revealActiveKey) return
     const reveal = () => {
@@ -50,7 +53,12 @@ export function Carousel(props: CarouselProps) {
       if (!selected) return
       const chip = selected.getBoundingClientRect()
       const rail = el.getBoundingClientRect()
-      if (chip.left < rail.left || chip.right > rail.right)
+      const { scrollLeft, scrollWidth, clientWidth } = el
+      const left = rail.left + (scrollLeft > 1 ? arrowWidth : 0)
+      const right =
+        rail.right -
+        (scrollWidth - (clientWidth + scrollLeft) > 1 ? arrowWidth : 0)
+      if (chip.left < left || chip.right > right)
         el.scrollBy({
           left: (chip.left + chip.right - rail.left - rail.right) / 2,
         })
@@ -59,7 +67,7 @@ export function Carousel(props: CarouselProps) {
     const changes = new MutationObserver(reveal)
     changes.observe(el, { childList: true })
     return () => changes.disconnect()
-  }, [el, revealActiveKey])
+  }, [el, revealActiveKey, arrowWidth])
 
   const showArrows = showArrowsOnHover ? isHovered : !fadeEdges
 
