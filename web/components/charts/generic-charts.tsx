@@ -8,10 +8,12 @@ import { getAnswerContainingValue, getPrecision } from 'common/src/number'
 import { ChartAnnotation } from 'common/supabase/chart-annotations'
 import {
   formatMoneyNumber,
+  formatNumber,
   formatPercent,
   formatSweepiesNumber,
   formatWithCommas,
 } from 'common/util/format'
+import { floatingEqual } from 'common/util/math'
 import { bisector } from 'd3-array'
 import { axisBottom, axisRight } from 'd3-axis'
 import { ScaleContinuousNumeric, ScaleTime } from 'd3-scale'
@@ -807,10 +809,11 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
 
     const xAxis = axisBottom<Date>(xScale).ticks(w / 120)
     const yAxis = axisRight<number>(yScale)
+    const yTickCount = h < 200 ? 3 : 5
     if (yKind === 'percent' || negativeThreshold) {
       yAxis.tickValues(yTickValues)
     } else {
-      yAxis.ticks(h < 200 ? 3 : 5)
+      yAxis.ticks(yTickCount)
     }
 
     yAxis.tickFormat(
@@ -837,7 +840,7 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
               return utcFormat('%b %d')(date) // Month, day
             }
           }
-        : (n) => formatWithCommas(n)
+        : getTickFormat(yAxis.tickValues() ?? yScale.ticks(yTickCount))
     )
 
     return { xAxis, yAxis }
@@ -1036,6 +1039,25 @@ export const getOptimalTickValues = (
 
   return finalTicks
 }
+
+// Writes each tick with the decimals the ticks need, such as 2.0, 2.5 and 3.0,
+// and whole numbers without any.
+export const getTickFormat = (ticks: number[]) => {
+  const size =
+    Math.abs((last(ticks) ?? 0) - ticks[0]) || Math.abs(ticks[0]) || 1
+  // Uneven ticks could need endless decimals. This many tell them apart.
+  const most = Math.min(Math.max(2 - Math.floor(Math.log10(size)), 0), 10)
+  const decimals =
+    range(most).find((d) =>
+      ticks.every((tick) => floatingEqual(Number(tick.toFixed(d)), tick))
+    ) ?? most
+  return (n: number) =>
+    formatNumber(n, {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    })
+}
+
 // copied gratuitously from SingleValueHistoryChart
 export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
   data: P[]
