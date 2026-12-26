@@ -8,6 +8,7 @@ import { Group, LiteGroup, Topic, MAX_GROUPS_PER_MARKET } from 'common/group'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { TopicTag } from 'web/components/topics/topic-tag'
+import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { useUser } from 'web/hooks/use-user'
 import { CreateTopicModal } from './create-topic-modal'
 import { PRIVACY_STATUS_ITEMS } from './topic-privacy-modal'
@@ -28,6 +29,7 @@ export function ContractTopicsList(props: {
   const user = useUser()
 
   const [error, setError] = useState('')
+  const [addingIds, setAddingIds] = useState<string[]>([])
   const [isCreatingTopic, setIsCreatingTopic] = useState(false)
 
   const { query, setQuery, searchedGroups, loading, failed, retry } =
@@ -39,10 +41,14 @@ export function ContractTopicsList(props: {
   const filteredGroups = searchedGroups.filter((g) => !selectedIds.has(g.id))
 
   const handleAdd = (group: LiteGroup) => {
-    addTopic(group as Group).catch((e) => {
-      console.error(e.message)
-      setError(e.message)
-    })
+    setError('')
+    setAddingIds((ids) => [...ids, group.id])
+    addTopic(group as Group)
+      .catch((e) => {
+        console.error(e.message)
+        setError(e.message)
+      })
+      .finally(() => setAddingIds((ids) => ids.filter((id) => id !== group.id)))
   }
 
   return (
@@ -143,13 +149,18 @@ export function ContractTopicsList(props: {
               filteredGroups.map((group) => (
                 <button
                   key={group.id}
-                  className="hover:bg-primary-50 flex flex-shrink-0 items-center justify-between px-4 py-2.5 text-left transition-colors"
+                  className="hover:bg-primary-50 flex flex-shrink-0 items-center justify-between px-4 py-2.5 text-left transition-colors disabled:cursor-not-allowed"
+                  // A second press would add it to the list twice.
+                  disabled={addingIds.includes(group.id)}
                   onClick={() => handleAdd(group)}
                 >
                   <span className="text-ink-900 truncate text-sm">
                     {group.name}
                   </span>
                   <Row className="flex-shrink-0 items-center gap-2">
+                    {addingIds.includes(group.id) && (
+                      <LoadingIndicator size="sm" />
+                    )}
                     <span className="text-ink-400 text-xs">
                       {group.totalMembers} followers
                     </span>
