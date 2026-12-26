@@ -1070,6 +1070,8 @@ export const BuyPanelBody = (
                         </span>
 
                         <button
+                          aria-label="Slippage protection"
+                          aria-pressed={slippageProtection}
                           onClick={() => {
                             toast.success(
                               `Slippage protection on ${

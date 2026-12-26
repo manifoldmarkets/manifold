@@ -99,6 +99,7 @@ export const SendMessageButton = (props: {
     <>
       {circleButton ? (
         <button
+          aria-label={`Message ${toUser.name}`}
           className="bg-primary-500 hover:bg-primary-600 flex h-8 w-8 items-center justify-center rounded-full shadow-sm transition-all hover:shadow"
           onClick={messageButtonClicked}
         >
@@ -106,6 +107,7 @@ export const SendMessageButton = (props: {
         </button>
       ) : (
         <Button
+          aria-label={includeLabel ? undefined : `Message ${toUser.name}`}
           size={size}
           onClick={messageButtonClicked}
           className={clsx(

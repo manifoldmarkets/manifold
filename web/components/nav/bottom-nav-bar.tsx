@@ -403,7 +403,10 @@ export function MobileSidebar(props: {
           >
             <DialogPanel className="bg-canvas-0 relative w-full max-w-xs">
               <Sidebar className="mx-2 overflow-y-auto" isMobile />
-              <CloseButton className="hover:text-primary-600 focus:text-primary-600 text-ink-500 absolute left-0 top-0 z-50 -translate-x-full outline-none">
+              <CloseButton
+                aria-label="Close menu"
+                className="hover:text-primary-600 focus:text-primary-600 text-ink-500 absolute left-0 top-0 z-50 -translate-x-full outline-none"
+              >
                 <XIcon className="m-2 h-8 w-8" />
               </CloseButton>
             </DialogPanel>

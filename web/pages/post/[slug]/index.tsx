@@ -458,6 +458,7 @@ function RichEditPost(props: {
       {canEdit && (
         <Row className="place-content-end">
           <Button
+            aria-label="Edit post"
             color="gray-white"
             size="xs"
             onClick={() => {
