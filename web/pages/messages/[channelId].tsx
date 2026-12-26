@@ -184,7 +184,6 @@ export const PrivateChat = (props: {
             id: m.id.toString(),
           } as ChatMessage)
       ),
-      200,
       user?.id
     )
 
