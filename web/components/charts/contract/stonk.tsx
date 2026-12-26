@@ -22,8 +22,8 @@ const getBetPoints = (
   return bets.map((pt) => ({ x: pt.x, y: scaleP(pt.y), obj: pt.obj }))
 }
 
-// A price that hasn't moved would give the axis no height. It then opens by 5%
-// each way.
+// A price that hasn't moved would give the axis no height. It then opens by 5
+// percentage points of the chance behind the price, each way.
 export const getPriceRange = (
   contract: StonkContract,
   minProb: number,
