@@ -1069,15 +1069,15 @@ function UnclaimedPrizesBanner(props: {
     const d = drawings[0]
     const isCurrent = d.sweepstakesNum === currentSweepstakesNum
     return (
-      <div className="border-scarlet-200 bg-scarlet-50 dark:border-scarlet-800 dark:bg-scarlet-950/30 flex items-center gap-3 rounded-lg border p-4">
+      <div className="border-scarlet-200 bg-scarlet-50 flex items-center gap-3 rounded-lg border p-4">
         <FaCircleExclamation className="text-scarlet-500 h-5 w-5 shrink-0" />
-        <div className="text-scarlet-800 dark:text-scarlet-200 flex-1 text-sm">
+        <div className="text-scarlet-800 flex-1 text-sm">
           You won Drawing #{d.sweepstakesNum} and still need to {verbB}.
         </div>
         {!isCurrent && (
           <button
             onClick={() => onGoToDrawing(d.sweepstakesNum)}
-            className="text-scarlet-700 hover:text-scarlet-900 dark:text-scarlet-300 dark:hover:text-scarlet-100 shrink-0 text-sm font-medium underline"
+            className="text-scarlet-700 hover:text-scarlet-900 shrink-0 text-sm font-medium underline"
           >
             Go to drawing →
           </button>
@@ -1087,14 +1087,14 @@ function UnclaimedPrizesBanner(props: {
   }
 
   return (
-    <div className="border-scarlet-200 bg-scarlet-50 dark:border-scarlet-800 dark:bg-scarlet-950/30 rounded-lg border p-4">
+    <div className="border-scarlet-200 bg-scarlet-50 rounded-lg border p-4">
       <div className="flex items-start gap-3">
         <FaCircleExclamation className="text-scarlet-500 mt-0.5 h-5 w-5 shrink-0" />
         <div className="flex-1">
-          <div className="text-scarlet-800 dark:text-scarlet-200 text-sm font-medium">
+          <div className="text-scarlet-800 text-sm font-medium">
             You have {drawings.length} unclaimed prizes
           </div>
-          <div className="text-scarlet-700 dark:text-scarlet-300 mt-1 text-sm">
+          <div className="text-scarlet-700 mt-1 text-sm">
             {needsVerification
               ? 'Verify your identity to receive your USDC, then submit your wallet on each drawing.'
               : 'Submit your wallet address on each drawing to claim.'}
@@ -1104,7 +1104,7 @@ function UnclaimedPrizesBanner(props: {
               <li key={d.sweepstakesNum}>
                 <button
                   onClick={() => onGoToDrawing(d.sweepstakesNum)}
-                  className="text-scarlet-700 hover:text-scarlet-900 dark:text-scarlet-300 dark:hover:text-scarlet-100 border-scarlet-300 bg-canvas-0/50 dark:border-scarlet-700 dark:bg-canvas-0/10 rounded-md border px-2 py-0.5 text-xs font-medium"
+                  className="text-scarlet-700 hover:text-scarlet-900 border-scarlet-300 bg-canvas-0/50 dark:bg-canvas-0/10 rounded-md border px-2 py-0.5 text-xs font-medium"
                 >
                   Drawing #{d.sweepstakesNum} →
                 </button>
@@ -2324,12 +2324,12 @@ function WalletClaimFormInner(props: {
               🔗 Connect Wallet
             </Button>
             {friendlyConnectError && (
-              <div className="border-scarlet-200 bg-scarlet-50 dark:border-scarlet-800 dark:bg-scarlet-950/30 w-full rounded-lg border p-3">
-                <p className="text-scarlet-700 dark:text-scarlet-300 text-sm font-medium">
+              <div className="border-scarlet-200 bg-scarlet-50 w-full rounded-lg border p-3">
+                <p className="text-scarlet-700 text-sm font-medium">
                   {friendlyConnectError.title}
                 </p>
                 {friendlyConnectError.description && (
-                  <p className="text-scarlet-600 dark:text-scarlet-400 mt-1 text-sm">
+                  <p className="text-scarlet-600 mt-1 text-sm">
                     {friendlyConnectError.description}
                   </p>
                 )}
@@ -2338,7 +2338,7 @@ function WalletClaimFormInner(props: {
                     href="https://metamask.io/download"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-scarlet-700 dark:text-scarlet-300 mt-2 inline-block text-sm font-semibold underline"
+                    className="text-scarlet-700 mt-2 inline-block text-sm font-semibold underline"
                   >
                     Install MetaMask →
                   </a>
@@ -2350,7 +2350,7 @@ function WalletClaimFormInner(props: {
           <button
             type="button"
             onClick={() => setShowManualEntry(true)}
-            className="text-scarlet-600 hover:text-scarlet-700 dark:text-scarlet-400 dark:hover:text-scarlet-300 self-center text-xs font-medium underline"
+            className="text-scarlet-600 hover:text-scarlet-700 self-center text-xs font-medium underline"
           >
             Not recommended: Add wallet address manually
           </button>
@@ -2552,16 +2552,16 @@ function ManualWalletEntry(props: {
 
   return (
     <Col className="gap-4">
-      <div className="border-scarlet-200 bg-scarlet-50 dark:border-scarlet-800 dark:bg-scarlet-950/30 rounded-lg border p-3">
-        <p className="text-scarlet-700 dark:text-scarlet-300 text-sm font-semibold">
+      <div className="border-scarlet-200 bg-scarlet-50 rounded-lg border p-3">
+        <p className="text-scarlet-700 text-sm font-semibold">
           ⚠️ Not recommended
         </p>
-        <p className="text-scarlet-600 dark:text-scarlet-400 mt-1 text-xs">
+        <p className="text-scarlet-600 mt-1 text-xs">
           Manually entering a wallet address is risky. If the address is wrong
           or not a wallet you control, your prize will be lost forever and
           cannot be recovered. Connect a browser wallet whenever possible.
         </p>
-        <p className="text-scarlet-700 dark:text-scarlet-300 mt-2 text-xs font-semibold">
+        <p className="text-scarlet-700 mt-2 text-xs font-semibold">
           The address you submit is your first and final answer for this prize —
           it cannot be edited after you click Claim Prize. Double-check every
           character. (Future prizes are claimed separately.)
@@ -2604,8 +2604,7 @@ function ManualWalletEntry(props: {
                 'text-green-700 dark:text-green-400',
               validation.kind === 'incomplete' &&
                 'text-amber-700 dark:text-amber-400',
-              validation.kind === 'invalid' &&
-                'text-scarlet-700 dark:text-scarlet-300'
+              validation.kind === 'invalid' && 'text-scarlet-700'
             )}
           >
             {validation.message}
