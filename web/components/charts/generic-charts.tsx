@@ -22,7 +22,7 @@ import {
   curveStepBefore,
   line,
 } from 'd3-shape'
-import { timeFormat } from 'd3-time-format'
+import { utcFormat } from 'd3-time-format'
 import { last, mapValues, range } from 'lodash'
 import {
   ReactNode,
@@ -824,16 +824,17 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
         ? (n) => formatSweepiesNumber(n)
         : yKind === 'date'
         ? (n) => {
+            // In UTC, like formatExpectedDate
             const date = new Date(n)
             const timeSpan = max - min
             if (timeSpan > 3 * 365 * 24 * 60 * 60 * 1000) {
               // > 3 years
-              return timeFormat('%Y')(date) // Years only
+              return utcFormat('%Y')(date) // Years only
             } else if (timeSpan > 60 * 24 * 60 * 60 * 1000) {
               // > 60 days
-              return timeFormat('%b %Y')(date) // Month and year
+              return utcFormat('%b %Y')(date) // Month and year
             } else {
-              return timeFormat('%b %d')(date) // Month, day
+              return utcFormat('%b %d')(date) // Month, day
             }
           }
         : (n) => formatWithCommas(n)

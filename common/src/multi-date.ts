@@ -79,19 +79,25 @@ export function formatExpectedDate(
   if (answers.length == 0) return '' // probably from static props
 
   const manyYearSpan = max - min > YEAR_MS * 10
+  // Each answer's date is normally stored as midnight UTC. In a timezone west of
+  // that it would read as the day before.
+  const timeZone = 'UTC'
   const formatter = new Intl.DateTimeFormat(
     'en-US',
     contractPageView
       ? {
+          timeZone,
           year: 'numeric',
           month: 'long',
           day: 'numeric',
         }
       : manyYearSpan
       ? {
+          timeZone,
           year: 'numeric',
         }
       : {
+          timeZone,
           month: 'numeric',
           day: 'numeric',
           year: '2-digit',
