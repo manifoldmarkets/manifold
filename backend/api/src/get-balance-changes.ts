@@ -1,7 +1,7 @@
 import { APIHandler } from 'api/helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { Bet } from 'common/bet'
-import { orderBy, uniq } from 'lodash'
+import { groupBy, orderBy, uniq } from 'lodash'
 import {
   BetBalanceChange,
   PerpBalanceChange,
@@ -328,6 +328,9 @@ const getLiquidityBalanceChanges = async (
   //   one (NaN in JS, null here) never matches, hence `is not true`. Both
   //   tables' triggers cast createdTime to bigint, so the casts cannot fail.
   // - a row of amount 0, which only moves LP shares: no mana moved.
+  // Liquidity added to an answer has a txn too, which the log shows, so its row
+  // is left out. The cost of adding an answer has only its row, an ante. A txn's
+  // time is when its transaction began, some seconds before if it had to wait.
   // Plain `desc` (nulls first) matches the contract_liquidity_user_id index,
   // so the scan stops at the limit; a null created_time already fails the
   // `>=` above. The primary key (liquidity_id is unique only per market)
@@ -348,6 +351,16 @@ const getLiquidityBalanceChanges = async (
         end
     ) < 100) is not true
     and ((cl.data->>'amount')::numeric = 0) is not true
+    and not exists (
+      select 1 from txns t
+      where cl.data->>'isAnte' is distinct from 'true'
+      and t.from_id = cl.user_id
+      and t.created_time between cl.created_time - interval '15 seconds'
+        and cl.created_time + interval '1 second'
+      and t.category = 'ADD_SUBSIDY'
+      and t.to_id = c.id
+      and t.amount = (cl.data->>'amount')::numeric
+    )
     order by cl.created_time desc, cl.liquidity_id desc, cl.contract_id desc
     limit $4`,
     [userId, after, before ?? null, maxRows],
@@ -426,6 +439,8 @@ const getContractIdFromTxn = (txn: Txn) => {
   return null
 }
 
+const redemptionKey = (bet: Bet) => `${bet.answerId}-${bet.createdTime}`
+
 const getBetBalanceChanges = async (
   before: number | undefined,
   after: number,
@@ -474,6 +489,11 @@ const getBetBalanceChanges = async (
   const balanceChanges = [] as BetBalanceChange[]
   for (const contractId of Object.keys(contractToBets)) {
     const { bets, contract } = contractToBets[contractId]
+    // Redeeming shares writes a YES and a NO bet that pay out once together.
+    const redemptions = groupBy(
+      bets.filter((b) => b.isRedemption && !b.isRebalance && b.amount !== 0),
+      redemptionKey
+    )
 
     for (let i = 0; i < bets.length; i++) {
       const bet = bets[i]
@@ -488,11 +508,13 @@ const getBetBalanceChanges = async (
       // Bets get their loan amount updated recently, we want to discard them
       if (bet.limitProb === undefined && bet.createdTime < after) continue
 
-      const nextBetExists = i < bets.length - 1
-      const nextBetIsRedemption = nextBetExists && bets[i + 1].isRedemption
-      // Skip consecutive redemptions ONLY if they are not rebalance bets
-      if (isRedemption && !isRebalance && nextBetIsRedemption) continue
       if (isRedemption && !isRebalance && amount === 0) continue
+      // Show the NO bet for both. Each rebalance bet is a row of its own.
+      const otherHalf =
+        isRedemption && !isRebalance
+          ? redemptions[redemptionKey(bet)]?.find((b) => b.outcome !== outcome)
+          : undefined
+      if (otherHalf && outcome === 'YES') continue
 
       const { question, visibility, creatorUsername, slug, token } = contract
       const balanceChangeProps = {
@@ -549,9 +571,7 @@ const getBetBalanceChanges = async (
             ...balanceChangeProps,
             key: `${bet.id}-loan-payment`,
             type: 'loan_payment',
-            amount:
-              bet.loanAmount +
-              (isRedemption ? bets[i - 1]?.loanAmount ?? 0 : 0),
+            amount: bet.loanAmount + (otherHalf?.loanAmount ?? 0),
             createdTime: createdTime,
           } as BetBalanceChange)
         }
