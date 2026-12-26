@@ -1293,6 +1293,7 @@ const StonkOverview = (props: {
   const { currentTimePeriod, setTimePeriod, maxRange, zoomParams } =
     useTimePicker(contract, () => setShowZoomer(true))
   const user = useUser()
+  const canTrade = user && tradingAllowed(contract)
 
   return (
     <>
@@ -1305,7 +1306,13 @@ const StonkOverview = (props: {
           color="green"
         />
       </Row>
-      <SizedContainer className="h-[150px] w-full pb-4 pr-10 sm:h-[250px]">
+      <SizedContainer
+        className={clsx(
+          'h-[150px] w-full pb-4 pr-10 sm:h-[250px]',
+          // Room for the date slider above the trade buttons
+          showZoomer && canTrade && 'mb-12'
+        )}
+      >
         {(w, h) => (
           <StonkContractChart
             width={w}
@@ -1318,9 +1325,7 @@ const StonkOverview = (props: {
         )}
       </SizedContainer>
 
-      {user && tradingAllowed(contract) && (
-        <BinaryBetPanel contract={contract} />
-      )}
+      {canTrade && <BinaryBetPanel contract={contract} />}
     </>
   )
 }
