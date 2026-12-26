@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useRef, useState, useCallback } from 'react'
 import {
   getUserIdFollows,
   getUserFollowers,
@@ -46,15 +46,22 @@ export const useIsFollowing = (
   followId: string
 ) => {
   const [isFollowing, setIsFollowing] = useState<boolean>(false)
+  // What the server last confirmed, to go back to when a request fails.
+  const confirmed = useRef(false)
+  const lastClick = useRef(0)
 
   useEffect(() => {
     if (userId) {
-      getUserIsFollowing(userId, followId).then(setIsFollowing)
+      getUserIsFollowing(userId, followId).then((following) => {
+        confirmed.current = following
+        setIsFollowing(following)
+      })
     }
   }, [userId, followId])
 
   const toggleFollow = useCallback(async () => {
     if (!userId) return
+    const click = ++lastClick.current
 
     try {
       if (isFollowing) {
@@ -64,9 +71,15 @@ export const useIsFollowing = (
         setIsFollowing(true)
         await followUser(followId)
       }
+      confirmed.current = !isFollowing
     } catch (error) {
-      setIsFollowing(!isFollowing) // undo the optimistic update
-      toast.error('Failed to follow user. Please try again.')
+      // Undo the optimistic update, unless a later click has replaced it.
+      if (click === lastClick.current) setIsFollowing(confirmed.current)
+      toast.error(
+        `Failed to ${
+          isFollowing ? 'unfollow' : 'follow'
+        } user. Please try again.`
+      )
       console.error(error)
     }
   }, [userId, followId, isFollowing])
