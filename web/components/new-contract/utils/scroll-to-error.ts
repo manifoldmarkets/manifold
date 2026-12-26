@@ -25,7 +25,9 @@ export function scrollToFirstError(errors: ValidationErrors): void {
   const errorKeys = Object.keys(errors)
   if (errorKeys.length === 0) return
 
-  const firstErrorKey = errorKeys[0]
+  // The close date has its own window, so there is nothing to scroll to.
+  const firstErrorKey =
+    errorKeys.find((key) => key !== 'closeDate') ?? errorKeys[0]
   const selector = FIELD_SELECTORS[firstErrorKey]
 
   if (!selector) {
@@ -41,7 +43,11 @@ export function scrollToFirstError(errors: ValidationErrors): void {
   let element: Element | null = null
 
   for (const sel of selectors) {
-    element = document.querySelector(sel)
+    // An answer has one input for phones and one for larger screens.
+    element =
+      Array.from(document.querySelectorAll(sel)).find(
+        (e) => e.getClientRects().length > 0
+      ) ?? null
     if (element) break
   }
 

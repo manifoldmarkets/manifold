@@ -150,6 +150,7 @@ export function MarketPreview(props: {
     func: (titles: string[]) => string[]
   ) => void
   fieldErrors?: ValidationErrors
+  submitAttemptCount?: number
   onToggleIncludeSeeResults?: () => void
   onReplaceQuestionText?: (original: string, replacement: string) => void
 }) {
@@ -187,6 +188,7 @@ export function MarketPreview(props: {
     setSimilarContracts,
     setDismissedSimilarContractTitles,
     fieldErrors = {},
+    submitAttemptCount,
     onToggleIncludeSeeResults,
     onReplaceQuestionText,
   } = props
@@ -220,11 +222,14 @@ export function MarketPreview(props: {
     }
   }, [triggerTopicsModalOpen])
 
-  // Scroll to first error field when validation errors appear
+  // Scroll to first error field when Create is refused, not when one is fixed
   useEffect(() => {
     if (!fieldErrors || Object.keys(fieldErrors).length === 0) return
 
-    const firstErrorKey = Object.keys(fieldErrors)[0]
+    // The close date has its own window, so there is nothing to scroll to.
+    const firstErrorKey = Object.keys(fieldErrors).filter(
+      (key) => key !== 'closeDate'
+    )[0]
 
     // Map error keys to element selectors
     const errorElementMap: Record<string, string> = {
@@ -249,7 +254,7 @@ export function MarketPreview(props: {
     if (element) {
       element.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }
-  }, [fieldErrors])
+  }, [submitAttemptCount])
 
   const {
     question,
@@ -449,6 +454,7 @@ export function MarketPreview(props: {
   const isDate = outcomeType === 'DATE'
   const thisYear = new Date().getFullYear()
   const isPseudoNumeric = outcomeType === 'PSEUDO_NUMERIC'
+  const rangeError = fieldErrors.range ?? fieldErrors.answers
 
   // Determine if we can remove an answer based on addAnswersMode and shouldAnswersSumToOne
   // - DISABLED (or undefined): need 2 user answers, so can only remove if > 2
@@ -680,6 +686,8 @@ export function MarketPreview(props: {
         </div>
       )}
 
+      <FieldError error={fieldErrors.question} />
+
       {/* Similar Contracts Warning */}
       {similarContracts.length > 0 &&
         setSimilarContracts &&
@@ -874,6 +882,7 @@ export function MarketPreview(props: {
               </Tooltip>
             </Row>
           )}
+          <FieldError error={rangeError} />
         </Col>
       )}
 
@@ -972,6 +981,7 @@ export function MarketPreview(props: {
               </Tooltip>
             </Row>
           )}
+          <FieldError error={rangeError} />
         </Col>
       )}
 
@@ -987,6 +997,7 @@ export function MarketPreview(props: {
                 : ''
             )}
           >
+            <FieldError error={fieldErrors.answers} />
             {answers.length > 0 || addAnswersModeEnabled ? (
               <>
                 {answers.map((answer, i) => (
@@ -1395,6 +1406,7 @@ export function MarketPreview(props: {
                 : ''
             )}
           >
+            <FieldError error={fieldErrors.answers} />
             {answers.length > 0 ? (
               <>
                 {answers.map((answer, i) => (
@@ -2298,6 +2310,7 @@ export function MarketPreview(props: {
         )}
 
         {/* Description Editor */}
+        <FieldError error={fieldErrors.description} />
         {isEditable && descriptionEditor ? (
           <div className="relative">
             <div
@@ -2377,6 +2390,16 @@ export function MarketPreview(props: {
         </Modal>
       )}
     </Col>
+  )
+}
+
+// Says what is wrong with an outlined field.
+function FieldError(props: { error: string | undefined }) {
+  if (!props.error) return null
+  return (
+    <span role="alert" className="text-sm text-red-500">
+      {props.error}
+    </span>
   )
 }
 
