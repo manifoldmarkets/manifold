@@ -12,9 +12,10 @@ import { usePrivateUser } from 'web/hooks/use-user'
 import { buildArray } from 'common/util/array'
 import { Avatar } from 'web/components/widgets/avatar'
 import { searchUsers } from 'web/lib/supabase/users'
-import { Menu, MenuItem, MenuItems, Transition } from '@headlessui/react'
+import { Transition } from '@headlessui/react'
 import { LoadingIndicator } from '../widgets/loading-indicator'
 import toast from 'react-hot-toast'
+import { moveThroughResults } from 'web/lib/util/move-through-results'
 
 export default function NewMessageButton() {
   const [open, setOpen] = useState(false)
@@ -116,7 +117,10 @@ function NewMessageModal(props: {
 
   return (
     <Modal open={open} setOpen={setOpen} size="md">
-      <Col className="bg-canvas-0 overflow-hidden rounded-xl shadow-2xl">
+      <Col
+        className="bg-canvas-0 overflow-hidden rounded-xl shadow-2xl"
+        onKeyDown={moveThroughResults}
+      >
         {/* Header */}
         <div className="border-ink-200 dark:border-ink-300 border-b px-6 py-4">
           <h2 className="text-ink-900 text-lg font-semibold">New message</h2>
@@ -172,7 +176,7 @@ function NewMessageModal(props: {
           </div>
 
           {/* Search results dropdown */}
-          <Menu as="div" className="relative mt-2">
+          <div className="relative mt-2">
             {queryReady && (filteredUsers.length > 0 || isSearching) && (
               <Transition
                 show={true}
@@ -184,17 +188,14 @@ function NewMessageModal(props: {
                 leaveFrom="transform opacity-100 scale-100"
                 leaveTo="transform opacity-0 scale-98"
               >
-                <MenuItems
-                  static
-                  className="bg-canvas-0 ring-ink-200 dark:ring-ink-300 absolute z-10 max-h-[280px] w-full overflow-auto rounded-lg py-1 shadow-lg ring-1"
-                >
+                <div className="bg-canvas-0 ring-ink-200 dark:ring-ink-300 absolute z-10 max-h-[280px] w-full overflow-auto rounded-lg py-1 shadow-lg ring-1">
                   {isSearching ? (
                     <div className="flex items-center justify-center py-8">
                       <LoadingIndicator size="md" />
                     </div>
                   ) : (
                     filteredUsers.map((user) => (
-                      <MenuItem key={user.id}>
+                      <div key={user.id} data-result>
                         <button
                           className="hover:bg-primary-50 data-[focus]:bg-primary-50 flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors"
                           onClick={() => addUser(user)}
@@ -214,13 +215,13 @@ function NewMessageModal(props: {
                             </div>
                           </div>
                         </button>
-                      </MenuItem>
+                      </div>
                     ))
                   )}
-                </MenuItems>
+                </div>
               </Transition>
             )}
-          </Menu>
+          </div>
 
           {/* Empty state hint */}
           {users.length === 0 && !queryReady && (
