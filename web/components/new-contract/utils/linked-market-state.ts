@@ -193,5 +193,7 @@ export function restoreMarketDraft(
     linkRelation: data.linkRelation,
     visibility: data.visibility,
     selectedGroups: data.selectedGroups,
+    // These belong to the market that was in the form before.
+    typedAnswers: undefined,
   }
 }

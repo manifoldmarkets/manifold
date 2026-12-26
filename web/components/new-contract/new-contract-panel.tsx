@@ -68,6 +68,16 @@ const MAX_DESCRIPTION_LENGTH = 16000
 import { NewQuestionParams } from './contract-types'
 export type { NewQuestionParams } from './contract-types'
 
+// Number and date markets make their own answers, and other types have none.
+const getTypedAnswers = (state: FormState) => {
+  const { outcomeType, answers, typedAnswers } = state
+  const typed =
+    outcomeType === 'MULTIPLE_CHOICE' || outcomeType === 'POLL'
+      ? answers
+      : typedAnswers
+  return typed?.some((answer) => answer.trim()) ? typed : undefined
+}
+
 export type CreateContractStateType =
   | 'choosing contract'
   | 'filling contract params'
@@ -850,12 +860,12 @@ export function NewContractPanel(props: {
       // The answer list is rebuilt below, so any starting probabilities the
       // creator set no longer line up with it.
       answerProbs: undefined,
+      typedAnswers: getTypedAnswers(prev),
       // Clear all market-specific data for discussion posts
       answers:
         newType === 'MULTIPLE_CHOICE' || newType === 'POLL'
-          ? prev.answers.length > 0
-            ? prev.answers
-            : ['', '', '']
+          ? getTypedAnswers(prev) ??
+            (prev.answers.length > 0 ? prev.answers : ['', '', ''])
           : newType === 'MULTI_NUMERIC' || newType === 'DATE'
           ? [] // Start with empty answers for numeric/date, will be generated
           : [],

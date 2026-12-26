@@ -23,6 +23,8 @@ export type FormState = {
   outcomeType: CreateableOutcomeType | null
   description?: JSONContent
   answers: string[]
+  // What you typed, kept while the form is on a type without typed answers.
+  typedAnswers?: string[]
   closeDate?: string
   closeHoursMinutes?: string
   neverCloses: boolean
