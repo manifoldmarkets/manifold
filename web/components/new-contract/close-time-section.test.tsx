@@ -62,6 +62,14 @@ test('an ordinary market never offers the poll Never choice while awaiting a par
   assert.match(html, /type="date"/)
 })
 
+test('the close time field has no seconds', () => {
+  const html = renderToStaticMarkup(<CloseTimeSection {...props} />)
+  const field = html.match(/<input[^>]*type="time"[^>]*>/)?.[0]
+  assert.ok(field)
+  // A step under a minute makes browsers show 11:59:00.000 PM.
+  assert.match(field, /step="60"/)
+})
+
 test('a linked poll edited without a date shows Never and sends Never', () => {
   const poll: FormState = {
     question: 'Who is the player of the game?',

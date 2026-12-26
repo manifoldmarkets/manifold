@@ -306,6 +306,7 @@ export const EditCloseTimeModal = (props: {
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => setCloseHoursMinutes(e.target.value)}
                 value={closeHoursMinutes}
+                step={60}
               />
             </Col>
 
