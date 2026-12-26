@@ -197,10 +197,11 @@ export const getUserCalibration: APIHandler<'get-user-calibration'> = async (
   // Run second batch of queries that depend on first batch results
   const [resolvedContractIds, contractGroups, contractVolumes] =
     await Promise.all([
-      // Get resolved status for win rate calculation
+      // Get resolved status for win rate calculation. Cancelled markets are
+      // neither won nor lost, so they don't count.
       contractIds.length > 0
         ? pg.manyOrNone<{ id: string }>(
-            `SELECT id FROM contracts WHERE id = ANY($1) AND resolution IS NOT NULL`,
+            `SELECT id FROM contracts WHERE id = ANY($1) AND resolution <> 'CANCEL'`,
             [contractIds]
           )
         : Promise.resolve([]),
