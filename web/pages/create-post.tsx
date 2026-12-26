@@ -14,7 +14,11 @@ import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
 import { Spacer } from 'web/components/layout/spacer'
 import { ExpandingInput } from 'web/components/widgets/expanding-input'
-import { TextEditor, useTextEditor } from 'web/components/widgets/editor'
+import {
+  getEditorLocalStorageKey,
+  TextEditor,
+  useTextEditor,
+} from 'web/components/widgets/editor'
 import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import ShortToggle from 'web/components/widgets/short-toggle'
 import { linkClass } from 'web/components/widgets/site-link'
@@ -24,6 +28,7 @@ import { useAdmin } from 'web/hooks/use-admin'
 import { ModActionTag } from 'web/components/moderation/mod-action'
 import { useUser } from 'web/hooks/use-user'
 import { api, APIError } from 'web/lib/api/api'
+import { safeLocalStorage } from 'web/lib/util/local'
 
 export async function getServerSideProps(context: any) {
   return {
@@ -68,8 +73,9 @@ export function CreatePostForm(props: {
   const [isAnnouncement, setIsAnnouncement] = useState(false)
   const [isChangeLog, setIsChangeLog] = useState(false)
 
+  const key = `post ${group?.id || ''}`
   const editor = useTextEditor({
-    key: `post ${group?.id || ''}`,
+    key,
     size: 'lg',
     defaultValue: defaultContent,
   })
@@ -106,6 +112,8 @@ export function CreatePostForm(props: {
     })
     if (result.post) {
       editor.commands.clearContent(true)
+      // Force clear save, because it can fail if the editor unmounts.
+      safeLocalStorage?.removeItem(getEditorLocalStorageKey(key))
       await Router.push(`/post/${result.post.slug}`)
     }
   }

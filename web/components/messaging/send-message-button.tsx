@@ -13,7 +13,11 @@ import {
   createPrivateMessageChannelWithUsers,
   sendUserPrivateMessage,
 } from 'web/lib/api/api'
-import { useTextEditor } from 'web/components/widgets/editor'
+import {
+  getEditorLocalStorageKey,
+  useTextEditor,
+} from 'web/components/widgets/editor'
+import { safeLocalStorage } from 'web/lib/util/local'
 import { MAX_COMMENT_LENGTH } from 'common/comment'
 import { CommentInputTextArea } from 'web/components/comments/comment-input'
 import { Row } from 'web/components/layout/row'
@@ -60,8 +64,9 @@ export const SendMessageButton = (props: {
     if (previousChannelId) router.push(`/messages/${previousChannelId}`)
     else setOpenComposeModal(true)
   }
+  const key = `compose-new-message-${toUser.id}`
   const editor = useTextEditor({
-    key: `compose-new-message-${toUser.id}`,
+    key,
     size: 'sm',
     max: MAX_COMMENT_LENGTH,
     placeholder: 'Write your message...',
@@ -90,6 +95,9 @@ export const SendMessageButton = (props: {
     })
     if (!msgRes) return
 
+    editor.commands.clearContent(true)
+    // Force clear save, because it can fail if the editor unmounts.
+    safeLocalStorage?.removeItem(getEditorLocalStorageKey(key))
     router.push(`/messages/${res.channelId}`)
   }
 
