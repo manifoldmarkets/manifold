@@ -16,12 +16,17 @@ import { HiddenOfferChip } from 'web/components/checkout/hidden-offer-chip'
 import { HolidaySaleNote } from 'web/components/checkout/holiday-sale-note'
 import { useActiveHolidaySale } from 'web/hooks/use-holiday-sale'
 import { getActiveHolidaySale } from 'common/holiday-sale'
-import { checkoutURL } from 'web/lib/service/stripe'
+import {
+  checkoutURL,
+  getPaymentReturnUrl,
+  markCardPaymentStarted,
+  takeCardPaymentStarted,
+} from 'web/lib/service/stripe'
 import { Row } from 'web/components/layout/row'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Button } from 'web/components/buttons/button'
 import { Modal, MODAL_CLASS } from 'web/components/layout/modal'
-import { PriceTile } from 'web/components/add-funds-modal'
+import { PriceTile, useLoadingPrice } from 'web/components/add-funds-modal'
 import { usePrices } from 'web/hooks/use-prices'
 import {
   CurrencyDollarIcon,
@@ -161,7 +166,7 @@ function ManaRewardsTable(props: { isFirstCryptoPurchase: boolean }) {
 function CreditCardPurchaseGrid() {
   const user = useUser()
   const prices = usePrices()
-  const [loadingPrice, setLoadingPrice] = useState<number | null>(null)
+  const [loadingPrice, setLoadingPrice] = useLoadingPrice()
 
   return (
     <div className="grid grid-cols-2 gap-4 gap-y-6">
@@ -173,7 +178,7 @@ function CreditCardPurchaseGrid() {
             key={`price-tile-${amounts.mana}`}
             amounts={amounts}
             index={index}
-            loadingPrice={loadingPrice as any}
+            loadingPrice={loadingPrice}
             disabled={false}
             user={user}
             onClick={() => setLoadingPrice(amounts.priceInDollars)}
@@ -328,9 +333,10 @@ function CheckoutContent() {
     const action = checkoutURL(
       user.id,
       offers.priceUsdStripe,
-      typeof window !== 'undefined' ? window.location.href : '',
+      getPaymentReturnUrl(),
       effectiveOfferId
     )
+    markCardPaymentStarted()
     const form = document.createElement('form')
     form.method = 'POST'
     form.action = action
@@ -342,6 +348,16 @@ function CheckoutContent() {
   const handlePaymentCompleted = () => {
     setSessionState({ status: 'completed' })
   }
+
+  // Someone who paid by card comes back here from Stripe.
+  const { purchaseSuccess } = router.query
+  useEffect(() => {
+    if (purchaseSuccess === undefined) return
+    const paidHere = takeCardPaymentStarted()
+    if (paidHere && purchaseSuccess === 'true') handlePaymentCompleted()
+    // So a reload or a bookmark doesn't say it again.
+    router.replace('/checkout', undefined, { shallow: true })
+  }, [purchaseSuccess])
 
   // After a successful Daimo payment the webhook commits offer redemption
   // server-side. A brief delay catches the typical webhook latency so the
