@@ -49,6 +49,9 @@ const MIN_BOUNTY = 100
 export const MISSING_MIDPOINTS =
   "Midpoints for these ranges aren't ready. Press Create again in a few seconds."
 
+export const hasMidpointForEach = (ranges: string[], midpoints?: number[]) =>
+  midpoints?.length === ranges.length && midpoints.every(Number.isFinite)
+
 export function validateContractForm(
   state: ContractFormState
 ): ValidationResult {
@@ -187,11 +190,7 @@ export function validateContractForm(
         const nonEmptyAnswers = answers.filter((a) => a.trim().length > 0)
 
         // Check midpoints are generated and match the number of non-empty answers
-        if (
-          !state.midpoints ||
-          state.midpoints.length < nonEmptyAnswers.length ||
-          state.midpoints.some((m) => !Number.isFinite(m))
-        ) {
+        if (!hasMidpointForEach(nonEmptyAnswers, state.midpoints)) {
           errors.answers = MISSING_MIDPOINTS
         } else if (nonEmptyAnswers.length < MIN_ANSWERS) {
           errors.answers = `At least ${MIN_ANSWERS} non-empty answers are required`
@@ -211,11 +210,7 @@ export function validateContractForm(
         const nonEmptyAnswers = answers.filter((a) => a.trim().length > 0)
 
         // Check midpoints are generated and match the number of non-empty answers
-        if (
-          !state.midpoints ||
-          state.midpoints.length < nonEmptyAnswers.length ||
-          state.midpoints.some((m) => !Number.isFinite(m))
-        ) {
+        if (!hasMidpointForEach(nonEmptyAnswers, state.midpoints)) {
           errors.answers = MISSING_MIDPOINTS
         } else if (nonEmptyAnswers.length < MIN_ANSWERS) {
           errors.answers = `At least ${MIN_ANSWERS} non-empty answers are required`
