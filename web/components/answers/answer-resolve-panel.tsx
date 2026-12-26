@@ -487,19 +487,23 @@ export const IndependentAnswersResolvePanel = (props: {
   const sortedAnswers = getSortedIndependentAnswers(contract)
   const [query, setQuery] = useState('')
 
-  // Track resolutions for batch submission
+  // Track resolutions for batch submission. These outlive the panel, so key them
+  // by market: another market would reject this one's answer ids.
   const [selectedResolutions, setSelectedResolutions] =
     usePersistentInMemoryState<{
       [answerId: string]: resolution
-    }>({}, 'selectedResolutions')
+    }>({}, `selectedResolutions-${contract.id}`)
   const [isShowingConfirmation, setIsShowingConfirmation] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const [completedResolutions, setCompletedResolutions] =
-    usePersistentInMemoryState<string[]>([], 'completedResolutions')
+    usePersistentInMemoryState<string[]>(
+      [],
+      `completedResolutions-${contract.id}`
+    )
   const [resolutionProbs, setResolutionProbs] = usePersistentInMemoryState<{
     [answerId: string]: number | undefined
-  }>({}, 'resolutionProbs')
+  }>({}, `resolutionProbs-${contract.id}`)
 
   const handleSelectResolution = (answerId: string, resolution: resolution) => {
     setSelectedResolutions((prev) => ({
@@ -553,7 +557,7 @@ export const IndependentAnswersResolvePanel = (props: {
           continue
         }
         if (outcome === 'MKT') {
-          if (!resolutionProbs[answerId]) {
+          if (resolutionProbs[answerId] === undefined) {
             setError(
               `Please set a probability for ${
                 answers.find((a) => a.id === answerId)?.text
@@ -732,7 +736,7 @@ export const IndependentAnswersResolvePanel = (props: {
                       >
                         {resolution}
                         {resolution === 'MKT' &&
-                          resolutionProbs[answerId] &&
+                          resolutionProbs[answerId] !== undefined &&
                           ` ${resolutionProbs[answerId]}%`}
                       </div>
 
@@ -1169,7 +1173,7 @@ function IndependentResolutionAnswerItem(props: {
       onSelectResolution(answer.id, outcome)
 
       // Set default probability if MKT selected
-      if (outcome === 'MKT' && !resolutionProb) {
+      if (outcome === 'MKT' && resolutionProb === undefined) {
         onSetResolutionProb(answer.id, Math.round(prob * 100))
       }
     }
@@ -1223,7 +1227,7 @@ function IndependentResolutionAnswerItem(props: {
             >
               {selectedResolution}
               {selectedResolution === 'MKT' &&
-                resolutionProb &&
+                resolutionProb !== undefined &&
                 ` ${resolutionProb}%`}
             </div>
           ) : null
@@ -1245,9 +1249,13 @@ function IndependentResolutionAnswerItem(props: {
               <AmountInput
                 inputClassName="w-20 h-9"
                 label="%"
-                amount={resolutionProb ? Math.round(resolutionProb) : undefined}
+                amount={
+                  resolutionProb !== undefined
+                    ? Math.round(resolutionProb)
+                    : undefined
+                }
                 onChangeAmount={(value) =>
-                  onSetResolutionProb(answer.id, value ? value : undefined)
+                  onSetResolutionProb(answer.id, value)
                 }
                 disableClearButton
               />
