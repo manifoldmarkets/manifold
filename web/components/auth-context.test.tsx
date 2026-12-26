@@ -24,6 +24,15 @@ const auth: { currentUser: FirebaseUser } = { currentUser: null }
 let tokenListeners: ((user: FirebaseUser) => unknown)[] = []
 let broadcast: (balance: number) => void
 let reads = 0
+let loadPrivateUser: () => Promise<object | null>
+let makeAccount: () => Promise<object>
+let errors: unknown[] = []
+
+class FakeAPIError extends Error {
+  constructor(readonly code: number, message: string) {
+    super(message)
+  }
+}
 
 const profile = (id: string) => ({ id, name: 'Someone', balance: 100 })
 const privateProfile = (id: string) => ({ id, blockedUserIds: [] })
@@ -41,12 +50,15 @@ standIn({
       reads++
       return profile(id)
     },
+    APIError: FakeAPIError,
+    createUser: () => makeAccount(),
     getSupabaseToken: async () => null,
   },
   'web/lib/supabase/db': { updateSupabaseAuth: nothing },
   'web/lib/supabase/groups': {},
   'web/lib/supabase/users': {
     getUserSafe: async (id: string) => profile(id),
+    getPrivateUserIfExists: () => loadPrivateUser(),
     getPrivateUserSafe: async () => privateProfile(auth.currentUser!.uid),
   },
   'web/lib/util/cookie': { setCookie: nothing, getCookie: nothing },
@@ -57,8 +69,16 @@ standIn({
     nativeSignOut: nothing,
   },
   'web/hooks/use-save-visits': { getSavedContractVisitsLocally: nothing },
-  'react-hot-toast': { default: { success: nothing } },
-  'web/components/layout/row': {},
+  'react-hot-toast': {
+    __esModule: true,
+    default: {
+      success: nothing,
+      dismiss: nothing,
+      error: (message: unknown) => errors.push(message),
+    },
+  },
+  'web/components/buttons/button': { Button: nothing },
+  'web/components/layout/row': { Row: nothing },
   'web/components/widgets/token-number': {},
   'client-common/hooks/use-api-subscription': {
     useApiSubscription: ({ topics, onBroadcast }: any) => {
@@ -121,6 +141,11 @@ beforeEach(() => {
   tokenListeners = []
   shown = []
   reads = 0
+  errors = []
+  loadPrivateUser = async () => privateProfile(auth.currentUser!.uid)
+  makeAccount = async () => {
+    throw new Error('made an account')
+  }
 })
 afterEach(async () => {
   await unmountAll()
@@ -168,4 +193,49 @@ test('someone who never signed in keeps what was saved', async () => {
   await signIn(null)
   assert.equal(localStorage.getItem('saved'), 'a referral')
   assert.equal(shown.at(-1), null)
+})
+
+// The message is a row: the words, then the button.
+const messageOf = (error: any) => error.props.children[0]
+
+test('an account that fails to load says so, and is not taken for a new one', async () => {
+  await open()
+  let made = 0
+  makeAccount = async () => {
+    made++
+    throw new FakeAPIError(403, 'User already exists')
+  }
+  loadPrivateUser = async () => {
+    throw new FakeAPIError(500, 'Internal server error')
+  }
+  await signIn('me')
+  assert.equal(made, 0)
+  assert.equal(errors.length, 1)
+  assert.equal(messageOf(errors[0]), 'Your account failed to load.')
+
+  loadPrivateUser = async () => privateProfile('me')
+  await signIn('me')
+  assert.equal(shown.at(-1), 'me 100')
+  assert.equal(errors.length, 1)
+})
+
+test('a failed token refresh says nothing: the account is already here', async () => {
+  await open()
+  await signIn('me')
+  loadPrivateUser = async () => {
+    throw new FakeAPIError(500, 'Internal server error')
+  }
+  await signIn('me')
+  assert.equal(shown.at(-1), 'me 100')
+  assert.deepEqual(errors, [])
+})
+
+test('a refused sign-up shows the reason', async () => {
+  await open()
+  loadPrivateUser = async () => null
+  makeAccount = async () => {
+    throw new FakeAPIError(403, 'Account creation is not available')
+  }
+  await signIn('new')
+  assert.deepEqual(errors.map(messageOf), ['Account creation is not available'])
 })

@@ -36,6 +36,16 @@ export async function getUserSafe(userId: string) {
   }
 }
 
+/** Null only if there is no account yet. Any other failure throws. */
+export async function getPrivateUserIfExists() {
+  try {
+    return await api('me/private')
+  } catch (e) {
+    if (e instanceof APIError && e.code === 404) return null
+    throw e
+  }
+}
+
 export async function getPrivateUserSafe() {
   try {
     return await api('me/private')

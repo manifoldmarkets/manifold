@@ -1068,10 +1068,11 @@ async function authFixture() {
       },
       'web/lib/supabase/users': {
         getUserSafe: async (id) => ({ id }),
-        getPrivateUserSafe: async () => ({ id: auth.currentUser.uid }),
+        getPrivateUserIfExists: async () => ({ id: auth.currentUser.uid }),
       },
-      'react-hot-toast': { default: { success: noop } },
+      'react-hot-toast': { default: { success: noop, dismiss: noop } },
       'web/lib/util/device-token': { ensureDeviceToken: () => 'device' },
+      './buttons/button': { Button: noop },
       './layout/row': { Row: noop },
       './widgets/token-number': { TokenNumber: noop },
       'web/lib/supabase/db': supabase,
