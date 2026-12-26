@@ -6,7 +6,6 @@ import { Col } from '../layout/col'
 import { createPrivateMessageChannelWithUsers } from 'web/lib/api/api'
 import { useRouter } from 'next/router'
 import clsx from 'clsx'
-import { Row } from 'web/components/layout/row'
 import { DisplayUser } from 'common/api/user-types'
 import { usePrivateUser } from 'web/hooks/use-user'
 import { buildArray } from 'common/util/array'
@@ -197,7 +196,7 @@ function NewMessageModal(props: {
                     filteredUsers.map((user) => (
                       <div key={user.id} data-result>
                         <button
-                          className="hover:bg-primary-50 data-[focus]:bg-primary-50 flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors"
+                          className="hover:bg-primary-50 focus:bg-primary-50 flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors focus-visible:-outline-offset-2"
                           onClick={() => addUser(user)}
                         >
                           <Avatar

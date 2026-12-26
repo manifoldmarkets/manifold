@@ -1,5 +1,5 @@
 import { useRouter } from 'next/router'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { pickBy, debounce } from 'lodash'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 
