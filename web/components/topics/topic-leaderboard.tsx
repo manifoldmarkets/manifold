@@ -27,7 +27,7 @@ export function TopicLeaderboard(props: { topicId: string }) {
   )
 
   return (
-    <Row className="flex-col gap-6 lg:flex-row">
+    <Row className="flex-col gap-6 xl:flex-row">
       <LeaderboardPanel
         title="Top Traders"
         loading={profitResult.loading}
