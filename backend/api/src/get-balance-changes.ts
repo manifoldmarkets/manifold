@@ -329,8 +329,8 @@ const getLiquidityBalanceChanges = async (
   //   tables' triggers cast createdTime to bigint, so the casts cannot fail.
   // - a row of amount 0, which only moves LP shares: no mana moved.
   // Liquidity added to an answer has a txn too, which the log shows, so its row
-  // is left out. (The cost of adding an answer has only the row.) A txn's time
-  // is when its transaction began, some seconds before if it had to wait.
+  // is left out. The cost of adding an answer has only its row, an ante. A txn's
+  // time is when its transaction began, some seconds before if it had to wait.
   // Plain `desc` (nulls first) matches the contract_liquidity_user_id index,
   // so the scan stops at the limit; a null created_time already fails the
   // `>=` above. The primary key (liquidity_id is unique only per market)
@@ -353,7 +353,8 @@ const getLiquidityBalanceChanges = async (
     and ((cl.data->>'amount')::numeric = 0) is not true
     and not exists (
       select 1 from txns t
-      where t.from_id = cl.user_id
+      where cl.data->>'isAnte' is distinct from 'true'
+      and t.from_id = cl.user_id
       and t.created_time between cl.created_time - interval '15 seconds'
         and cl.created_time + interval '1 second'
       and t.category = 'ADD_SUBSIDY'

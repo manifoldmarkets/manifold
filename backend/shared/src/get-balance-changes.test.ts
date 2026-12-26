@@ -1,8 +1,9 @@
 import { PGlite } from '@electric-sql/pglite'
 import * as pgPromise from 'pg-promise'
 import { getBalanceChanges } from 'api/get-balance-changes'
+import { getCpmmInitialLiquidity } from 'common/antes'
 import { AnyBalanceChangeType } from 'common/balance-change'
-import { Contract } from 'common/contract'
+import { Contract, MultiContract } from 'common/contract'
 import { getRedemptionBets } from 'common/redeem'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 
@@ -838,10 +839,28 @@ describe('get-balance-changes', () => {
         to_type: 'CONTRACT',
         token,
       })
-    // Adding liquidity writes both. Adding an answer writes only a provision.
+    // As when an answer is added.
+    const addAnswer = (id: string, amount: number, createdTime: number) => {
+      const mc = { id: 'mc', mechanism: 'cpmm-multi-2' } as MultiContract
+      const row = getCpmmInitialLiquidity(
+        'provider',
+        mc,
+        amount,
+        createdTime,
+        'mc-a1'
+      )
+      return insert('contract_liquidity', {
+        contract_id: 'mc',
+        liquidity_id: id,
+        data: { id, ...row },
+      })
+    }
+    // Adding liquidity writes both. Adding an answer writes only a provision,
+    // even one that costs as much as the liquidity added just before it.
     await pay('add', 'mc', 100, added)
     await provide('add-row', 'mc', 100, added + 300)
-    await provide('answer-cost', 'mc', 100, answered)
+    await addAnswer('answer-cost-at-once', 100, added + 5000)
+    await addAnswer('answer-cost', 100, answered)
     await pay('add-cash', 'hidden-mc', 40, addedCash, 'CASH')
     await provide('add-cash-row', 'hidden-mc', 40, addedCash + 2)
     // This one waited nine seconds for bets on the market.
@@ -859,6 +878,7 @@ describe('get-balance-changes', () => {
         'add-slow',
         'add-cash',
         'answer-cost',
+        'answer-cost-at-once',
         'add',
       ])
     }
