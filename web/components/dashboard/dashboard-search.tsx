@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { Dashboard } from 'common/dashboard'
 import { debounce, isEqual } from 'lodash'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   useYourDashboards,
   useYourFollowedDashboards,
@@ -14,6 +14,7 @@ import {
   usePersistentState,
 } from 'web/hooks/use-persistent-state'
 import { supabaseSearchDashboards } from 'web/lib/api/api'
+import { Button } from '../buttons/button'
 import { Col } from '../layout/col'
 import { Row } from '../layout/row'
 import { Input } from '../widgets/input'
@@ -28,6 +29,8 @@ const INITIAL_STATE = {
 export type DashboardSearchState = {
   dashboards: Dashboard[] | undefined
   shouldLoadMore: boolean
+  // What was searched for to get these dashboards.
+  term?: string
 }
 
 export function DashboardSearch() {
@@ -43,13 +46,17 @@ export function DashboardSearch() {
     `dashboard-search`
   )
 
-  const loadMoreDashboards = () => performQuery(state)
-
   const searchTerm = useRef<string>('')
   const [inputTerm, setInputTerm] = usePersistentQueryState('search', '')
 
+  // The last search's list shows until this one's arrives. Loading more of it
+  // then would cancel this one.
+  const loadMoreDashboards = async () =>
+    state.term === searchTerm.current && performQuery(state)
+
   const isEmpty = searchTerm.current.length === 0
 
+  const [failed, setFailed] = useState(false)
   const requestId = useRef(0)
   const debouncedQuery = useCallback(
     debounce(
@@ -65,6 +72,7 @@ export function DashboardSearch() {
     freshQuery?: boolean
   ) => {
     const id = ++requestId.current
+    const term = searchTerm.current
     const offset = freshQuery
       ? 0
       : currentState.dashboards
@@ -72,13 +80,17 @@ export function DashboardSearch() {
       : 0
 
     if (freshQuery || currentState.shouldLoadMore) {
+      if (freshQuery) setFailed(false)
       const results = await supabaseSearchDashboards({
-        term: searchTerm.current,
+        term,
         offset: offset,
         limit: DASHBOARDS_PER_PAGE,
+      }).catch((e) => {
+        console.error('Failed to load dashboards', e)
+        if (freshQuery && id === requestId.current) setFailed(true)
       })
 
-      if (id === requestId.current) {
+      if (results && id === requestId.current) {
         const newDashboards: Dashboard[] = results as Dashboard[]
         const freshDashboards = freshQuery
           ? newDashboards
@@ -92,6 +104,7 @@ export function DashboardSearch() {
         setState({
           dashboards: freshDashboards,
           shouldLoadMore,
+          term,
         })
         if (freshQuery) window.scrollTo(0, 0)
 
@@ -109,7 +122,12 @@ export function DashboardSearch() {
 
   const onSearchTermChanged = useRef(
     debounce((term) => {
-      if (!isEqual(searchTerm.current, term) || firstQuery) {
+      // When going back, the list from before is kept if it's for this search.
+      if (
+        !isEqual(searchTerm.current, term) ||
+        firstQuery ||
+        state.term !== term
+      ) {
         setFirstQuery(false)
         searchTerm.current = term
         performQuery(INITIAL_STATE, true)
@@ -152,7 +170,20 @@ export function DashboardSearch() {
           <Header header="MORE" className="-mb-1 mt-1" />
         </>
       )}
-      <DashboardCards dashboards={dashboards} loadMore={loadMoreDashboards} />
+      {failed && state.term !== searchTerm.current ? (
+        <Col className="text-ink-600 items-center gap-3 py-8" role="alert">
+          Couldn't load dashboards.
+          <Button
+            size="sm"
+            color="gray-outline"
+            onClick={() => performQuery(INITIAL_STATE, true)}
+          >
+            Try again
+          </Button>
+        </Col>
+      ) : (
+        <DashboardCards dashboards={dashboards} loadMore={loadMoreDashboards} />
+      )}
     </Col>
   )
 }
