@@ -71,6 +71,8 @@ export const LinkPreviewNodeView = (props: LinkPreviewProps) => {
   )
 }
 
+// Runs on its own while someone is writing, perhaps in another field by the
+// time a page has answered: it must not take the focus or move the cursor.
 export const insertLinkPreviews = async (
   editor: Editor,
   links: string[],
@@ -98,6 +100,9 @@ export const insertLinkPreviews = async (
             ? await api('fetch-link-preview', { url: link.trim() })
             : null
           if (!preview) return
+          // The answer can take seconds. By now the text may have been sent
+          // or the link deleted, and then there is nothing to preview.
+          if (editor.isDestroyed || !editor.getText().includes(link)) return
 
           // 1) Replace the raw URL inline with the page title as a hyperlink —
           // but only for allowlisted hosts, so a hostile site can't pick its
@@ -125,11 +130,9 @@ export const insertLinkPreviews = async (
             },
           }
           const docLength = editor.state.doc.content.size
-          editor
-            .chain()
-            .focus()
-            .insertContentAt(docLength ?? 0, linkPreviewNodeJSON)
-            .run()
+          editor.commands.insertContentAt(docLength ?? 0, linkPreviewNodeJSON, {
+            updateSelection: false,
+          })
         } catch (e) {
           console.error('error on add preview for link', link, e)
         }
