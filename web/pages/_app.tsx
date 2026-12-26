@@ -217,11 +217,11 @@ function MyApp({ Component, pageProps }: AppProps<ManifoldPageProps>) {
                 </NativeMessageProvider>
               </Sweepstakes>
             </OptimisticEntitlementsProvider>
+            {/* After the page, so the page's own effects run first. */}
+            <GoogleOneTapSetup />
           </AuthProvider>
         </ThemeProvider>
       )}
-
-      <GoogleOneTapSetup />
 
       {/* Umami, for pageview analytics on https://analytics.umami.is/share/ARwUIC9GWLNyowjq/Manifold%20Markets */}
       <Script
