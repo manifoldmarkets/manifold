@@ -31,7 +31,6 @@ export function TopicSelector(props: {
   max?: number
   label?: string
   selectedIds?: string[]
-  onCreateTopic?: (group: Group) => void
   className?: string
   placeholder?: string
   addingToContract: boolean
@@ -40,7 +39,6 @@ export function TopicSelector(props: {
     setSelectedGroup,
     max,
     label,
-    onCreateTopic,
     selectedIds,
     className,
     placeholder,
@@ -212,7 +210,6 @@ export function TopicSelector(props: {
           setOpen={setIsCreatingNewGroup}
           onCreate={(group) => {
             handleSelectGroup(group)
-            onCreateTopic?.(group)
             setIsCreatingNewGroup(false)
           }}
         />
