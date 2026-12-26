@@ -17,4 +17,7 @@ module.exports = {
     prefix: '<rootDir>/',
   }),
   testMatch: ['**/*.test.ts'],
+  // Many tests start a database first. On a busy CI machine that can take longer
+  // than Jest's 5 seconds.
+  testTimeout: 30000,
 }
