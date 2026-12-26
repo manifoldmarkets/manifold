@@ -23,6 +23,7 @@ import {
 import { answerToMidpoint, getRangeContainingValues } from 'common/number'
 import { getNumericValueText } from 'common/pseudo-numeric'
 import { QuestType } from 'common/quest'
+import { formatStreakDeadlinePacific } from 'common/streak-snapshot'
 import { convertBet } from 'common/supabase/bets'
 import { convertPrivateUser, convertUser } from 'common/supabase/users'
 import { QuestRewardTxn, UniqueBettorBonusTxn } from 'common/txn'
@@ -540,6 +541,7 @@ export const createBettingStreakExpiringNotification = async (
   const bulkPushNotifications: [PrivateUser, Notification, string, string][] =
     []
   const bulkNotifications: Notification[] = []
+  const deadline = formatStreakDeadlinePacific(new Date())
   forEach(idsAndStreaks, async ([userId, streak]) => {
     const privateUser = privateUsers.find((user) => user.id === userId)
     if (!privateUser) return
@@ -571,7 +573,7 @@ export const createBettingStreakExpiringNotification = async (
         privateUser,
         notification,
         `${streak} day streak expiring!`,
-        'Place a prediction in the next 3 hours to keep it.',
+        `Place a prediction by ${deadline} to keep it.`,
       ])
     }
     if (sendToBrowser) {
