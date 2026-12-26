@@ -561,6 +561,7 @@ export function SimpleAnswerBars(props: {
   // Per-answer color overrides by answer id, for pages that color answers by
   // meaning (e.g. party). Answers not listed keep their usual color.
   answerColors?: Record<string, string>
+  seeMoreTarget?: '_blank'
 }) {
   const {
     contract,
@@ -568,6 +569,7 @@ export function SimpleAnswerBars(props: {
     barColor,
     feedReason,
     answerColors,
+    seeMoreTarget,
   } = props
 
   const shouldAnswersSumToOne = getShouldAnswersSumToOne(contract)
@@ -609,6 +611,7 @@ export function SimpleAnswerBars(props: {
               <Link
                 className="text-ink-500 hover:text-primary-500 text-sm"
                 href={contractPath(contract)}
+                target={seeMoreTarget}
               >
                 See {moreCount} more {moreCount === 1 ? 'answer' : 'answers'}{' '}
                 <ArrowRightIcon className="inline h-4 w-4" />
