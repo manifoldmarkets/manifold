@@ -13,7 +13,7 @@ import { useUser } from 'web/hooks/use-user'
 import { deleteTV, setTV } from 'web/lib/api/api'
 import { useAdmin, useTrusted } from 'web/hooks/use-admin'
 import { removeUndefinedProps } from 'common/util/object'
-import { isTVElectionBoardInput } from 'common/tv'
+import { isTVElectionBoardInput, parseTVStreamUrl } from 'common/tv'
 import ShortToggle from 'web/components/widgets/short-toggle'
 import { ScheduleItem } from './tv-schedule'
 import { LoadingIndicator } from '../widgets/loading-indicator'
@@ -56,9 +56,9 @@ export function ScheduleTVModal(props: {
       return
     }
 
-    if (source === 'youtube' && streamId.length !== 11) {
+    if (source === 'youtube' && !/^[\w-]{11}$/.test(streamId)) {
       setError(
-        'Invalid YouTube Stream ID. It should be exactly 11 characters long.'
+        'Paste a link to a YouTube, Twitch or X stream, or an 11-character YouTube video ID.'
       )
       return
     }
@@ -115,10 +115,13 @@ export function ScheduleTVModal(props: {
   }
 
   const deleteStream = async () => {
-    if (stream) {
-      setOpen(false)
-      await deleteTV(stream.id.toString())
-    }
+    if (!stream) return
+    setError('')
+    setIsSubmitting(true)
+    await deleteTV(stream.id.toString())
+      .then(() => setOpen(false))
+      .catch((e) => setError(e.message))
+      .finally(() => setIsSubmitting(false))
   }
 
   const isAdmin = useAdmin()
@@ -153,9 +156,16 @@ export function ScheduleTVModal(props: {
             value={streamId}
             onChange={(e) => {
               const text = e.target.value
-              const { streamId, source } = parseUrl(text)
-              setStreamId(streamId)
-              setSource(source)
+              const link = parseTVStreamUrl(text)
+              // Other text stays as typed, and Save says what is wrong with
+              // it. It is taken as a YouTube ID, except while the name of a
+              // Twitch channel or the number of an X post is being edited.
+              const isEdit =
+                /^\w+$/.test(text) &&
+                (text.startsWith(streamId) || streamId.startsWith(text))
+              setStreamId(link?.streamId ?? text)
+              if (link) setSource(link.source)
+              else if (!isEdit) setSource('youtube')
             }}
           />
         </Row>
@@ -260,42 +270,6 @@ export function ScheduleTVModal(props: {
   )
 }
 
-const processYoutubeUrl = (url: string) => {
-  const match = url.match(
-    /(?:https?:\/\/)?(?:www\.)?(?:youtube\.com|youtu\.be)\/(?:watch\?v=)?(.+)/
-  )
-  if (match) {
-    return match[1]
-  }
-  return url
-}
-
 const processUrl = (url: string) => {
   return url.split('?')[0].split('/').pop() ?? ''
-}
-
-const parseUrl = (url: string) => {
-  let source = ''
-  let streamId = ''
-
-  if (url.includes('youtube.com') || url.includes('youtu.be')) {
-    source = 'youtube'
-    const match = url.match(
-      /(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([^&?]+)/
-    )
-    streamId = match ? match[1] : ''
-  } else if (url.includes('twitch.tv')) {
-    source = 'twitch'
-    const match = url.match(/(?:twitch\.tv\/)([\w]+)/)
-    streamId = match ? match[1] : ''
-  } else if (url.includes('twitter.com') || url.includes('x.com')) {
-    source = 'twitter'
-    const match = url.match(
-      /(?:twitter\.com\/\w+\/status\/|x\.com\/\w+\/status\/)(\d+)/
-    )
-    streamId = match ? match[1] : ''
-  }
-  console.log(source, streamId)
-
-  return { source, streamId }
 }
