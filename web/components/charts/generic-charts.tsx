@@ -8,10 +8,12 @@ import { getAnswerContainingValue, getPrecision } from 'common/src/number'
 import { ChartAnnotation } from 'common/supabase/chart-annotations'
 import {
   formatMoneyNumber,
+  formatNumber,
   formatPercent,
   formatSweepiesNumber,
   formatWithCommas,
 } from 'common/util/format'
+import { floatingEqual } from 'common/util/math'
 import { bisector } from 'd3-array'
 import { axisBottom, axisRight } from 'd3-axis'
 import { ScaleContinuousNumeric, ScaleTime } from 'd3-scale'
@@ -22,7 +24,7 @@ import {
   curveStepBefore,
   line,
 } from 'd3-shape'
-import { timeFormat } from 'd3-time-format'
+import { utcFormat } from 'd3-time-format'
 import { last, mapValues, range } from 'lodash'
 import {
   ReactNode,
@@ -807,10 +809,11 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
 
     const xAxis = axisBottom<Date>(xScale).ticks(w / 120)
     const yAxis = axisRight<number>(yScale)
+    const yTickCount = h < 200 ? 3 : 5
     if (yKind === 'percent' || negativeThreshold) {
       yAxis.tickValues(yTickValues)
     } else {
-      yAxis.ticks(h < 200 ? 3 : 5)
+      yAxis.ticks(yTickCount)
     }
 
     yAxis.tickFormat(
@@ -824,19 +827,20 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
         ? (n) => formatSweepiesNumber(n)
         : yKind === 'date'
         ? (n) => {
+            // In UTC, like formatExpectedDate
             const date = new Date(n)
             const timeSpan = max - min
             if (timeSpan > 3 * 365 * 24 * 60 * 60 * 1000) {
               // > 3 years
-              return timeFormat('%Y')(date) // Years only
+              return utcFormat('%Y')(date) // Years only
             } else if (timeSpan > 60 * 24 * 60 * 60 * 1000) {
               // > 60 days
-              return timeFormat('%b %Y')(date) // Month and year
+              return utcFormat('%b %Y')(date) // Month and year
             } else {
-              return timeFormat('%b %d')(date) // Month, day
+              return utcFormat('%b %d')(date) // Month, day
             }
           }
-        : (n) => formatWithCommas(n)
+        : getTickFormat(yAxis.tickValues() ?? yScale.ticks(yTickCount))
     )
 
     return { xAxis, yAxis }
@@ -1017,10 +1021,12 @@ export const getOptimalTickValues = (
   if (start > min) start -= step
   if (end < max) end += step
 
+  // Count the steps rather than adding up to `end`: a step too small to change
+  // `start` (a range of 1e-4 around a date in ms) would never get there.
   const ticks = []
-  const epsilon = step / 1e6 // To handle floating point precision issues
-  for (let i = start; i <= end + epsilon; i += step) {
-    const tick = Number((Math.round(i / step) * step).toFixed(10))
+  const stepCount = Math.round((end - start) / step)
+  for (let i = 0; i <= stepCount; i++) {
+    const tick = Number((Math.round(start / step + i) * step).toFixed(10))
     ticks.push(tick)
   }
 
@@ -1033,6 +1039,25 @@ export const getOptimalTickValues = (
 
   return finalTicks
 }
+
+// Writes each tick with the decimals the ticks need, such as 2.0, 2.5 and 3.0,
+// and whole numbers without any.
+export const getTickFormat = (ticks: number[]) => {
+  const size =
+    Math.abs((last(ticks) ?? 0) - ticks[0]) || Math.abs(ticks[0]) || 1
+  // Uneven ticks could need endless decimals. This many tell them apart.
+  const most = Math.min(Math.max(2 - Math.floor(Math.log10(size)), 0), 10)
+  const decimals =
+    range(most).find((d) =>
+      ticks.every((tick) => floatingEqual(Number(tick.toFixed(d)), tick))
+    ) ?? most
+  return (n: number) =>
+    formatNumber(n, {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    })
+}
+
 // copied gratuitously from SingleValueHistoryChart
 export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
   data: P[]

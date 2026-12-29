@@ -226,7 +226,7 @@ type LivePortfolioMetrics = PortfolioMetrics & {
 
 ### `GET /v0/get-user-portfolio-history`
 
-Get a user's portfolio history over a specified period.
+Get a user's portfolio history over a specified period. The first entry is the portfolio as it stood when the period began, with that time as its timestamp, if that is known.
 
 Requires no auth.
 

@@ -16,7 +16,7 @@ export const PREDICTIVE_CONTRACT_TYPES = {
     value: 'BINARY',
     name: 'yes/no',
     descriptor: 'A yes/no question.',
-    example: 'Will NASA confirm the discovery of aliens before 2025?',
+    example: 'Will NASA confirm the discovery of aliens before 2050?',
     visual: (
       <Col className="text-primary-400 relative my-auto h-12 w-12">
         <BsFillCheckCircleFill className="mr-4 h-6 w-8" />

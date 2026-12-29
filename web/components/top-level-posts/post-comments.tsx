@@ -24,6 +24,7 @@ import {
   CommentInputTextArea,
 } from 'web/components/comments/comment-input'
 import { ReactButton } from 'web/components/contract/react-button'
+import { linkifyEnd } from 'web/components/editor/utils'
 import { CopyLinkDateTimeComponent } from 'web/components/feed/copy-link-date-time'
 import { Col } from 'web/components/layout/col'
 import { Modal } from 'web/components/layout/modal'
@@ -221,7 +222,11 @@ export function PostCommentItem(props: {
   const isParent = !indent
 
   const setContent = (content: JSONContent) => {
-    setCommentState((prevState) => ({ ...prevState, content }))
+    setCommentState((prevState) => ({
+      ...prevState,
+      content,
+      editedTime: Date.now(),
+    }))
   }
 
   const isCreator = user?.id === userId
@@ -314,18 +319,19 @@ export function PostCommentItem(props: {
                 />
               </UserHovercard>
             </Row>
-            {comment.editedTime && (
+            {commentState.editedTime && (
               <span className="ml-1   text-sm"> (edited)</span>
             )}
             <CopyLinkDateTimeComponent
               prefix={'post'}
               slug={post.slug}
               size={'sm'}
-              createdTime={comment.editedTime ?? createdTime}
+              createdTime={commentState.editedTime ?? createdTime}
               elementId={comment.id}
             />
 
             <DropdownMenu
+              ariaLabel="Comment options"
               items={menuItems}
               buttonContent={<DotsHorizontalIcon className="h-5 w-5" />}
               menuWidth={isAdminOrMod ? 'w-48' : 'w-40'}
@@ -460,39 +466,39 @@ function EditPostCommentModal(props: {
   const submitComment = async () => {
     if (!editor || editor.isEmpty || isSubmitting || !user) return
     setIsSubmitting(true)
-    editor.commands.focus('end')
-    if (editor.state.selection.empty) {
-      editor.commands.insertContent(' ')
-      const endPos = editor.state.selection.from
-      editor.commands.deleteRange({ from: endPos - 1, to: endPos })
-    }
+    linkifyEnd(editor)
 
     const newContent = editor.getJSON()
 
-    await toast.promise(
-      api('edit-post-comment', {
-        commentId: comment.id,
-        postId: post.id,
-        content: newContent,
-      }),
-      {
-        loading: 'Updating comment...',
-        success: () => {
-          setContent(newContent)
-          if (editor && !editor.isDestroyed) {
-            editor.commands.clearContent(true)
-          }
-          safeLocalStorage?.removeItem(`text ${key}`)
-          setOpen(false)
-          return 'Comment updated!'
-        },
-        error: (e) => {
-          console.error('Error editing comment', e)
-          return 'Failed to edit comment. Please try again.'
-        },
-      }
-    )
-    setIsSubmitting(false)
+    try {
+      await toast.promise(
+        api('edit-post-comment', {
+          commentId: comment.id,
+          postId: post.id,
+          content: newContent,
+        }),
+        {
+          loading: 'Updating comment...',
+          success: () => {
+            setContent(newContent)
+            if (editor && !editor.isDestroyed) {
+              editor.commands.clearContent(true)
+            }
+            safeLocalStorage?.removeItem(`text ${key}`)
+            setOpen(false)
+            return 'Comment updated!'
+          },
+          error: (e) => {
+            console.error('Error editing comment', e)
+            return 'Failed to edit comment. Please try again.'
+          },
+        }
+      )
+    } catch {
+      // The toast above has already said so. Their text stays in the editor.
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   return (

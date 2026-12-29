@@ -20,6 +20,7 @@ import { db } from 'web/lib/supabase/db'
 import {
   getCreatorRank,
   getTotalPublicContractsCreated,
+  getTradersAWeekAgo,
 } from 'web/lib/supabase/users'
 import { CreateQuestionButton } from '../buttons/create-question-button'
 import { UserReviews } from '../reviews/user-reviews'
@@ -37,14 +38,16 @@ export function UserContractsList(props: {
 }) {
   const { creator, rating, reviewCount, averageRating } = props
   const { creatorTraders } = creator
-  const { weekly, allTime } = creatorTraders
+  const { allTime } = creatorTraders
   const [marketsCreated, setMarketsCreated] = useState<number | undefined>()
   const [creatorRank, setCreatorRank] = useState<number | undefined>()
   const [unresolvedMarkets, setUnresolvedMarkets] = useState<number>(0)
+  const [tradersAWeekAgo, setTradersAWeekAgo] = useState<number | undefined>()
 
   useEffect(() => {
     getTotalPublicContractsCreated(creator.id).then(setMarketsCreated)
     getCreatorRank(creator.id).then(setCreatorRank)
+    getTradersAWeekAgo(creator.id).then(setTradersAWeekAgo)
     getUnresolvedContractsCount(creator.id, db).then((count) =>
       setUnresolvedMarkets(count)
     )
@@ -65,6 +68,7 @@ export function UserContractsList(props: {
     contracts,
     loading,
     searchError,
+    loadMoreError,
     retrySearch,
     shouldLoadMore,
     loadMoreContracts,
@@ -81,6 +85,12 @@ export function UserContractsList(props: {
   const setQuery = (query: string) => updateParams({ [QUERY_KEY]: query })
 
   const seeClosed = () => updateParams({ [FILTER_KEY]: 'closed' })
+
+  const searchErrorNotice = searchError && (
+    <SearchErrorNotice onRetry={retrySearch} loading={loading} />
+  )
+  const showErrorBelowResults =
+    loadMoreError && (!!contracts?.length || !!posts?.length)
 
   return (
     <Col className={'w-full'}>
@@ -115,7 +125,7 @@ export function UserContractsList(props: {
             unresolvedMarkets === 0 ? null : (
               <Tooltip text={'Closed and waiting for resolution'}>
                 <button
-                  className="bg-scarlet-300 text-ink-0 min-w-[15px] cursor-pointer rounded-full p-[2px] text-center text-[10px] leading-3"
+                  className="bg-scarlet-700 text-ink-0 min-w-[15px] cursor-pointer rounded-full p-[2px] text-center text-[10px] leading-3"
                   onClick={seeClosed}
                 >
                   {`${unresolvedMarkets}`}
@@ -128,21 +138,7 @@ export function UserContractsList(props: {
           title={'Traders'}
           total={shortFormatNumber(allTime ?? 0)}
           subTitle={
-            allTime === 0 ? (
-              <></>
-            ) : (
-              <span
-                className={clsx(
-                  'text-sm',
-                  weekly > 0 ? 'text-teal-500' : 'text-scarlet-500'
-                )}
-              >
-                <Tooltip text={'7-day change'}>
-                  {weekly > 0 ? '+' : ''}
-                  {Math.round((weekly * 100) / allTime)}%
-                </Tooltip>
-              </span>
-            )
+            <WeeklyChange before={tradersAWeekAgo} now={allTime ?? 0} />
           }
         />
       </Row>
@@ -166,9 +162,7 @@ export function UserContractsList(props: {
         />
       </Col>
       <Col className="w-full">
-        {searchError && (
-          <SearchErrorNotice onRetry={retrySearch} loading={loading} />
-        )}
+        {!showErrorBelowResults && searchErrorNotice}
         {searchError && !contracts?.length && !posts?.length ? null : loading &&
           !contracts &&
           !posts ? (
@@ -193,6 +187,7 @@ export function UserContractsList(props: {
               searchParams={params}
               hideAvatars={true}
             />
+            {showErrorBelowResults && searchErrorNotice}
             {!searchError && (
               <LoadMoreUntilNotVisible loadMore={loadMoreContracts} />
             )}
@@ -204,6 +199,33 @@ export function UserContractsList(props: {
         )}
       </Col>
     </Col>
+  )
+}
+
+// Shows nothing until there is a week-old number to compare with.
+export const WeeklyChange = (props: {
+  before: number | undefined
+  now: number
+}) => {
+  const { before, now } = props
+  if (!before) return null
+  const change = Math.round(((now - before) * 100) / before)
+  return (
+    <span
+      className={clsx(
+        'text-sm',
+        change > 0
+          ? 'text-teal-500'
+          : change < 0
+          ? 'text-scarlet-500'
+          : 'text-ink-500'
+      )}
+    >
+      <Tooltip text={'7-day change'}>
+        {change > 0 ? '+' : ''}
+        {change}%
+      </Tooltip>
+    </span>
   )
 }
 

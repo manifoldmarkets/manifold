@@ -61,6 +61,15 @@ export function LoansModal(props: {
     {}
   )
 
+  const currentFreeLoan = loanData?.currentFreeLoan ?? 0
+  const marginPrincipal = loanData?.currentMarginLoan ?? 0
+  // get-total-loan-amount counts margin loans only, principal and interest.
+  // Limits and equity count the principal, so this is only for showing.
+  const marginOwed = loanData
+    ? Math.max(marginPrincipal, totalLoanData?.totalOwed ?? 0)
+    : 0
+  const marginInterest = marginOwed - marginPrincipal
+
   const maxGeneralLoan = loanData?.maxGeneralLoan ?? 0
   const availableGeneralLoan = loanData?.available ?? 0
   const dailyLimit = loanData?.dailyLimit ?? 0
@@ -112,7 +121,6 @@ export function LoansModal(props: {
         toast.success(`Loan received! You borrowed ${formatMoney(res.amount)}`)
         setLoanAmount(undefined)
         setWantsMax(false)
-        refetchTotalLoan()
         if (closeOnSuccess) {
           setOpen(false)
         }
@@ -121,6 +129,9 @@ export function LoansModal(props: {
         })
         // The new limits before the buttons come back on
         await refreshLoanDataFresh()
+        // The loan first, then what is owed: the other way round, the new loan
+        // would show as interest until both are in.
+        refetchTotalLoan()
       }
     } catch (e: any) {
       console.error(e)
@@ -288,29 +299,17 @@ export function LoansModal(props: {
               Total outstanding loan
             </span>
             <span className="text-ink-900 text-2xl font-semibold">
-              {formatMoney(
-                (loanData?.currentFreeLoan ?? 0) +
-                  (loanData?.currentMarginLoan ?? 0)
-              )}
+              {formatMoney(currentFreeLoan + marginOwed)}
             </span>
             <span className="text-ink-500 text-xs">
-              Free: {formatMoney(loanData?.currentFreeLoan ?? 0)} • Margin:{' '}
-              {formatMoney(loanData?.currentMarginLoan ?? 0)}
-              {(() => {
-                // totalOwed from get-total-loan-amount only includes margin
-                // loan principal + interest (free loans are excluded), so
-                // subtract only the margin principal to isolate interest.
-                const marginPrincipal = loanData?.currentMarginLoan ?? 0
-                const interest =
-                  (totalLoanData?.totalOwed ?? marginPrincipal) -
-                  marginPrincipal
-                return interest > 0 ? (
-                  <>
-                    <br />
-                    Incl. ~{formatMoney(interest)} accrued interest
-                  </>
-                ) : null
-              })()}
+              Free: {formatMoney(currentFreeLoan)} • Margin:{' '}
+              {formatMoney(marginOwed)}
+              {marginInterest > 0 && (
+                <>
+                  <br />
+                  Incl. ~{formatMoney(marginInterest)} accrued interest
+                </>
+              )}
             </span>
           </Col>
         </Row>
@@ -414,12 +413,9 @@ export function LoansModal(props: {
                       <span className="text-ink-500 text-xs">
                         Equity = Portfolio value (
                         {formatMoney(loanData.portfolioValue ?? 0)}) -
-                        Outstanding loans (
-                        {formatMoney(
-                          (loanData?.currentFreeLoan ?? 0) +
-                            (loanData?.currentMarginLoan ?? 0)
-                        )}
-                        )
+                        Outstanding loans
+                        {marginInterest > 0 && ' before interest'} (
+                        {formatMoney(currentFreeLoan + marginPrincipal)})
                         {perpValueExcluded >= 1 && (
                           <>
                             <br />
@@ -607,8 +603,9 @@ export function LoansModal(props: {
             }
             hasLotsOfMoney={hasLotsOfMoney}
             onSuccess={() => {
-              refetchTotalLoan()
-              refreshLoanDataFresh()
+              // What is owed first, for the same reason as after borrowing. A
+              // failed refresh doesn't reject, so the loan is always read.
+              refetchTotalLoan().then(refreshLoanDataFresh)
               if (refreshPortfolio) {
                 setTimeout(refreshPortfolio, 1000)
               }

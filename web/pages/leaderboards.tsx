@@ -15,6 +15,7 @@ import { useEffect, useState } from 'react'
 import { SEO } from 'web/components/SEO'
 import { BETTORS } from 'common/user'
 import { useUser } from 'web/hooks/use-user'
+import { Carousel } from 'web/components/widgets/carousel'
 import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import { getUserReferralsInfo } from 'common/supabase/referrals'
 import { db } from 'web/lib/supabase/db'
@@ -28,6 +29,8 @@ import { Button } from 'web/components/buttons/button'
 import { buildArray } from 'common/util/array'
 import { getCurrentPortfolio } from 'common/supabase/portfolio-metrics'
 import Link from 'next/link'
+import { useRouter } from 'next/router'
+import { useDefinedSearchParams } from 'web/hooks/use-defined-search-params'
 
 const LEADERBOARD_TYPES = [
   { name: 'Profit', value: 'profit' },
@@ -51,8 +54,27 @@ type MyScores = {
 export default function Leaderboards() {
   const [topicSlug, setTopicSlug] = usePersistentQueryState(TOPIC_KEY, '')
   const topicFromRouter = useTopicFromRouter(topicSlug)
-  const [topic, setTopic] = useState<LiteGroup | undefined>()
-  const [type, setType] = useState<LeaderboardType>('profit')
+  // A picked topic shows at once. One from a link has to be looked up first.
+  const [pickedTopic, setPickedTopic] = useState<LiteGroup>()
+  const topic: LiteGroup | undefined =
+    pickedTopic?.slug === topicSlug ? pickedTopic : topicFromRouter
+  const setTopic = (newTopic: LiteGroup | undefined) => {
+    setPickedTopic(newTopic)
+    setTopicSlug(newTopic?.slug ?? '')
+  }
+
+  // The tab is in the address, so that Back returns to it.
+  const router = useRouter()
+  const { searchParams, createQueryString } = useDefinedSearchParams()
+  const type: LeaderboardType =
+    LEADERBOARD_TYPES.find((t) => t.value === searchParams.get('tab'))?.value ??
+    'profit'
+  const setType = (newType: LeaderboardType) =>
+    router.replace(
+      '/leaderboards?' + createQueryString('tab', newType),
+      undefined,
+      { shallow: true }
+    )
 
   const [myScores, setMyScores] = useState<MyScores>()
   const user = useUser()
@@ -74,18 +96,21 @@ export default function Leaderboards() {
         cashProfit = p.cashBalance + p.cashInvestmentValue - p.totalCashDeposits
       }
 
-      const { count: numUsers } = await db
-        .from('users')
-        .select('*', { head: true, count: 'exact' })
+      // With no portfolio yet there is nothing to rank, but the query says 1.
+      const rank = p ? profitRank : null
+      // Rank 0 means they haven't referred anyone.
+      const referralRank = referrerInfo.rank || null
 
       setMyScores({
         profit: {
-          mana: { rank: profitRank, score: manaProfit },
-          cash: { rank: profitRank, score: cashProfit },
+          mana: { rank, score: manaProfit },
+          cash: { rank, score: cashProfit },
         },
+        // Your place from the bottom needs the size of the board, which the
+        // page doesn't have.
         loss: {
-          mana: { rank: numUsers ?? NaN - profitRank, score: manaProfit },
-          cash: { rank: numUsers ?? NaN - profitRank, score: cashProfit },
+          mana: { rank: null, score: manaProfit },
+          cash: { rank: null, score: cashProfit },
         },
         creator: {
           mana: { rank: tradersRank, score: user.creatorTraders.allTime },
@@ -93,12 +118,12 @@ export default function Leaderboards() {
         },
         referral: {
           mana: {
-            rank: referrerInfo.rank,
+            rank: referralRank,
             score: referrerInfo.total_referrals ?? 0,
             totalReferredProfit: referrerInfo.total_referred_profit ?? 0,
           },
           cash: {
-            rank: referrerInfo.rank,
+            rank: referralRank,
             score: referrerInfo.total_referrals ?? 0,
             totalReferredProfit: referrerInfo.total_referred_cash_profit ?? 0,
           },
@@ -106,17 +131,6 @@ export default function Leaderboards() {
       })
     })()
   }, [user?.id])
-
-  useEffect(() => {
-    setTopic(topicFromRouter)
-  }, [topicFromRouter])
-  useEffect(() => {
-    if (topic) {
-      setTopicSlug(topic.slug)
-    } else {
-      setTopicSlug('')
-    }
-  }, [topic])
 
   const token = 'MANA'
 
@@ -136,6 +150,9 @@ export default function Leaderboards() {
     user && entries && !entries.find((e) => e.userId === user.id) && !topic
   const data = myScores?.[type]?.mana
   const myEntry = shouldInsertMe && data ? { userId: user.id, ...data } : null
+  // Your rank is site-wide, so it doesn't belong above a topic's leaderboard.
+  // Referrals are always site-wide.
+  const myRank = topic && type !== 'referral' ? null : data?.rank
 
   const allColumns: { [key in LeaderboardType]: LeaderboardColumn<Entry>[] } = {
     profit: [
@@ -205,12 +222,12 @@ export default function Leaderboards() {
         </Col>
 
         {/* User's rank if available */}
-        {user && myScores?.[type] && (
+        {user && !!myRank && (
           <div className="bg-canvas-50 border-ink-200 rounded-lg border px-4 py-3">
             <Row className="items-center justify-between">
               <span className="text-ink-600 text-sm">Your rank</span>
               <span className="text-ink-900 text-lg font-semibold tabular-nums">
-                #{data?.rank?.toLocaleString() ?? '—'}
+                #{myRank.toLocaleString()}
               </span>
             </Row>
           </div>
@@ -232,7 +249,7 @@ export default function Leaderboards() {
 
         {/* Type Tabs */}
         <div className="border-ink-200 border-b">
-          <Row className="-mb-px gap-1">
+          <Carousel labelsParentClassName="-mb-px gap-1">
             {LEADERBOARD_TYPES.map((t) => {
               const isSelected = t.value === type
               return (
@@ -240,7 +257,7 @@ export default function Leaderboards() {
                   key={t.value}
                   onClick={() => setType(t.value)}
                   className={clsx(
-                    'border-b-2 px-4 py-2 text-sm font-medium transition-colors',
+                    'shrink-0 border-b-2 px-4 py-2 text-sm font-medium transition-colors focus-visible:outline-offset-[-2px]',
                     isSelected
                       ? 'border-primary-500 text-primary-600'
                       : 'text-ink-500 hover:text-ink-700 border-transparent'
@@ -250,7 +267,7 @@ export default function Leaderboards() {
                 </button>
               )
             })}
-          </Row>
+          </Carousel>
         </div>
 
         {/* Leaderboard Table */}

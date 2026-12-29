@@ -1,6 +1,8 @@
 import {
+  formatStreakDeadlinePacific,
   laWallClockMsPastMidnight,
   pacificStartOfDayMs,
+  streakDeadlineMs,
 } from './streak-snapshot'
 
 const at = (iso: string) => new Date(iso)
@@ -61,5 +63,31 @@ describe('laWallClockMsPastMidnight', () => {
   it('counts wall-clock ms, including sub-second', () => {
     // 07:00:02.250Z is 00:00:02.250 PDT.
     expect(laWallClockMsPastMidnight(at('2026-08-30T07:00:02.250Z'))).toBe(2250)
+  })
+})
+
+describe('streak deadline', () => {
+  const deadline = (iso: string) =>
+    new Date(streakDeadlineMs(at(iso))).toISOString()
+
+  it('is 11:59 PM Pacific on the day the reminder is sent', () => {
+    // The reminder goes out at 6:30 PM Pacific, already the next day in UTC.
+    expect(deadline('2026-12-25T02:30:00Z')).toBe('2026-12-25T07:59:00.000Z')
+    expect(formatStreakDeadlinePacific(at('2026-12-25T02:30:00Z'))).toBe(
+      '11:59 PM Pacific on Dec 24'
+    )
+    expect(deadline('2026-07-02T01:30:00Z')).toBe('2026-07-02T06:59:00.000Z')
+  })
+
+  it('holds from the first to the last minute of the day', () => {
+    expect(deadline('2026-12-24T08:00:00Z')).toBe('2026-12-25T07:59:00.000Z')
+    expect(deadline('2026-12-25T07:59:59Z')).toBe('2026-12-25T07:59:00.000Z')
+  })
+
+  it('is right on both clock change days', () => {
+    for (const sentAt of ['2026-03-08T08:00:00Z', '2026-03-09T01:30:00Z'])
+      expect(deadline(sentAt)).toBe('2026-03-09T06:59:00.000Z')
+    for (const sentAt of ['2026-11-01T07:00:00Z', '2026-11-02T02:30:00Z'])
+      expect(deadline(sentAt)).toBe('2026-11-02T07:59:00.000Z')
   })
 })

@@ -68,9 +68,9 @@ function ApprovedContent({ onClose }: { onClose: () => void }) {
   return (
     <>
       <CheckCircleIcon className="mx-auto h-16 w-16 text-teal-500" />
-      <div className="text-primary-700 text-center text-2xl font-semibold">
+      <h2 className="text-primary-700 text-center text-2xl font-semibold">
         Identity Verified!
-      </div>
+      </h2>
       <div className="text-ink-600 text-center">
         Your identity has been successfully verified.
       </div>
@@ -93,9 +93,9 @@ function DeniedContent({ onClose }: { onClose: () => void }) {
   return (
     <>
       <XCircleIcon className="text-scarlet-500 mx-auto h-16 w-16" />
-      <div className="text-scarlet-600 text-center text-2xl font-semibold">
+      <h2 className="text-scarlet-600 text-center text-2xl font-semibold">
         Verification Unsuccessful
-      </div>
+      </h2>
       <div className="text-ink-600 text-center">
         We were unable to verify your identity. This could be due to image
         quality issues or document problems.
@@ -124,9 +124,9 @@ function UnverifiedContent({ onClose }: { onClose: () => void }) {
   return (
     <>
       <ClockIcon className="mx-auto h-16 w-16 text-amber-500" />
-      <div className="text-ink-900 text-center text-2xl font-semibold">
+      <h2 className="text-ink-900 text-center text-2xl font-semibold">
         Verification Pending
-      </div>
+      </h2>
       <div className="text-ink-600 text-center">
         Your identity verification is being processed. This usually takes a few
         minutes. We'll update your status once the review is complete.

@@ -134,6 +134,7 @@ export function TradesModal(props: {
   const { contract, modalOpen, setModalOpen, answer } = props
 
   const isPoll = contract.outcomeType === 'POLL'
+  const isBounty = contract.outcomeType === 'BOUNTIED_QUESTION'
   const perpContract =
     contract.mechanism === 'perp' ? (contract as PerpContract) : null
 
@@ -144,6 +145,7 @@ export function TradesModal(props: {
 
   return (
     <Modal
+      ariaLabel={isPoll ? 'Voters' : isBounty ? 'Rewards given' : 'Traders'}
       open={modalOpen}
       setOpen={setModalOpen}
       className={clsx(MODAL_CLASS)}

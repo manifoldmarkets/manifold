@@ -113,14 +113,15 @@ export default function SweepstakesPage() {
   // with the real sweepstakesNum once query hydrates. `isReady` is true
   // on first render for paths without dynamic params (so /prize fires
   // immediately).
-  const { data, refresh } = useAPIGetter(
+  const { data, error, refresh } = useAPIGetter(
     'get-sweepstakes',
     validSweepstakesNum ? { sweepstakesNum: validSweepstakesNum } : {},
     undefined,
     sweepstakesCacheKey,
     router.isReady
   )
-  const { data: sweepstakesListData } = useAPIGetter('get-sweepstakes-list', {})
+  const { data: sweepstakesListData, refresh: refreshSweepstakesList } =
+    useAPIGetter('get-sweepstakes-list', {})
   // Client-side geo check (replaces the old SSR call to pro.ip-api.com that
   // could hang nav for 10+s). Defaults to "not restricted" until the check
   // completes, so the page loads instantly and the banner just appears late
@@ -375,7 +376,14 @@ export default function SweepstakesPage() {
               real crypto payouts. No purchase necessary.
             </p>
           </Col>
-          <PrizePageSkeleton />
+          {error ? (
+            <LoadFailed
+              message="We couldn't load the prize drawing."
+              onRetry={refresh}
+            />
+          ) : (
+            <PrizePageSkeleton />
+          )}
         </Col>
       </Page>
     )
@@ -633,7 +641,11 @@ export default function SweepstakesPage() {
           <StatCard
             label="Time Left"
             value={timeRemaining}
-            sublabel={timeRemainingDetailed}
+            sublabel={
+              isClosed && !hasWinners
+                ? 'Winners to be drawn'
+                : timeRemainingDetailed
+            }
             color={isClosed ? 'red' : 'amber'}
           />
           <StatCard
@@ -736,10 +748,12 @@ export default function SweepstakesPage() {
         )}
 
         {/* Winner Claim Section - show if user is logged in and winners have been selected */}
-        {isClosed && hasWinners && user && sweepstakes && (
+        {isClosed && hasWinners && winners && user && (
           <WinnerClaimSection
             sweepstakesNum={sweepstakes.sweepstakesNum}
-            userId={user.id}
+            isWinner={winners.some((w) => w.user.id === user.id)}
+            // The banner above counts unclaimed prizes from this list.
+            onClaimed={refreshSweepstakesList}
           />
         )}
 
@@ -946,6 +960,20 @@ function PrizePageSkeleton() {
   )
 }
 
+function LoadFailed(props: { message: string; onRetry: () => void }) {
+  const { message, onRetry } = props
+  return (
+    <Col className="border-ink-200 items-center gap-3 rounded-xl border p-6 text-center">
+      <p className="text-ink-700" role="alert">
+        {message}
+      </p>
+      <Button color="gray-outline" onClick={onRetry}>
+        Try again
+      </Button>
+    </Col>
+  )
+}
+
 // User-facing claim states. 'action-needed' covers both "haven't submitted
 // wallet yet" and "haven't completed KYC", because both block the prize.
 type EffectiveUserStatus = 'paid' | 'pending' | 'action-needed' | null
@@ -1069,15 +1097,15 @@ function UnclaimedPrizesBanner(props: {
     const d = drawings[0]
     const isCurrent = d.sweepstakesNum === currentSweepstakesNum
     return (
-      <div className="border-scarlet-200 bg-scarlet-50 dark:border-scarlet-800 dark:bg-scarlet-950/30 flex items-center gap-3 rounded-lg border p-4">
+      <div className="border-scarlet-200 bg-scarlet-50 flex items-center gap-3 rounded-lg border p-4">
         <FaCircleExclamation className="text-scarlet-500 h-5 w-5 shrink-0" />
-        <div className="text-scarlet-800 dark:text-scarlet-200 flex-1 text-sm">
+        <div className="text-scarlet-800 flex-1 text-sm">
           You won Drawing #{d.sweepstakesNum} and still need to {verbB}.
         </div>
         {!isCurrent && (
           <button
             onClick={() => onGoToDrawing(d.sweepstakesNum)}
-            className="text-scarlet-700 hover:text-scarlet-900 dark:text-scarlet-300 dark:hover:text-scarlet-100 shrink-0 text-sm font-medium underline"
+            className="text-scarlet-700 hover:text-scarlet-900 shrink-0 text-sm font-medium underline"
           >
             Go to drawing →
           </button>
@@ -1087,14 +1115,14 @@ function UnclaimedPrizesBanner(props: {
   }
 
   return (
-    <div className="border-scarlet-200 bg-scarlet-50 dark:border-scarlet-800 dark:bg-scarlet-950/30 rounded-lg border p-4">
+    <div className="border-scarlet-200 bg-scarlet-50 rounded-lg border p-4">
       <div className="flex items-start gap-3">
         <FaCircleExclamation className="text-scarlet-500 mt-0.5 h-5 w-5 shrink-0" />
         <div className="flex-1">
-          <div className="text-scarlet-800 dark:text-scarlet-200 text-sm font-medium">
+          <div className="text-scarlet-800 text-sm font-medium">
             You have {drawings.length} unclaimed prizes
           </div>
-          <div className="text-scarlet-700 dark:text-scarlet-300 mt-1 text-sm">
+          <div className="text-scarlet-700 mt-1 text-sm">
             {needsVerification
               ? 'Verify your identity to receive your USDC, then submit your wallet on each drawing.'
               : 'Submit your wallet address on each drawing to claim.'}
@@ -1104,7 +1132,7 @@ function UnclaimedPrizesBanner(props: {
               <li key={d.sweepstakesNum}>
                 <button
                   onClick={() => onGoToDrawing(d.sweepstakesNum)}
-                  className="text-scarlet-700 hover:text-scarlet-900 dark:text-scarlet-300 dark:hover:text-scarlet-100 border-scarlet-300 bg-canvas-0/50 dark:border-scarlet-700 dark:bg-canvas-0/10 rounded-md border px-2 py-0.5 text-xs font-medium"
+                  className="text-scarlet-700 hover:text-scarlet-900 border-scarlet-300 bg-canvas-0/50 dark:bg-canvas-0/10 rounded-md border px-2 py-0.5 text-xs font-medium"
                 >
                   Drawing #{d.sweepstakesNum} →
                 </button>
@@ -2072,17 +2100,31 @@ function ProvablyFairBanner(props: {
   )
 }
 
-function WinnerClaimSection(props: { sweepstakesNum: number; userId: string }) {
-  const { sweepstakesNum } = props
-  const { data, refresh } = useAPIGetter('get-sweepstakes-prize-claim', {
-    sweepstakesNum,
-  })
+function WinnerClaimSection(props: {
+  sweepstakesNum: number
+  isWinner: boolean
+  onClaimed: () => void
+}) {
+  const { sweepstakesNum, isWinner, onClaimed } = props
+  // Keyed by drawing, or someone who won two would see the first one's claim
+  // under the second until it loads.
+  const { data, error, refresh } = useAPIGetter(
+    'get-sweepstakes-prize-claim',
+    { sweepstakesNum },
+    undefined,
+    `get-sweepstakes-prize-claim-${sweepstakesNum}`
+  )
 
   const [isSubmitting, setIsSubmitting] = useState(false)
 
-  // Still loading
   if (data === undefined) {
-    return null
+    // Still loading, or it failed. Only a winner needs to hear about that.
+    return error && isWinner ? (
+      <LoadFailed
+        message="You won a prize in this drawing, but we couldn't load your claim."
+        onRetry={refresh}
+      />
+    ) : null
   }
 
   const claim = data?.claim
@@ -2190,7 +2232,10 @@ function WinnerClaimSection(props: { sweepstakesNum: number; userId: string }) {
           sweepstakesNum={sweepstakesNum}
           isSubmitting={isSubmitting}
           setIsSubmitting={setIsSubmitting}
-          onSuccess={refresh}
+          onSuccess={() => {
+            refresh()
+            onClaimed()
+          }}
         />
 
         <p className="text-ink-500 text-center text-xs">
@@ -2324,12 +2369,12 @@ function WalletClaimFormInner(props: {
               🔗 Connect Wallet
             </Button>
             {friendlyConnectError && (
-              <div className="border-scarlet-200 bg-scarlet-50 dark:border-scarlet-800 dark:bg-scarlet-950/30 w-full rounded-lg border p-3">
-                <p className="text-scarlet-700 dark:text-scarlet-300 text-sm font-medium">
+              <div className="border-scarlet-200 bg-scarlet-50 w-full rounded-lg border p-3">
+                <p className="text-scarlet-700 text-sm font-medium">
                   {friendlyConnectError.title}
                 </p>
                 {friendlyConnectError.description && (
-                  <p className="text-scarlet-600 dark:text-scarlet-400 mt-1 text-sm">
+                  <p className="text-scarlet-600 mt-1 text-sm">
                     {friendlyConnectError.description}
                   </p>
                 )}
@@ -2338,7 +2383,7 @@ function WalletClaimFormInner(props: {
                     href="https://metamask.io/download"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="text-scarlet-700 dark:text-scarlet-300 mt-2 inline-block text-sm font-semibold underline"
+                    className="text-scarlet-700 mt-2 inline-block text-sm font-semibold underline"
                   >
                     Install MetaMask →
                   </a>
@@ -2350,7 +2395,7 @@ function WalletClaimFormInner(props: {
           <button
             type="button"
             onClick={() => setShowManualEntry(true)}
-            className="text-scarlet-600 hover:text-scarlet-700 dark:text-scarlet-400 dark:hover:text-scarlet-300 self-center text-xs font-medium underline"
+            className="text-scarlet-600 hover:text-scarlet-700 self-center text-xs font-medium underline"
           >
             Not recommended: Add wallet address manually
           </button>
@@ -2552,16 +2597,16 @@ function ManualWalletEntry(props: {
 
   return (
     <Col className="gap-4">
-      <div className="border-scarlet-200 bg-scarlet-50 dark:border-scarlet-800 dark:bg-scarlet-950/30 rounded-lg border p-3">
-        <p className="text-scarlet-700 dark:text-scarlet-300 text-sm font-semibold">
+      <div className="border-scarlet-200 bg-scarlet-50 rounded-lg border p-3">
+        <p className="text-scarlet-700 text-sm font-semibold">
           ⚠️ Not recommended
         </p>
-        <p className="text-scarlet-600 dark:text-scarlet-400 mt-1 text-xs">
+        <p className="text-scarlet-600 mt-1 text-xs">
           Manually entering a wallet address is risky. If the address is wrong
           or not a wallet you control, your prize will be lost forever and
           cannot be recovered. Connect a browser wallet whenever possible.
         </p>
-        <p className="text-scarlet-700 dark:text-scarlet-300 mt-2 text-xs font-semibold">
+        <p className="text-scarlet-700 mt-2 text-xs font-semibold">
           The address you submit is your first and final answer for this prize —
           it cannot be edited after you click Claim Prize. Double-check every
           character. (Future prizes are claimed separately.)
@@ -2604,8 +2649,7 @@ function ManualWalletEntry(props: {
                 'text-green-700 dark:text-green-400',
               validation.kind === 'incomplete' &&
                 'text-amber-700 dark:text-amber-400',
-              validation.kind === 'invalid' &&
-                'text-scarlet-700 dark:text-scarlet-300'
+              validation.kind === 'invalid' && 'text-scarlet-700'
             )}
           >
             {validation.message}

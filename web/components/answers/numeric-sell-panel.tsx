@@ -295,6 +295,7 @@ export const NumericSellPanel = (props: {
           setValues={onChangeRange}
           min={minimum}
           max={maximum}
+          ariaLabel="Range to sell"
         />
       </Col>
       <Row className="text-ink-500 mx-4 items-center justify-between sm:justify-end sm:gap-28 ">

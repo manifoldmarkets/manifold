@@ -646,7 +646,7 @@ function LimitOrderCancelledNotification(props: {
     betAnswer,
   } = (data as BetFillData) ?? {}
 
-  const amountRemaining = formatMoney(parseInt(sourceText ?? '0'))
+  const amountRemaining = formatMoney(parseFloat(sourceText ?? '0'))
   const limitAt =
     dataLimitAt !== undefined
       ? dataLimitAt
@@ -681,7 +681,7 @@ function LimitOrderCancelledNotification(props: {
         <span className={clsx(color)}>{outcome}</span>
       )}{' '}
       limit order for {amountRemaining} at {limitAt} was cancelled due to
-      insufficient funds.
+      insufficient funds{' '}
     </span>
   )
   return (
@@ -759,7 +759,7 @@ function LimitOrderExpiredNotification(props: {
 
   const [isLoading, setIsLoading] = useState(false)
 
-  const amountRemaining = formatMoney(parseInt(sourceText ?? '0'))
+  const amountRemaining = formatMoney(parseFloat(sourceText ?? '0'))
   const limitAt =
     dataLimitAt !== undefined
       ? dataLimitAt
@@ -903,7 +903,9 @@ function BetFillNotification(props: {
     outcomeType,
     betAnswer,
   } = (data as BetFillData) ?? {}
-  const amount = formatMoney(parseInt(sourceText ?? '0'))
+  // A filled order can add up to 24.999999999999996 of 25: formatMoney shows
+  // that as 25, but parseInt makes it 24.
+  const amount = formatMoney(parseFloat(sourceText ?? '0'))
   const limitAt =
     dataLimitAt !== undefined
       ? dataLimitAt
@@ -933,16 +935,18 @@ function BetFillNotification(props: {
       <span>{amount} of your limit order was filled</span>
     )
 
+  const isComplete =
+    limitOrderRemaining !== undefined && floatingEqual(limitOrderRemaining, 0)
   const subtitle = (
     <>
-      {limitOrderRemaining === 0 && (
+      {isComplete && (
         <>
           Your limit order{' '}
           {limitOrderTotal && <>for {formatMoney(limitOrderTotal)}</>} is
           complete
         </>
       )}
-      {!!limitOrderRemaining && (
+      {!!limitOrderRemaining && !isComplete && (
         <>
           You have {formatMoney(limitOrderRemaining)}
           {limitOrderTotal && <>/{formatMoney(limitOrderTotal)}</>} remaining in
@@ -2243,7 +2247,7 @@ function ReviewNotification(props: {
         <span
           className={clsx(
             rating > 3
-              ? 'rounded-md bg-gradient-to-br from-amber-100 to-amber-400 px-2 dark:text-gray-500'
+              ? 'rounded-md bg-gradient-to-br from-amber-100 to-amber-400 px-2 dark:text-gray-900'
               : ''
           )}
         >
@@ -2621,9 +2625,9 @@ function MarketMovementNotification(props: {
   const probDiff = endProb - startProb
   const isIncrease = probDiff > 0
 
-  // Format the probabilities as percentages
-  const startProbText = `${Math.round(startProb * 100)}%`
-  const endProbText = `${Math.round(endProb * 100)}%`
+  // Number and stock markets bring their own values; the rest are percentages
+  const startProbText = data?.startText ?? `${Math.round(startProb * 100)}%`
+  const endProbText = data?.endText ?? `${Math.round(endProb * 100)}%`
 
   // Colors and direction text based on movement
   // const changeColor = isIncrease ? 'text-teal-600' : 'text-scarlet-600'
@@ -2656,9 +2660,9 @@ function MarketMovementNotification(props: {
               truncatedLength="xl"
             />
             <br />
-            Probability moved{' '}
+            {data?.startText ? 'Value' : 'Probability'} moved{' '}
             <span className={newProbClass}>
-              {startProbText} →<span>{endProbText}</span>
+              {startProbText} → <span>{endProbText}</span>
             </span>
           </>
         )}
@@ -2802,7 +2806,7 @@ function ReviewUpdatedNotification(props: {
         <span
           className={clsx(
             rating > 3
-              ? 'rounded-md bg-gradient-to-br from-amber-100 to-amber-400 px-2 dark:text-gray-500'
+              ? 'rounded-md bg-gradient-to-br from-amber-100 to-amber-400 px-2 dark:text-gray-900'
               : ''
           )}
         >

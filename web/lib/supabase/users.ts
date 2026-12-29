@@ -36,6 +36,16 @@ export async function getUserSafe(userId: string) {
   }
 }
 
+/** Null only if there is no account yet. Any other failure throws. */
+export async function getPrivateUserIfExists() {
+  try {
+    return await api('me/private')
+  } catch (e) {
+    if (e instanceof APIError && e.code === 404) return null
+    throw e
+  }
+}
+
 export async function getPrivateUserSafe() {
   try {
     return await api('me/private')
@@ -109,6 +119,21 @@ export async function getProfitRank(userId: string) {
 export async function getCreatorRank(userId: string) {
   const { data } = await run(db.rpc('creator_rank', { uid: userId }))
   return data
+}
+
+// A creator's trader count at the last snapshot from more than a week ago.
+// Undefined if there is none (their first market is newer than that).
+export async function getTradersAWeekAgo(userId: string) {
+  const { data } = await run(
+    db
+      .from('creator_portfolio_history')
+      .select('unique_bettors')
+      .eq('user_id', userId)
+      .lt('ts', new Date(Date.now() - WEEK_MS).toISOString())
+      .order('ts', { ascending: false })
+      .limit(1)
+  )
+  return data[0]?.unique_bettors
 }
 
 // Same markets as the markets-created stat (get-user-achievements): public,

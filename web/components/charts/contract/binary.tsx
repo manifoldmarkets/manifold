@@ -8,6 +8,7 @@ import { getAnswerProbability, getProbability } from 'common/calculate'
 import { HistoryPoint } from 'common/chart'
 import { ChartPosition } from 'common/chart-position'
 import { BinaryContract, CPMMMultiContract } from 'common/contract'
+import { getFittedProbDomain } from 'common/multi-chart'
 import { getVersusAnswers } from 'common/versus'
 import { YES_GRAPH_COLOR } from 'common/envs/constants'
 import { ChartAnnotation } from 'common/supabase/chart-annotations'
@@ -35,7 +36,7 @@ import {
 
 export const GRAPH_Y_DIVISOR = 20
 
-const getVisibleYRange = (params: {
+export const getVisibleYRange = (params: {
   data: SingleContractPoint[]
   zoomY?: boolean
   zoomParams?: ZoomParams
@@ -54,22 +55,11 @@ const getVisibleYRange = (params: {
     return [0, 1]
   }
 
-  const minYValue = zoomY
-    ? Math.max(
-        Math.floor((minBy(data, 'y')?.y ?? 0) * GRAPH_Y_DIVISOR) /
-          GRAPH_Y_DIVISOR,
-        0
-      )
-    : 0
-  const maxYValue = zoomY
-    ? Math.min(
-        Math.ceil((maxBy(data, 'y')?.y ?? 1) * GRAPH_Y_DIVISOR) /
-          GRAPH_Y_DIVISOR,
-        1
-      )
-    : 1
-
-  return [minYValue, maxYValue]
+  return getFittedProbDomain(
+    minBy(data, 'y')?.y ?? 0,
+    maxBy(data, 'y')?.y ?? 1,
+    GRAPH_Y_DIVISOR
+  )
 }
 
 export const BinaryContractChart = (props: {

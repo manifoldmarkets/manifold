@@ -5,8 +5,7 @@ import { Col } from '../layout/col'
 import toast from 'react-hot-toast'
 import { LogoIcon } from '../icons/logo-icon'
 import { DuplicateIcon } from '@heroicons/react/solid'
-import { useRef } from 'react'
-import { toPng } from 'html-to-image'
+import { useEffect, useRef } from 'react'
 import { TokenNumber } from '../widgets/token-number'
 import clsx from 'clsx'
 import { useNativeInfo } from '../native-message-provider'
@@ -14,6 +13,7 @@ import { postMessageToNative } from 'web/lib/native/post-message'
 import { LuShare } from 'react-icons/lu'
 import { ClipboardCopyIcon } from '@heroicons/react/outline'
 import { DisplayUser } from 'common/api/user-types'
+import { TRADE_TERM } from 'common/envs/constants'
 
 type ShareBetCardProps = {
   questionText: string
@@ -174,9 +174,20 @@ export const ShareBetCard = (props: ShareBetCardProps) => {
   )
 }
 
+const loadImageMaker = () =>
+  import('html-to-image').catch((err) => {
+    console.error('Failed to load html-to-image:', err)
+    return null
+  })
+
 const generateBase64ImageData = async (
   cardRef: React.RefObject<HTMLDivElement>
 ): Promise<string | null> => {
+  const imageMaker = await loadImageMaker()
+  if (!imageMaker) {
+    toast.error("Couldn't make the image. Refresh the page and try again.")
+    return null
+  }
   if (!cardRef.current) return null
 
   try {
@@ -222,7 +233,7 @@ const generateBase64ImageData = async (
       }
     }
     // Now generate the image
-    const dataUrl = await toPng(cardRef.current, {
+    const dataUrl = await imageMaker.toPng(cardRef.current, {
       quality: 1.0,
       pixelRatio: 2,
       skipFonts: true,
@@ -271,6 +282,12 @@ export const ShareBetModal = (
   const { open, setOpen, ...cardProps } = props
   const cardRef = useRef<HTMLDivElement>(null)
   const { isNative, isIOS } = useNativeInfo()
+
+  // Load this before the click: browsers refuse to copy an image if it takes
+  // too long after it.
+  useEffect(() => {
+    if (open) loadImageMaker()
+  }, [open])
 
   const generateAndProcessImage = async (
     processFn: (base64data: string) => Promise<void> | void
@@ -321,6 +338,7 @@ export const ShareBetModal = (
 
   return (
     <Modal
+      ariaLabel={`Share ${TRADE_TERM}`}
       open={open}
       setOpen={setOpen}
       size="mdlg"

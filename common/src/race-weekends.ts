@@ -6,6 +6,7 @@ import {
   parseF1EventId,
   parseF1TitleEventId,
 } from './f1-markets'
+import { formatFeedPrice } from './sports-price'
 import type {
   RelatedCandidate,
   RelatedGroup,
@@ -806,6 +807,13 @@ export interface DriverBoardRow {
   other: boolean
   cells: Record<string, DriverBoardCell | undefined>
 }
+
+/**
+ * A driver's chance as the bet buttons show it, with "<1%" and ">99%" at the
+ * ends. A settled market's losers are at exactly 0, and stay "0%".
+ */
+export const formatDriverPrice = (prob: number) =>
+  prob === 0 ? '0%' : formatFeedPrice(prob)
 
 const clamp01 = (n: number) =>
   Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0

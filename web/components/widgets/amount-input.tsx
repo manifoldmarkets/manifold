@@ -65,13 +65,18 @@ export function AmountInput(
 
   const parse = allowFloat ? parseFloat : parseInt
 
+  // The decimal box is a number input, where browsers accept 1e3 for 1000. A
+  // whole number box keeps the point while someone types, and the amount leaves
+  // out what follows it: without the point, 10.6 would become 106.
   const bannedChars = new RegExp(
-    `[^\\d${allowFloat && '.'}${allowNegative && '-'}]`,
+    `[^\\d.${allowFloat ? 'e' : ''}${allowNegative ? '-' : ''}]`,
     'g'
   )
 
   useEffect(() => {
-    if (amount !== parse(amountString))
+    // A lone "." or "-" is no amount yet, but more may follow: leave it there.
+    const typed = parse(amountString)
+    if (amount !== (isNaN(typed) ? undefined : typed))
       setAmountString(formatAmountString(amount))
   }, [amount])
 
@@ -115,6 +120,7 @@ export function AmountInput(
             } else if (e.key === 'ArrowDown') {
               onChangeAmount(Math.max(0, (amount ?? 0) - 5))
             }
+            props.onKeyDown?.(e)
           }}
           min={allowFloat ? 0 : 1}
         />
@@ -332,7 +338,7 @@ export function BuyAmountInput(props: {
           />
         )}
         {error ? (
-          <div className="text-scarlet-500 mt-2 flex-wrap text-sm" role="alert">
+          <div className="text-scarlet-700 mt-2 flex-wrap text-sm" role="alert">
             {error === 'Insufficient balance' ? (
               <BuyMoreFunds user={user} />
             ) : (

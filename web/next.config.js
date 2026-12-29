@@ -18,8 +18,14 @@ module.exports = {
     },
   },
   transpilePackages: ['common'],
+  // Don't let `next dev` write an AGENTS.md into web/.
+  agentRules: false,
   experimental: {
+    agentUpgrade: false,
     scrollRestoration: true,
+    // Some pages load their data during the build. By default one failed
+    // request there fails the whole deploy.
+    staticGenerationRetryCount: 3,
   },
   images: {
     dangerouslyAllowSVG: true,
@@ -185,7 +191,7 @@ module.exports = {
       },
       {
         source: '/this-month',
-        destination: '/browse?f=closing-this-month&s=most-popular',
+        destination: '/browse?f=closing-month&s=most-popular',
         permanent: true,
       },
       {
@@ -205,7 +211,7 @@ module.exports = {
       },
       {
         source: '/groups',
-        destination: '/browse?t=Topics',
+        destination: '/browse',
         permanent: true,
       },
       {

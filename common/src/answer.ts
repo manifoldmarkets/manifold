@@ -130,24 +130,29 @@ export function getSortedAnswers(
 ) {
   const answers = contract.answers
   const allResolved = getAllResolved(contract, answers)
+  const isInPlay = (answer: Answer) => {
+    if (allResolved) return true
+    if (sort === 'prob-asc') {
+      return answer.prob < 0.99
+    } else if (sort === 'prob-desc') {
+      return answer.prob > 0.01
+    } else if (sort === 'prob-mid') {
+      return answer.prob > 0.01 && answer.prob < 0.99
+    } else if (sort === 'liquidity' || sort === 'new' || sort === 'old') {
+      return !answer.resolution
+    }
+    return true
+  }
+  const isSelected = (answer: Answer) => selectedAnswerIds?.includes(answer.id)
+  // With 100 answers each one starts at 1% or less. Hiding them all would
+  // leave an empty list.
+  if (!sortedAnswers.some(isInPlay)) {
+    return sortedAnswers.filter(
+      (answer, i) => i < MAX_DEFAULT_ANSWERS || isSelected(answer)
+    )
+  }
   return sortedAnswers
-    .filter((answer) => {
-      if (selectedAnswerIds?.includes(answer.id)) {
-        return true
-      }
-
-      if (allResolved) return true
-      if (sort === 'prob-asc') {
-        return answer.prob < 0.99
-      } else if (sort === 'prob-desc') {
-        return answer.prob > 0.01
-      } else if (sort === 'prob-mid') {
-        return answer.prob > 0.01 && answer.prob < 0.99
-      } else if (sort === 'liquidity' || sort === 'new' || sort === 'old') {
-        return !answer.resolution
-      }
-      return true
-    })
+    .filter((answer) => isSelected(answer) || isInPlay(answer))
     .slice(0, MAX_DEFAULT_ANSWERS)
 }
 

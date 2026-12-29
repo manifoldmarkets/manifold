@@ -78,7 +78,6 @@ export function SelectDropdown<T extends string | number>(props: {
         <>
           <MenuButton
             disabled={disabled}
-            aria-label={ariaLabel}
             className={clsx(
               'bg-canvas-0 border-ink-200 text-ink-700 hover:bg-canvas-50 hover:border-ink-300',
               'focus:border-primary-500 focus:ring-primary-500/30 focus:outline-none focus:ring-2',
@@ -87,6 +86,7 @@ export function SelectDropdown<T extends string | number>(props: {
               buttonClassName
             )}
           >
+            {ariaLabel && <span className="sr-only">{ariaLabel}: </span>}
             {buttonPrefix}
             <span className="min-w-0 flex-1 truncate text-left">{label}</span>
             <SelectorIcon
@@ -102,7 +102,7 @@ export function SelectDropdown<T extends string | number>(props: {
               anchor={anchor ?? { to: 'bottom start', gap: 4, padding: 4 }}
               className={clsx(
                 'bg-canvas-0 ring-ink-1000/10 dark:ring-ink-1000/20',
-                'z-30 min-w-[var(--button-width)] overflow-auto rounded-md py-1 shadow-lg ring-1 focus:outline-none',
+                'z-[60] min-w-[var(--button-width)] overflow-auto rounded-md py-1 shadow-lg ring-1 focus:outline-none',
                 'max-h-80',
                 menuClassName
               )}
@@ -118,6 +118,7 @@ export function SelectDropdown<T extends string | number>(props: {
                   <MenuItem key={String(opt.value)} disabled={opt.disabled}>
                     <button
                       type="button"
+                      aria-current={isSelected ? 'true' : undefined}
                       onClick={() => onChange(opt.value)}
                       disabled={opt.disabled}
                       className={clsx(

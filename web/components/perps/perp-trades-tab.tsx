@@ -17,6 +17,7 @@ import { useHideApiTrades } from 'web/hooks/use-hide-api-trades'
 import { useIsMobile } from 'web/hooks/use-is-mobile'
 import { api } from 'web/lib/api/api'
 import { track } from 'web/lib/service/analytics'
+import { setVisibleInterval } from 'web/lib/util/visible-interval'
 import { POSITIONS_POLL_MS as POLL_MS } from './use-perp-positions'
 
 type Event = {
@@ -56,6 +57,8 @@ export const PerpTradesTab = (props: {
 }) => {
   const { contract, setTotalTrades } = props
   const [events, setEvents] = useState<Event[] | null>(null)
+  const eventsRef = useRef(events)
+  eventsRef.current = events
   const [hasMore, setHasMore] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const initializedRef = useRef(false)
@@ -96,6 +99,21 @@ export const PerpTradesTab = (props: {
             initializedRef.current = true
             setHasMore(rows.length === PAGE_SIZE)
           }
+          // After a long time hidden, more trades may have happened than one
+          // page holds. Start the list again: older pages are read from the
+          // last row down, so a gap in the middle would never be filled.
+          const listed = new Set(eventsRef.current?.map((e) => e.id))
+          if (
+            listed.size > 0 &&
+            rows.length === PAGE_SIZE &&
+            !rows.some((r) => listed.has(r.id))
+          ) {
+            filterEpochRef.current++
+            setLoadingMore(false)
+            setHasMore(true)
+            setEvents(rows)
+            return
+          }
           setEvents((prev) => {
             if (!prev) return rows
             const known = new Set(prev.map((e) => e.id))
@@ -105,10 +123,10 @@ export const PerpTradesTab = (props: {
         })
         .catch(() => {})
     load()
-    const id = setInterval(load, POLL_MS)
+    const stop = setVisibleInterval(load, POLL_MS)
     return () => {
       cancelled = true
-      clearInterval(id)
+      stop()
     }
   }, [contract.id, hideApiTrades])
 

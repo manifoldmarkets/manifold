@@ -19,7 +19,11 @@ import { shortenNumber } from 'common/util/formatNumber'
 import { TokenNumber } from './widgets/token-number'
 import { FundsSelector } from 'web/components/gidx/funds-selector'
 import { firebaseLogin, User } from 'web/lib/firebase/users'
-import { checkoutURL } from 'web/lib/service/stripe'
+import {
+  checkoutURL,
+  getPaymentReturnUrl,
+  markCardPaymentStarted,
+} from 'web/lib/service/stripe'
 import { getSaleCardPriceInDollars } from 'common/holiday-sale'
 import { useActiveHolidaySale } from 'web/hooks/use-holiday-sale'
 
@@ -33,7 +37,6 @@ const BUY_MANA_GRAPHICS = [
   '/buy-mana-graphics/1M.png',
 ]
 
-// TODO: this should send stripe a redirect to the proper market/create page
 export function AddFundsModal(props: {
   open: boolean
   setOpen(open: boolean): void
@@ -44,6 +47,7 @@ export function AddFundsModal(props: {
 
   return (
     <Modal
+      ariaLabel="Buy mana"
       open={open}
       setOpen={setOpen}
       size="lg"
@@ -76,9 +80,7 @@ export function AddFundsModal(props: {
 export function BuyManaTab() {
   const user = useUser()
   const privateUser = usePrivateUser()
-  const [loadingPrice, setLoadingPrice] = useState<WebPriceInDollars | null>(
-    null
-  )
+  const [loadingPrice, setLoadingPrice] = useLoadingPrice()
 
   return (
     <Col className={'gap-2'}>
@@ -91,6 +93,25 @@ export function BuyManaTab() {
       />
     </Col>
   )
+}
+
+// The price that was pressed, while Stripe's page loads.
+export const useLoadingPrice = () => {
+  const [loadingPrice, setLoadingPrice] = useState<WebPriceInDollars | null>(
+    null
+  )
+
+  // Going back from Stripe can bring this page back just as it was left, with
+  // every price still disabled.
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setLoadingPrice(null)
+    }
+    window.addEventListener('pageshow', onPageShow)
+    return () => window.removeEventListener('pageshow', onPageShow)
+  }, [])
+
+  return [loadingPrice, setLoadingPrice] as const
 }
 
 export function PriceTile(props: {
@@ -121,6 +142,7 @@ export function PriceTile(props: {
       firebaseLogin()
       return
     }
+    markCardPaymentStarted()
     onClick()
   }
 
@@ -196,8 +218,8 @@ export function PriceTile(props: {
       </div>
     </button>
   )
-  const [url, setUrl] = useState('https://manifold.markets')
-  useEffect(() => setUrl(window.location.href), [])
+  const [url, setUrl] = useState('https://manifold.markets/checkout')
+  useEffect(() => setUrl(getPaymentReturnUrl()), [])
   return (
     <form
       action={checkoutURL(user?.id || '', amounts.priceInDollars, url)}

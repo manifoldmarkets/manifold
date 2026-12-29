@@ -87,9 +87,7 @@ export default function Charity(props: {
   const [query, setQuery] = useState('')
   const totalRaised = sum(Object.values(totalsByCharity).map((t) => t.total))
   const debouncedQuery = debounce(setQuery, 50)
-  const recentCharityName =
-    charities.find((charity) => charity.id === mostRecentCharityId)?.name ??
-    'Nobody'
+  const recentCharity = charities.find((c) => c.id === mostRecentCharityId)
 
   const filterCharities = useMemo(() => {
     const sortedCharities = sortBy(charities, [
@@ -132,12 +130,14 @@ export default function Charity(props: {
               {
                 name: 'Most recent donor',
                 stat: mostRecentDonor?.name ?? 'Nobody',
-                url: `/${mostRecentDonor?.username}`,
+                url: mostRecentDonor
+                  ? `/${mostRecentDonor.username}`
+                  : undefined,
               },
               {
                 name: 'Most recent donation',
-                stat: recentCharityName,
-                url: `/old-charity/${mostRecentCharityId}`,
+                stat: recentCharity?.name ?? 'Nobody',
+                url: recentCharity && `/old-charity/${recentCharity.id}`,
               },
             ]}
           />

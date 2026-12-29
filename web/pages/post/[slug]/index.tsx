@@ -20,6 +20,7 @@ import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
 import { Spacer } from 'web/components/layout/spacer'
+import { setStoredContent } from 'web/components/editor/utils'
 import { JsonLd } from 'web/components/JsonLd'
 import { SEO } from 'web/components/SEO'
 import {
@@ -35,9 +36,10 @@ import {
 import { ExpandingInput } from 'web/components/widgets/expanding-input'
 import { UserAvatarAndBadge } from 'web/components/widgets/user-link'
 import { useAdminOrMod } from 'web/hooks/use-admin'
+import { useIsHydrated } from 'web/hooks/use-is-hydrated'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useUser } from 'web/hooks/use-user'
-import { api, report as reportContent } from 'web/lib/api/api'
+import { api, APIError, report as reportContent } from 'web/lib/api/api'
 import { buildPostDiscussion } from 'web/lib/json-ld'
 import { getCommentsOnPost } from 'web/lib/supabase/comments'
 import { getPostBySlug } from 'web/lib/supabase/posts'
@@ -54,8 +56,10 @@ export async function getStaticProps(props: { params: { slug: string } }) {
     if (!postData) {
       return { notFound: true }
     }
-    const creator = await getUserById(postData.creatorId)
-    const comments = await getCommentsOnPost(postData.id)
+    const [creator, comments] = await Promise.all([
+      getUserById(postData.creatorId),
+      getCommentsOnPost(postData.id),
+    ])
     const watched: string[] = []
     const skipped: string[] = []
 
@@ -78,13 +82,30 @@ export async function getStaticPaths() {
   return { paths: [], fallback: 'blocking' }
 }
 
-export default function PostPage(props: {
+type PostPageProps = {
   post: TopLevelPost | null
   creator: DisplayUser | null
   comments: PostComment[]
   watched?: string[] //user ids
   skipped?: string[] //user ids
-}) {
+}
+
+export default function PostPage(props: PostPageProps) {
+  const { post, creator } = props
+  if (!post || !creator) {
+    return <Custom404 />
+  }
+  return (
+    <Page trackPageView={'post slug page'}>
+      {/* Next keeps the page when a link leads from one post to another. The
+          key starts the new one afresh: without it, the first post's text stays
+          in the edit box and could be saved over the second. */}
+      <PostPageContent key={post.id} {...props} />
+    </Page>
+  )
+}
+
+function PostPageContent(props: PostPageProps) {
   const { creator } = props
   const { comments: newComments } = useNewPostComments(props.post?.id ?? '_')
   const comments = [...newComments, ...props.comments]
@@ -131,9 +152,7 @@ export default function PostPage(props: {
     }
   }, [currentUser, props.post])
 
-  if (!post || !creator) {
-    return <Custom404 />
-  }
+  if (!post || !creator) return null
   const shareUrl = getPostShareUrl(post, currentUser?.username)
   const isCreator = currentUser?.id === post.creatorId
   const hasTippedPost = userTippedAmount > 0
@@ -205,7 +224,7 @@ export default function PostPage(props: {
   }
 
   return (
-    <Page trackPageView={'post slug page'}>
+    <>
       <SEO
         title={post.title}
         description={richTextToString(post.content)}
@@ -216,17 +235,18 @@ export default function PostPage(props: {
       <Col className="mx-auto w-full max-w-2xl px-4 py-4 ">
         {!editing && (
           <Col>
-            <Row>
+            {/* BackButton only renders after hydration: hold its height. */}
+            <Row className="h-9">
               <BackButton />
             </Row>
             <Col className="border-canvas-50 pt-4">
               <Row className=" items-center justify-between gap-1 text-2xl font-bold">
-                <span>
+                <h1>
                   {post.title}{' '}
                   {post.visibility === 'unlisted' && (
                     <EyeOffIcon className="inline-block h-4 w-4" />
                   )}
-                </span>
+                </h1>
               </Row>
               <Row className="mt-3 flex-wrap items-center gap-2">
                 {post && (
@@ -297,6 +317,7 @@ export default function PostPage(props: {
                 {(isAdminOrMod || post.creatorId === currentUser?.id) &&
                   post && (
                     <DropdownMenu
+                      ariaLabel="Post options"
                       items={[
                         {
                           name:
@@ -355,13 +376,7 @@ export default function PostPage(props: {
 
             <Row className="border-canvas-50 items-center justify-between gap-4 border-b py-4">
               <UserAvatarAndBadge user={creator} />
-              <span className="text-ink-700">
-                {new Date(post.createdTime).toLocaleDateString('en-US', {
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                })}
-              </span>
+              <PostDate time={post.createdTime} />
             </Row>
           </Col>
         )}
@@ -378,7 +393,27 @@ export default function PostPage(props: {
         <Spacer h={4} />
         <PostCommentsActivity post={post} comments={comments} />
       </Col>
-    </Page>
+    </>
+  )
+}
+
+// The server doesn't know the viewer's timezone, so it can write the day before
+// or after. The new key replaces its text with the viewer's date once React has
+// hydrated.
+function PostDate(props: { time: number }) {
+  const isHydrated = useIsHydrated()
+  return (
+    <span
+      key={String(isHydrated)}
+      suppressHydrationWarning
+      className="text-ink-700"
+    >
+      {new Date(props.time).toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      })}
+    </span>
   )
 }
 
@@ -393,6 +428,7 @@ function RichEditPost(props: {
   const user = useUser()
   const canEdit = user?.id === post.creatorId
   const [editableTitle, setEditableTitle] = useState(post.title)
+  const [isSaving, setIsSaving] = useState(false)
 
   const editor = useTextEditor({
     defaultValue: post.content,
@@ -403,6 +439,7 @@ function RichEditPost(props: {
   return editing ? (
     <>
       <ExpandingInput
+        maxLength={480} // the API's limit for an edit
         value={editableTitle}
         onChange={(e) => setEditableTitle(e.target.value || '')}
         placeholder="Post title"
@@ -416,21 +453,35 @@ function RichEditPost(props: {
           onClick={() => {
             setEditing(false)
             setEditableTitle(post.title)
+            if (editor) setStoredContent(editor, post.content)
             editor?.commands.focus('end')
           }}
         >
           Cancel
         </Button>
         <Button
+          loading={isSaving}
+          disabled={!editableTitle}
           onClick={async () => {
             if (!editor) return
-            const { post: updatedPost } = await api('update-post', {
-              id: post.id,
-              title: editableTitle,
-              content: editor.getJSON(),
-            })
-            onUpdate?.(updatedPost)
-            setEditing(false)
+            setIsSaving(true)
+            try {
+              const { post: updatedPost } = await api('update-post', {
+                id: post.id,
+                title: editableTitle,
+                content: editor.getJSON(),
+              })
+              onUpdate?.(updatedPost)
+              setEditing(false)
+            } catch (e) {
+              console.error(e)
+              toast.error(
+                e instanceof APIError
+                  ? e.message
+                  : 'There was an error saving the post, please try again'
+              )
+            }
+            setIsSaving(false)
           }}
         >
           Save
@@ -443,6 +494,7 @@ function RichEditPost(props: {
       {canEdit && (
         <Row className="place-content-end">
           <Button
+            aria-label="Edit post"
             color="gray-white"
             size="xs"
             onClick={() => {

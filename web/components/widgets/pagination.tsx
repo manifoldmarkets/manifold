@@ -130,7 +130,10 @@ export function PaginationArrow(props: {
 }) {
   const { onClick, disabled, nextOrPrev } = props
   return (
-    <div
+    <button
+      type="button"
+      aria-label={nextOrPrev === 'prev' ? 'Previous page' : 'Next page'}
+      disabled={disabled}
       onClick={onClick}
       className={clsx(
         'select-none rounded-lg transition-colors',
@@ -145,7 +148,7 @@ export function PaginationArrow(props: {
       {nextOrPrev === 'next' && (
         <ChevronRightIcon className="h-[24px] w-[24px]" />
       )}
-    </div>
+    </button>
   )
 }
 
@@ -160,6 +163,9 @@ export function PageNumbers(props: {
   }
   return (
     <button
+      type="button"
+      aria-label={`Page ${pageNumber + 1}`}
+      aria-current={page === pageNumber ? 'page' : undefined}
       onClick={(e) => {
         e.stopPropagation()
         setPage(pageNumber)

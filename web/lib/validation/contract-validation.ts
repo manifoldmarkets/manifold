@@ -78,7 +78,8 @@ export function validateContractForm(
   if (description) {
     const descriptionText = JSON.stringify(description)
     if (descriptionText.length > MAX_DESCRIPTION_LENGTH) {
-      errors.description = `Description is too long (max ${MAX_DESCRIPTION_LENGTH} characters)`
+      // The limit is on the stored text, so its number would mislead.
+      errors.description = 'Description is too long. Please shorten it.'
     }
   }
 
@@ -180,7 +181,7 @@ export function validateContractForm(
       }
 
       if (!answers || answers.length < MIN_ANSWERS) {
-        errors.answers = `At least ${MIN_ANSWERS} answers are required`
+        errors.answers = `At least ${MIN_ANSWERS} ranges are required`
       } else {
         const nonEmptyAnswers = answers.filter((a) => a.trim().length > 0)
 
@@ -192,7 +193,7 @@ export function validateContractForm(
         ) {
           errors.answers = 'Please wait for numeric buckets to generate'
         } else if (nonEmptyAnswers.length < MIN_ANSWERS) {
-          errors.answers = `At least ${MIN_ANSWERS} non-empty answers are required`
+          errors.answers = `At least ${MIN_ANSWERS} non-empty ranges are required`
         }
       }
       break
@@ -204,7 +205,7 @@ export function validateContractForm(
       }
 
       if (!answers || answers.length < MIN_ANSWERS) {
-        errors.answers = `At least ${MIN_ANSWERS} answers are required`
+        errors.answers = `At least ${MIN_ANSWERS} ranges are required`
       } else {
         const nonEmptyAnswers = answers.filter((a) => a.trim().length > 0)
 
@@ -216,7 +217,7 @@ export function validateContractForm(
         ) {
           errors.answers = 'Please wait for date buckets to generate'
         } else if (nonEmptyAnswers.length < MIN_ANSWERS) {
-          errors.answers = `At least ${MIN_ANSWERS} non-empty answers are required`
+          errors.answers = `At least ${MIN_ANSWERS} non-empty ranges are required`
         }
       }
       break

@@ -13,6 +13,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useRouter } from 'next/router'
 import { useEffect, useState } from 'react'
+import { SEO } from 'web/components/SEO'
 import { buttonClass } from 'web/components/buttons/button'
 import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
@@ -137,6 +138,11 @@ export default function PostsPage(props: { bestPosts: TopLevelPost[] }) {
 
   return (
     <Page trackPageView={'posts page'}>
+      <SEO
+        title="Forum"
+        description="Community discussions, updates, and announcements."
+        url="/posts"
+      />
       <Col className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6">
         {/* Header Section */}
         <header className="mb-8">

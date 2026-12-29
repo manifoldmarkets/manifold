@@ -18,9 +18,9 @@ export default function LivePage() {
       />
 
       <Col className="w-full max-w-3xl gap-4 self-center sm:pb-4">
-        <span className="text-primary-700 line-clamp-1 shrink px-1 pt-1 text-2xl">
+        <h1 className="text-primary-700 line-clamp-1 shrink px-1 pt-1 text-2xl">
           {topicFromRouter ? topicFromRouter.name : 'Site'} activity feed
-        </span>
+        </h1>
         <ActivityLog
           count={30}
           topicSlugs={topicSlug ? [topicSlug] : undefined}

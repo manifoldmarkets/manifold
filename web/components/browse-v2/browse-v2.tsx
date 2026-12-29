@@ -326,7 +326,7 @@ function BrowseV2Inner() {
                 type="button"
                 onClick={() => setInput('')}
                 aria-label="Clear search"
-                className="text-ink-400 hover:text-ink-700"
+                className="text-ink-400 hover:text-ink-700 -m-1 p-1"
               >
                 <XIcon className="h-4 w-4" />
               </button>
@@ -427,7 +427,7 @@ function BrowseV2Inner() {
                       onClick={() =>
                         onFilters({ ...filters, showHubMarkets: true })
                       }
-                      className="text-primary-700 font-medium"
+                      className="text-primary-700 -my-1 py-1 font-medium"
                     >
                       Show them here
                     </button>

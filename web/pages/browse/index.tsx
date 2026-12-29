@@ -75,7 +75,7 @@ export function BrowseViewToggle(props: { browseView: BrowseViewState }) {
       data-browse-cohort={browseView.cohort}
       data-browse-variant={browseView.variant ?? 'not-randomized'}
       data-browse-choice={browseView.choiceSource}
-      className="text-primary-700 hover:text-primary-800 ml-auto shrink-0 py-0.5 text-xs font-medium"
+      className="text-primary-700 hover:text-primary-800 -my-0.5 ml-auto shrink-0 py-1 text-xs font-medium"
     >
       {isNew ? (
         '← Classic'

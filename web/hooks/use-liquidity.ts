@@ -8,7 +8,11 @@ import { useIsPageVisible } from './use-page-visible'
 // `revision` changes. Pass something that changes with the market's pools
 // and pending liquidity: the drizzle rewrites the rows (their pending and LP
 // shares) as it puts pending liquidity in, and announces only the pools.
-export const useLiquidity = (contractId: string, revision?: string) => {
+export const useLiquidity = (
+  contractId: string,
+  revision?: string,
+  enabled = true
+) => {
   const [liquidities, setLiquidities] = useState<
     LiquidityProvision[] | undefined
   >(undefined)
@@ -16,10 +20,10 @@ export const useLiquidity = (contractId: string, revision?: string) => {
   const isPageVisible = useIsPageVisible()
 
   useEffect(() => {
-    if (isPageVisible) {
+    if (isPageVisible && enabled) {
       getLiquidityDocs(contractId).then(setLiquidities)
     }
-  }, [contractId, isPageVisible, revision])
+  }, [contractId, isPageVisible, revision, enabled])
 
   useApiSubscription({
     topics: [`contract/${contractId}/new-subsidy`],
@@ -28,6 +32,7 @@ export const useLiquidity = (contractId: string, revision?: string) => {
         if (liqs) setLiquidities(liqs)
       })
     },
+    enabled,
   })
 
   return liquidities

@@ -1,4 +1,5 @@
-import { toFullMarket, toLiteMarket } from 'common/api/market-types'
+import { toFullMarket } from 'common/api/full-market'
+import { toLiteMarket } from 'common/api/market-types'
 import { APIError } from 'common/api/utils'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { first } from 'lodash'

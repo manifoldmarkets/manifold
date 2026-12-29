@@ -1,69 +1,45 @@
-import { useEffect, useState } from 'react'
-import { usePrevious } from 'web/hooks/use-previous'
+import { useEffect, useRef } from 'react'
 
 /**
- * Function to for dual functionality of button, on touch and on long touch (ms)
- * This only works for touch, clicking will only do on click, as the intent of this function is to have a substitute for hover on touch devices
- *
- * KNOWN BUG: going from touch to clicking in the same session will require a refresh for the button to work, because touch overrides click
+ * Props for a button that does something else when a finger is held on it, as a
+ * substitute for hover on touch screens. A mouse, a tap, the keyboard and a
+ * screen reader all press the button through the browser's click event.
  */
 export default function useLongTouch(
   onLongTouch = () => {},
   onClick = () => {},
   ms = 500
 ) {
-  // Clicks are for desktop, touch is for mobile
-  const [mouseState, setMouseState] = useState<
-    null | 'startClick' | 'endClick' | 'startTouch' | 'endTouch' | 'leaveTouch'
-  >(null)
-  const previousState = usePrevious(mouseState)
-  const [timerId, setTimerId] = useState<
-    ReturnType<typeof setTimeout> | undefined
-  >(undefined)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const isLongTouch = useRef(false)
 
-  useEffect(() => {
-    if (previousState === 'leaveTouch') {
-      clearTimeout(timerId)
-      return
-    }
-
-    if (mouseState === 'endClick') {
-      onClick()
-    } else if (mouseState === 'endTouch') {
-      clearTimeout(timerId)
-      if (previousState === 'startTouch') onClick()
-    } else if (mouseState === 'startTouch') {
-      setTimerId(
-        setTimeout(() => {
-          onLongTouch()
-          setMouseState(null)
-        }, ms)
-      )
-    }
-    return clearTimeout(timerId)
-  }, [mouseState])
+  const cancel = () => clearTimeout(timer.current)
+  useEffect(() => cancel, [])
 
   return {
-    onMouseDown: () => {
-      if (mouseState != 'startTouch' && mouseState != 'endTouch') {
-        setMouseState('startClick')
-      }
-    },
-    onMouseUp: () => {
-      if (mouseState === 'startClick') setMouseState('endClick')
-    },
-    onTouchMove: () => {
-      setMouseState('leaveTouch')
-    },
     onTouchStart: () => {
-      setMouseState('startTouch')
+      cancel()
+      isLongTouch.current = false
+      timer.current = setTimeout(() => {
+        isLongTouch.current = true
+        onLongTouch()
+      }, ms)
     },
-    onTouchEnd: () => {
-      setMouseState('endTouch')
+    onTouchMove: cancel,
+    onTouchCancel: cancel,
+    onTouchEnd: (e: React.TouchEvent<HTMLButtonElement>) => {
+      cancel()
+      // Lifting the finger after a long touch must not count as a click too.
+      if (isLongTouch.current) e.preventDefault()
+    },
+    onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => {
+      // Holding Enter would click again and again.
+      if (e.key === 'Enter' && e.repeat) e.preventDefault()
     },
     onClick: (e: React.MouseEvent<HTMLButtonElement, MouseEvent>) => {
       e.preventDefault()
       e.stopPropagation()
+      onClick()
     },
   }
 }

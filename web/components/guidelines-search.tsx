@@ -458,6 +458,7 @@ export function GuidelinesSearch() {
         />
         {query && (
           <button
+            aria-label="Clear search"
             onClick={() => {
               setQuery('')
               setOpen(false)

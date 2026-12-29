@@ -23,7 +23,12 @@ import {
   DisplayMention,
   createDisplayMention,
 } from '../editor/user-mention/mention-extension'
-import { generateReact, insertContent, toEditorContent } from '../editor/utils'
+import {
+  generateReact,
+  hasNodeType,
+  insertContent,
+  toEditorContent,
+} from '../editor/utils'
 import { Linkify } from './linkify'
 
 import { useEvent } from 'client-common/hooks/use-event'
@@ -35,19 +40,29 @@ import {
   insertLinkPreviews,
 } from 'web/components/editor/link-preview-node-view'
 import { Row } from 'web/components/layout/row'
-import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
+import {
+  getPersistentLocalState,
+  usePersistentLocalState,
+} from 'web/hooks/use-persistent-local-state'
 import { safeLocalStorage } from 'web/lib/util/local'
 
 // What the editor can hold. Exported for the tests in components/editor,
 // which check stored rich text against this list rather than a copy of it.
+//
+// The simple editor has no headings or rules, but a comment written in
+// Markdown through the API can. An editor opened on `stored` text that has
+// them keeps them: otherwise saving any edit would turn the headings into
+// plain lines and delete the rules.
 export const editorExtensions = (
   simple = false,
-  priorityUserIds?: string[]
-): Extensions =>
-  nodeViewMiddleware([
+  priorityUserIds?: string[],
+  stored?: Content
+): Extensions => {
+  const has = (type: string) => !simple || hasNodeType(stored, type)
+  return nodeViewMiddleware([
     StarterKit.configure({
-      heading: simple ? false : { levels: [1, 2, 3, 4] },
-      horizontalRule: simple ? false : {},
+      heading: has('heading') ? { levels: [1, 2, 3, 4] } : false,
+      horizontalRule: has('horizontalRule') ? {} : false,
     }),
     simple ? DisplayImage : BasicImage,
     EmojiExtension,
@@ -63,6 +78,7 @@ export const editorExtensions = (
     TiptapSpoiler.configure({ class: 'rounded-sm bg-ink-200' }),
     Upload,
   ])
+}
 
 // also see tailwind.config.js
 const proseClass = (size: 'sm' | 'md' | 'lg') =>
@@ -133,7 +149,7 @@ export function useTextEditor(props: {
   })
 
   const extensions = [
-    ...editorExtensions(simple, priorityUserIds),
+    ...editorExtensions(simple, priorityUserIds, defaultValue),
     Placeholder.configure({
       placeholder,
       emptyEditorClass:
@@ -142,24 +158,24 @@ export function useTextEditor(props: {
     CharacterCount.configure({ limit: max }),
     ...(props.extensions ?? []),
   ]
-  // The editor is created once, from what the first render passes. A stored
+  // The editor is created once, from what the first render passes. On a page
+  // that came from the server, `content` is still empty in that render, so read
+  // the saved draft itself: an editor that starts empty deletes it. A stored
   // document is cleaned before it goes in: see toEditorContent.
-  const initialContent = useMemo(
-    () =>
-      toEditorContent(
-        defaultValue ?? (key && content ? content : ''),
-        extensions
-      ),
-    []
-  )
+  const initialContent = useMemo(() => {
+    const draft = key && getPersistentLocalState(getEditorLocalStorageKey(key))
+    return toEditorContent(defaultValue ?? (draft || ''), extensions)
+  }, [])
 
   const editor = useEditor({
     editorProps: getEditorProps(),
     onTransaction: !key
       ? noop
-      : ({ editor }) => {
+      : ({ editor, transaction }) => {
           save(editor.getJSON())
-          debouncedAddPreviewIfLinkPresent()
+          // Opening the editor is a transaction too. A draft that nobody has
+          // touched yet must not get a new card, or pull the page to its box.
+          if (transaction.docChanged) debouncedAddPreviewIfLinkPresent()
         },
     extensions,
     content: initialContent,
@@ -182,7 +198,11 @@ export function useTextEditor(props: {
   const addPreviewIfLinkPresent = useEvent(async () => {
     if (!editor) return
     const links = findLinksInContent(editor.getJSON())
-    if (fetchingLinks.current) return
+    // Look again once these are in, for a link added since.
+    if (fetchingLinks.current) {
+      debouncedAddPreviewIfLinkPresent()
+      return
+    }
     fetchingLinks.current = true
     await insertLinkPreviews(editor, links, key)
     fetchingLinks.current = false

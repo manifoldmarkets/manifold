@@ -269,6 +269,69 @@ afterEach(async () => {
   await act(async () => mounted.splice(0).forEach((root) => root.unmount()))
   document.body.innerHTML = ''
 })
+
+// The hook that keeps search and filters in the URL, on a page at /browse.
+async function urlStateFixture() {
+  const urls = []
+  const router = {
+    isReady: true,
+    pathname: '/browse',
+    query: {},
+    replace: async (url) => {
+      urls.push(url)
+      const { searchParams } = new URL(url, 'https://manifold.markets')
+      router.query = Object.fromEntries(searchParams)
+      return true
+    },
+  }
+  const { usePersistentQueriesState } = load(
+    'web/hooks/use-persistent-query-state.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'next/router': { useRouter: () => router },
+      'client-common/hooks/use-persistent-in-memory-state': {
+        usePersistentInMemoryState: React.useState,
+      },
+    }
+  )
+  const probe = await mount(() =>
+    usePersistentQueriesState({ q: '', s: 'score', f: 'open' }, 'test')
+  )
+  return {
+    urls,
+    change: (update) => act(async () => probe.value[1](update)),
+    wait: (ms) => act(() => new Promise((r) => setTimeout(r, ms))),
+    get state() {
+      return probe.value[0]
+    },
+  }
+}
+
+test('typing a search updates the URL once, after the last letter', async () => {
+  const f = await urlStateFixture()
+  for (const q of ['t', 'te', 'ten', 'tenn', 'tenni', 'tennis']) {
+    await f.change({ q })
+    assert.equal(f.state.q, q)
+  }
+  await f.wait(300)
+  assert.deepEqual(f.urls, ['/browse?q=tennis&s=score&f=open'])
+
+  await f.change({ q: '' })
+  await f.wait(300)
+  assert.deepEqual(f.urls.slice(1), ['/browse?s=score&f=open'])
+})
+
+test('a filter chosen right after a sort keeps the sort', async () => {
+  const f = await urlStateFixture()
+  await f.change({ q: 'tennis' })
+  await f.wait(300)
+  await f.change({ s: 'newest' })
+  await f.change({ f: 'closed' })
+  assert.deepEqual({ ...f.state }, { q: 'tennis', s: 'newest', f: 'closed' })
+  await f.wait(300)
+  assert.equal(f.urls.at(-1), '/browse?q=tennis&s=newest&f=closed')
+})
 const zod = require('zod')
 let bdlEnabled = true
 const rollout = { isSportsBdlEnabled: () => bdlEnabled }
@@ -609,6 +672,169 @@ test('disabled rollout keeps the original browse pagination and sitemap entries 
   }
 })
 
+// Classic Browse's own state and results code at a URL, on a device with these
+// saved filters. The widgets and other hooks around it are stand-ins.
+function classicSearch({ search = '', saved = {}, api = async () => [] } = {}) {
+  const store = new Map([['browse-local-state', JSON.stringify(saved)]])
+  const router = {
+    isReady: true,
+    pathname: '/browse',
+    query: Object.fromEntries(new URLSearchParams(search)),
+    replace: (url) => (router.url = url),
+  }
+  const memory = load(
+    'client-common/src/hooks/use-persistent-in-memory-state.ts',
+    {
+      react: React,
+      'common/util/json': json,
+      'client-common/hooks/use-event': useEvent,
+    }
+  )
+  const lodash = { ...require('lodash'), debounce: (update) => update }
+  const block = ({ children }) => children ?? null
+  const real = {
+    react: React,
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    lodash,
+    'client-common/hooks/use-event': useEvent,
+    'client-common/hooks/use-safe-layout-effect': {
+      useSafeLayoutEffect: React.useLayoutEffect,
+    },
+    'client-common/hooks/use-persistent-in-memory-state': memory,
+    'common/search-request-coordination': load(
+      'common/src/search-request-coordination.ts',
+      {}
+    ),
+    'common/util/array': load('common/src/util/array.ts', { lodash }),
+    'web/hooks/use-debounced-effect': {
+      useDebouncedEffect: (effect, _ms, deps) => React.useEffect(effect, deps),
+    },
+    'web/hooks/use-persistent-local-state': load(
+      'web/hooks/use-persistent-local-state.ts',
+      {
+        react: React,
+        'common/util/json': json,
+        'web/lib/util/local': {
+          safeLocalStorage: {
+            getItem: (key) => store.get(key) ?? null,
+            setItem: (key, value) => store.set(key, value),
+          },
+        },
+        'client-common/hooks/use-persistent-in-memory-state': memory,
+        'client-common/hooks/use-event': useEvent,
+        'web/hooks/use-is-client': { useIsClient: () => true },
+      }
+    ),
+    'web/hooks/use-persistent-query-state': load(
+      'web/hooks/use-persistent-query-state.ts',
+      {
+        react: React,
+        lodash,
+        'next/router': { useRouter: () => router },
+        'client-common/hooks/use-persistent-in-memory-state': memory,
+      }
+    ),
+    'web/lib/api/api': { api, searchGroups: async () => ({ lite: [] }) },
+    'web/hooks/use-ab-test': {
+      isABTestAssignmentCurrent: () => true,
+      useABTestAssignment: () => ({ variant: 'control' }),
+    },
+    'web/hooks/use-api-getter': { useAPIGetter: () => ({}) },
+    './sweepstakes-provider': { useSweepstakes: () => ({ prefersPlay: true }) },
+    './layout/col': { Col: block },
+    './layout/row': { Row: block },
+  }
+  const standIn = new Proxy({}, { get: () => () => null })
+  const { Search, useSearchQueryState, useSearchResults } = load(
+    'web/components/search.tsx',
+    new Proxy(real, {
+      get: (_, id) => real[id] ?? standIn,
+      getOwnPropertyDescriptor: () => ({ configurable: true, value: standIn }),
+    }),
+    { ...globals, console, setTimeout, clearTimeout }
+  )
+  return {
+    Search,
+    useSearchResults,
+    useParams: () =>
+      useSearchQueryState({ persistPrefix: 'browse', useUrlParams: true }),
+    urlParams: () =>
+      Object.fromEntries(new URL(router.url, window.origin).searchParams),
+  }
+}
+
+test('a search on classic Browse keeps the saved filters on Back and in its link', async () => {
+  const saved = { f: 'open', s: 'newest', referrer: 'someone' }
+  const page = classicSearch({ saved })
+  const browse = await mount(page.useParams)
+  await act(async () => browse.value[1]({ q: 'rain' }))
+  const { q, f, s, referrer } = page.urlParams()
+  assert.deepEqual([q, f, s], ['rain', 'open', 'newest'])
+  assert.equal(referrer, undefined, 'only search settings go in the URL')
+
+  const back = await mount(
+    classicSearch({ search: new URLSearchParams({ q, f, s }), saved }).useParams
+  )
+  assert.equal(back.value[0].f, 'open')
+  assert.equal(back.value[0].s, 'newest')
+
+  // Choosing the defaults is a choice too.
+  await act(async () => browse.value[1]({ f: 'all', s: 'score' }))
+  assert.equal(page.urlParams().f, 'all')
+  assert.equal(page.urlParams().s, 'score')
+})
+
+test('a link to classic Browse wins over the saved filters', async () => {
+  const saved = { f: 'open', s: 'newest' }
+  const page = classicSearch({ search: 'f=closed', saved })
+  const browse = await mount(page.useParams)
+  await act(async () => browse.value[1]({ q: 'rain' }))
+  for (const { q, f, s } of [browse.value[0], page.urlParams()])
+    assert.deepEqual([q, f, s], ['rain', 'closed', 'score'])
+})
+
+test('a new search of posts replaces the last one, a page at a time', async () => {
+  const calls = []
+  const post = (_, id) => ({ id: `post-${id}` })
+  const { useSearchResults } = classicSearch({
+    api: async (_name, { term, limit, offset }) => {
+      calls.push([term, offset])
+      return term ? [{ id: 'rain' }] : Array.from({ length: limit }, post)
+    },
+  })
+  const searchParams = { q: '', s: 'score', f: 'all', ct: 'POSTS', tf: '' }
+  const probe = await mount(() =>
+    useSearchResults({
+      persistPrefix: 'browse',
+      searchParams: { ...searchParams, gids: '' },
+      isReady: true,
+    })
+  )
+  assert.equal(probe.value.posts.length, 20)
+  searchParams.q = 'rain'
+  await probe.rerender()
+  assert.deepEqual(
+    probe.value.posts.map((p) => p.id),
+    ['rain']
+  )
+  assert.equal(probe.value.shouldLoadMore, false)
+  assert.deepEqual(calls, [
+    ['', 0],
+    ['rain', 0],
+  ])
+})
+
+test('a topic with no questions says so', async () => {
+  const { Search } = classicSearch()
+  await mount(
+    () =>
+      React.createElement(Search, { persistPrefix: 'topic', topicSlug: 'new' }),
+    true
+  )
+  assert.match(document.body.textContent, /No questions yet/)
+  assert.doesNotMatch(document.body.textContent, /No more results/)
+})
+
 for (const sort of ['score', 'newest']) {
   test(`failed ${sort} page retries the same cursor and preserves existing results`, async () => {
     const calls = []
@@ -696,6 +922,50 @@ test('inactive search categories do not request data', async () => {
   await probe.rerender()
   assert.equal(calls, 1)
 })
+
+// A page load at a URL: the hook starts with an empty in-memory store, and
+// router.query is what Next's own parser makes of the search string.
+function queryStatePage(search) {
+  const {
+    searchParamsToUrlQuery,
+  } = require('next/dist/shared/lib/router/utils/querystring')
+  const router = {
+    isReady: true,
+    pathname: '/browse',
+    query: searchParamsToUrlQuery(new URLSearchParams(search)),
+    replace: (url) => (router.url = url),
+  }
+  const { usePersistentQueriesState } = load(
+    'web/hooks/use-persistent-query-state.ts',
+    {
+      react: React,
+      lodash: { ...require('lodash'), debounce: (update) => update },
+      'next/router': { useRouter: () => router },
+      'client-common/hooks/use-persistent-in-memory-state': load(
+        'client-common/src/hooks/use-persistent-in-memory-state.ts',
+        {
+          react: React,
+          'common/util/json': json,
+          'client-common/hooks/use-event': useEvent,
+        }
+      ),
+    }
+  )
+  return { router, useQuery: () => usePersistentQueriesState({ q: '' }, 'b') }
+}
+
+for (const q of ['50%', '%41 & 100%25', 'a+b=c #1?']) {
+  test(`a search for "${q}" survives a refresh`, async () => {
+    const before = queryStatePage('')
+    const typed = await mount(before.useQuery)
+    await act(async () => typed.value[1]({ q }))
+    const { search } = new URL(before.router.url, 'https://manifold.markets')
+
+    const refreshed = await mount(queryStatePage(search).useQuery)
+    assert.equal(refreshed.value[0].q, q)
+    assert.equal(refreshed.value[2], true)
+  })
+}
 
 test('Supabase auth can reset REST and realtime credentials after logout', () => {
   const realtime = []
@@ -798,10 +1068,11 @@ async function authFixture() {
       },
       'web/lib/supabase/users': {
         getUserSafe: async (id) => ({ id }),
-        getPrivateUserSafe: async () => ({ id: auth.currentUser.uid }),
+        getPrivateUserIfExists: async () => ({ id: auth.currentUser.uid }),
       },
-      'react-hot-toast': { default: { success: noop } },
+      'react-hot-toast': { default: { success: noop, dismiss: noop } },
       'web/lib/util/device-token': { ensureDeviceToken: () => 'device' },
+      './buttons/button': { Button: noop },
       './layout/row': { Row: noop },
       './widgets/token-number': { TokenNumber: noop },
       'web/lib/supabase/db': supabase,
@@ -842,6 +1113,56 @@ function deferred() {
   })
   return { promise, resolve, reject }
 }
+
+test('a failed notifications request is reported, keeps a cached list and can be retried', async () => {
+  const cached = { id: 'cached', createdTime: 10 }
+  const loaded = { id: 'loaded', createdTime: 20 }
+  const { useNotifications } = load(
+    'client-common/src/hooks/use-notifications.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'client-common/hooks/use-api-subscription': {
+        useApiSubscription: () => undefined,
+      },
+    },
+    { console: { ...console, error: () => undefined } }
+  )
+
+  for (const cache of [undefined, [cached]]) {
+    const requests = []
+    const api = () => {
+      requests.push(deferred())
+      return requests.at(-1).promise
+    }
+    const useCachedState = (_, key) => {
+      const [value, setValue] = React.useState(
+        key === 'notifications-bob' ? cache : undefined
+      )
+      return [value, setValue, true]
+    }
+    const page = await mount(() => useNotifications('bob', api, useCachedState))
+    assert.equal(page.value.error, false)
+    assert.equal(page.value.loaded, false)
+
+    await act(async () => requests[0].reject(new Error('offline')))
+    assert.equal(page.value.error, true)
+    assert.equal(page.value.loaded, false, 'even with a cached list')
+    assert.deepEqual(page.value.notifications, cache)
+
+    await act(async () => page.value.retry())
+    assert.equal(requests.length, 2)
+    assert.equal(page.value.error, false, 'loading again, so no error')
+
+    await act(async () => requests[1].resolve([loaded]))
+    assert.equal(page.value.error, false)
+    assert.equal(page.value.loaded, true)
+    assert.deepEqual(
+      Array.from(page.value.notifications, (n) => n.id),
+      ['loaded', ...(cache ?? []).map((n) => n.id)]
+    )
+  }
+})
 
 test('the notification bell resumes from the newest HTTP row after a live delivery', async () => {
   const first = { id: 'first', createdTime: 10 }
@@ -896,6 +1217,124 @@ test('the notification bell resumes from the newest HTTP row after a live delive
     ['first', 'live', 'missed']
   )
   assert.equal(stored.get('latest-notification-time-bob'), live.createdTime)
+})
+
+// The unread message badge, over a made-up API that has `chats` unread chats.
+function messageBadgeFixture() {
+  const f = { calls: [], waiting: 0, chats: 1, path: '/home', auth: {} }
+  const newMessageAt = '2026-01-01T00:00:00Z'
+  const answers = {
+    'get-channel-memberships': () => ({
+      channels: Array.from({ length: f.chats }, (_, i) => ({
+        channel_id: i + 1,
+        last_updated_time: newMessageAt,
+      })),
+    }),
+    'get-channel-seen-time': () => [],
+  }
+  f.api = load('web/lib/api/api.ts', {
+    'client-common/lib/api': {
+      apiWithAuth: async (path) => {
+        f.calls.push(path)
+        f.waiting++
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        f.waiting--
+        return answers[path]()
+      },
+    },
+    'common/api/utils': {},
+    '../firebase/users': { auth: f.auth },
+  })
+  const inMemory = load(
+    'client-common/src/hooks/use-persistent-in-memory-state.ts',
+    {
+      react: React,
+      'common/util/json': json,
+      'client-common/hooks/use-event': useEvent,
+    }
+  )
+  const { useUnseenPrivateMessageChannels } = load(
+    'web/hooks/use-private-messages.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'next/navigation': { usePathname: () => f.path },
+      'common/supabase/utils': {
+        millisToTs: (ms) => new Date(ms).toISOString(),
+        tsToMillis: (ts) => new Date(ts).getTime(),
+      },
+      'client-common/hooks/use-api-getter': load(
+        'client-common/src/hooks/use-api-getter.ts',
+        {
+          react: React,
+          './use-persistent-in-memory-state': inMemory,
+          './use-event': useEvent,
+        }
+      ),
+      'client-common/hooks/use-api-subscription': {},
+      'client-common/hooks/use-persistent-in-memory-state': inMemory,
+      'web/hooks/use-persistent-local-state': {
+        usePersistentLocalState: React.useState,
+      },
+      'web/hooks/use-page-visible': { useIsPageVisible: () => true },
+      'web/lib/api/api': f.api,
+      'web/lib/service/analytics': { track: () => {} },
+      'web/lib/supabase/private-messages': {},
+    }
+  )
+  // As on a real page: one badge in the sidebar and one in the bottom bar.
+  f.badges = () =>
+    [0, 1].map(() => useUnseenPrivateMessageChannels(false).unseenChannels)
+  // Until every request is answered: an answer can lead to the next request.
+  f.settle = async () => {
+    do await act(() => new Promise((r) => setTimeout(r, 10)))
+    while (f.waiting)
+  }
+  f.takeCalls = () => f.calls.splice(0).sort()
+  return f
+}
+
+test('two message badges ask once between them, and again on each page', async () => {
+  const f = messageBadgeFixture()
+  const once = ['get-channel-memberships', 'get-channel-seen-time']
+  const first = await mount(f.badges)
+  await f.settle()
+  assert.deepEqual(f.takeCalls(), once)
+  assert.deepEqual(
+    first.value.map((unseen) => unseen.length),
+    [1, 1]
+  )
+
+  // A page of another kind: everything is mounted afresh.
+  await act(async () => mounted.pop().unmount())
+  f.path = '/browse'
+  const second = await mount(f.badges)
+  await f.settle()
+  assert.deepEqual(f.takeCalls(), once)
+
+  // A page of the same kind, after a new chat came in.
+  f.path = '/browse/ai'
+  f.chats = 2
+  await second.rerender()
+  await f.settle()
+  assert.deepEqual(f.takeCalls(), once)
+  assert.deepEqual(
+    second.value.map((unseen) => unseen.length),
+    [2, 2]
+  )
+})
+
+test('a shared request is not shared with another account, or kept once answered', async () => {
+  const f = messageBadgeFixture()
+  const read = () => f.api.sharedApi('get-channel-memberships', {})
+  f.auth.currentUser = { uid: 'alice' }
+  const alice = [read(), read()]
+  f.auth.currentUser = { uid: 'bob' }
+  const bob = read()
+  assert.equal(f.calls.length, 2)
+  await Promise.all([...alice, bob])
+  await read()
+  assert.equal(f.calls.length, 3)
 })
 
 test('same-user refresh failure retains the JWT, and a later refresh replaces it', async () => {

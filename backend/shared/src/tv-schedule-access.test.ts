@@ -234,6 +234,14 @@ describe('editing a TV event', () => {
     })
   })
 
+  test('pages showing the schedule hear of a change, but not of a refusal', async () => {
+    const id = await addEvent()
+    await edit(STRANGER, id)
+    expect(broadcastTVScheduleUpdate).not.toHaveBeenCalled()
+    await edit(CREATOR, id)
+    expect(broadcastTVScheduleUpdate).toHaveBeenCalledTimes(1)
+  })
+
   test('changes only the event that was named', async () => {
     const id = await addEvent()
     const other = await addEvent()

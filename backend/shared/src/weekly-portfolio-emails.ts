@@ -1,6 +1,7 @@
 import { CPMMContract, CPMMMultiContract, isMultiCpmm } from 'common/contract'
 import { getPrivateUsersNotSent, isProd, log } from 'shared/utils'
 import { filterDefined } from 'common/util/array'
+import { getNumericValueText } from 'common/pseudo-numeric'
 import { DAY_MS } from 'common/util/time'
 import { partition, sortBy, sum, uniq } from 'lodash'
 import {
@@ -134,7 +135,9 @@ export async function sendPortfolioUpdateEmailsToAllUsers() {
       likes_received: (usersToLikesReceived[privateUser.id] ?? 0).toString(),
       unique_bettors: privateUser.weeklyTraders.toString(),
       markets_traded: totalContractsUserBetOnInLastWeek.toString(),
-      prediction_streak: privateUser.currentBettingStreak.toString() + ' days',
+      prediction_streak: `${privateUser.currentBettingStreak} ${
+        privateUser.currentBettingStreak === 1 ? 'day' : 'days'
+      }`,
       league_rank: usersToLeagueStats[privateUser.id] ?? 'Unranked',
     } as OverallPerformanceData
 
@@ -187,7 +190,8 @@ export async function sendPortfolioUpdateEmailsToAllUsers() {
                   ? resolutionTitle.slice(0, 5) + '...'
                   : resolutionTitle
                 : mechanism === 'cpmm-1'
-                ? Math.round(cpmmContract.prob * 100) + '%'
+                ? getNumericValueText(contract, cpmmContract.prob) ??
+                  Math.round(cpmmContract.prob * 100) + '%'
                 : '',
             profitStyle: `color: ${
               profit > 0 ? 'rgba(0,160,0,1)' : '#a80000'

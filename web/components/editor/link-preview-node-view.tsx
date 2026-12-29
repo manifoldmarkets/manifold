@@ -41,6 +41,7 @@ export const LinkPreviewNodeView = (props: LinkPreviewProps) => {
     <div className="border-ink-300 not-prose relative w-full max-w-[25rem] overflow-hidden rounded-lg border">
       {!hideCloseButton && (
         <button
+          aria-label="Remove link preview"
           className={
             'bg-canvas-50 absolute right-2 top-2 z-20 rounded-full p-0.5 hover:invert'
           }
@@ -70,6 +71,8 @@ export const LinkPreviewNodeView = (props: LinkPreviewProps) => {
   )
 }
 
+// Runs on its own while someone is writing, perhaps in another field by the
+// time a page has answered: it must not take the focus or move the cursor.
 export const insertLinkPreviews = async (
   editor: Editor,
   links: string[],
@@ -81,9 +84,11 @@ export const insertLinkPreviews = async (
       .map(async (link) => {
         try {
           // Manifold market URLs become inline contract-mention widgets
-          // (same as typing % and picking from the dropdown).
+          // (same as typing % and picking from the dropdown). A link to one
+          // comment (/user/market#comment) stays a link: the widget always
+          // goes to the top of the market.
           const manifold = matchManifoldMarketUrl(link)
-          if (manifold) {
+          if (manifold && !new URL(link).hash) {
             await replaceManifoldUrlWithMention(editor, link, manifold.slug)
             // Don't re-process this URL on future transactions (e.g. if the
             // user undoes our replacement they shouldn't see it re-trigger).
@@ -95,6 +100,9 @@ export const insertLinkPreviews = async (
             ? await api('fetch-link-preview', { url: link.trim() })
             : null
           if (!preview) return
+          // The answer can take seconds. By now the text may have been sent
+          // or the link deleted, and then there is nothing to preview.
+          if (editor.isDestroyed || !editor.getText().includes(link)) return
 
           // 1) Replace the raw URL inline with the page title as a hyperlink —
           // but only for allowlisted hosts, so a hostile site can't pick its
@@ -122,11 +130,9 @@ export const insertLinkPreviews = async (
             },
           }
           const docLength = editor.state.doc.content.size
-          editor
-            .chain()
-            .focus()
-            .insertContentAt(docLength ?? 0, linkPreviewNodeJSON)
-            .run()
+          editor.commands.insertContentAt(docLength ?? 0, linkPreviewNodeJSON, {
+            updateSelection: false,
+          })
         } catch (e) {
           console.error('error on add preview for link', link, e)
         }

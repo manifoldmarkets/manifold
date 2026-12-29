@@ -22,7 +22,6 @@ import {
 } from 'common/contract'
 import { Group } from 'common/group'
 import { User } from 'common/user'
-import { formatMoney } from 'common/util/format'
 import { removeEmojis } from 'common/util/string'
 import { sum } from 'lodash'
 import dayjs from 'dayjs'
@@ -52,6 +51,7 @@ import { TopicTag } from '../topics/topic-tag'
 import { InfoTooltip } from '../widgets/info-tooltip'
 import { ProbabilitySlider } from '../widgets/probability-input'
 import ShortToggle from '../widgets/short-toggle'
+import { AddedAnswerCost } from './added-answer-cost'
 import { MarketTypeSuggestionBanner } from './market-type-suggestion-banner'
 import {
   MarketTypeSuggestion,
@@ -150,6 +150,7 @@ export function MarketPreview(props: {
     func: (titles: string[]) => string[]
   ) => void
   fieldErrors?: ValidationErrors
+  submitAttemptCount?: number
   onToggleIncludeSeeResults?: () => void
   onReplaceQuestionText?: (original: string, replacement: string) => void
 }) {
@@ -187,6 +188,7 @@ export function MarketPreview(props: {
     setSimilarContracts,
     setDismissedSimilarContractTitles,
     fieldErrors = {},
+    submitAttemptCount,
     onToggleIncludeSeeResults,
     onReplaceQuestionText,
   } = props
@@ -220,11 +222,14 @@ export function MarketPreview(props: {
     }
   }, [triggerTopicsModalOpen])
 
-  // Scroll to first error field when validation errors appear
+  // Scroll to first error field when Create is refused, not when one is fixed
   useEffect(() => {
     if (!fieldErrors || Object.keys(fieldErrors).length === 0) return
 
-    const firstErrorKey = Object.keys(fieldErrors)[0]
+    // The close date has its own window, so there is nothing to scroll to.
+    const firstErrorKey = Object.keys(fieldErrors).filter(
+      (key) => key !== 'closeDate'
+    )[0]
 
     // Map error keys to element selectors
     const errorElementMap: Record<string, string> = {
@@ -249,7 +254,7 @@ export function MarketPreview(props: {
     if (element) {
       element.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }
-  }, [fieldErrors])
+  }, [submitAttemptCount])
 
   const {
     question,
@@ -447,7 +452,9 @@ export function MarketPreview(props: {
   const isPoll = outcomeType === 'POLL'
   const isNumeric = outcomeType === 'MULTI_NUMERIC' || outcomeType === 'NUMBER'
   const isDate = outcomeType === 'DATE'
+  const thisYear = new Date().getFullYear()
   const isPseudoNumeric = outcomeType === 'PSEUDO_NUMERIC'
+  const rangeError = fieldErrors.range ?? fieldErrors.answers
 
   // Determine if we can remove an answer based on addAnswersMode and shouldAnswersSumToOne
   // - DISABLED (or undefined): need 2 user answers, so can only remove if > 2
@@ -570,6 +577,9 @@ export function MarketPreview(props: {
                 noTap
               >
                 <button
+                  aria-label={
+                    visibility === 'unlisted' ? 'Make public' : 'Make unlisted'
+                  }
                   onClick={() => onToggleVisibility()}
                   className="transition-opacity hover:opacity-70"
                 >
@@ -601,7 +611,7 @@ export function MarketPreview(props: {
                 </span>
                 <button
                   onClick={() => onOpenCloseDateModal()}
-                  className="text-ink-600 hover:text-ink-700 flex items-center gap-1 text-xs transition-colors"
+                  className="text-ink-600 hover:text-ink-700 -my-1 flex items-center gap-1 py-1 text-xs transition-colors"
                 >
                   <span>
                     {props.closeTimeDescription ??
@@ -675,6 +685,8 @@ export function MarketPreview(props: {
           )}
         </div>
       )}
+
+      <FieldError error={fieldErrors.question} />
 
       {/* Similar Contracts Warning */}
       {similarContracts.length > 0 &&
@@ -809,24 +821,27 @@ export function MarketPreview(props: {
               <span className="text-ink-700 text-sm font-medium">
                 Date range
               </span>
-              <InfoTooltip text="Enter the start and end dates for your question. You can use flexible formats like '2025', 'Q1 2025', 'January 2025', or 'Jan 1, 2025'." />
+              <InfoTooltip
+                text={`Enter the start and end dates for your question. You can use flexible formats like '${thisYear}', 'Q1 ${thisYear}', 'January ${thisYear}', or 'Jan 1, ${thisYear}'.`}
+              />
             </Row>
             <span className="text-ink-500 text-xs">
-              Examples: "2025", "January 2025", "Q1 2025", "Jan 1, 2025"
+              Examples: "{thisYear}", "January {thisYear}", "Q1 {thisYear}",
+              "Jan 1, {thisYear}"
             </span>
           </Col>
           <Row className="w-full gap-2">
             <Input
               type="text"
               className="w-full text-sm"
-              placeholder="Start (e.g., 2025)"
+              placeholder={`Start (e.g., ${thisYear})`}
               onChange={(e) => onDateRangeChange('minString', e.target.value)}
               value={data.minString || ''}
             />
             <Input
               type="text"
               className="w-full text-sm"
-              placeholder="End (e.g., 2030)"
+              placeholder={`End (e.g., ${thisYear + 5})`}
               onChange={(e) => onDateRangeChange('maxString', e.target.value)}
               value={data.maxString || ''}
             />
@@ -867,6 +882,7 @@ export function MarketPreview(props: {
               </Tooltip>
             </Row>
           )}
+          <FieldError error={rangeError} />
         </Col>
       )}
 
@@ -965,6 +981,7 @@ export function MarketPreview(props: {
               </Tooltip>
             </Row>
           )}
+          <FieldError error={rangeError} />
         </Col>
       )}
 
@@ -980,6 +997,7 @@ export function MarketPreview(props: {
                 : ''
             )}
           >
+            <FieldError error={fieldErrors.answers} />
             {answers.length > 0 || addAnswersModeEnabled ? (
               <>
                 {answers.map((answer, i) => (
@@ -1087,6 +1105,7 @@ export function MarketPreview(props: {
                               0
                             )
                           }}
+                          aria-label={`Remove answer ${i + 1}`}
                           className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 rounded-full border p-1 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                         >
                           <XIcon className="h-5 w-5" aria-hidden="true" />
@@ -1179,6 +1198,7 @@ export function MarketPreview(props: {
                                 0
                               )
                             }}
+                            aria-label={`Remove answer ${i + 1}`}
                             className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 absolute -right-1 -top-1 rounded-full border p-0.5 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                           >
                             <XIcon className="h-3 w-3" aria-hidden="true" />
@@ -1328,42 +1348,7 @@ export function MarketPreview(props: {
                       >
                         <PlusIcon className="h-4 w-4" />
                         Add answer
-                        {(() => {
-                          // Calculate marginal cost for adding one more answer
-                          const currentCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    answers.length * answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const newCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    (answers.length + 1) *
-                                      answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const marginalCost = newCost - currentCost
-                          return marginalCost > 0 ? (
-                            <span className="text-ink-500 text-xs">
-                              +{formatMoney(marginalCost)}
-                            </span>
-                          ) : null
-                        })()}
+                        <AddedAnswerCost data={data} />
                       </button>
                     )}
                   </Row>
@@ -1386,6 +1371,7 @@ export function MarketPreview(props: {
                 : ''
             )}
           >
+            <FieldError error={fieldErrors.answers} />
             {answers.length > 0 ? (
               <>
                 {answers.map((answer, i) => (
@@ -1474,6 +1460,7 @@ export function MarketPreview(props: {
                               0
                             )
                           }}
+                          aria-label={`Remove option ${i + 1}`}
                           className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 rounded-full border p-1 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                         >
                           <XIcon className="h-5 w-5" aria-hidden="true" />
@@ -1766,6 +1753,7 @@ export function MarketPreview(props: {
                                   )
                                 }
                               }}
+                              aria-label={`Remove range ${i + 1}`}
                               className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 rounded-full border p-1 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                             >
                               <XIcon className="h-5 w-5" aria-hidden="true" />
@@ -1816,6 +1804,7 @@ export function MarketPreview(props: {
                                     )
                                   }
                                 }}
+                                aria-label={`Remove range ${i + 1}`}
                                 className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 absolute -right-1 -top-1 rounded-full border p-0.5 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                               >
                                 <XIcon className="h-3 w-3" aria-hidden="true" />
@@ -1841,43 +1830,7 @@ export function MarketPreview(props: {
                         <PlusIcon className="h-4 w-4" />
                         Add{' '}
                         {data.shouldAnswersSumToOne ? 'bucket' : 'threshold'}
-                        {(() => {
-                          // Calculate marginal cost for adding one more answer
-                          const currentCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    answers.length * answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const newCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    (answers.length + 1) *
-                                      answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const marginalCost = newCost - currentCost
-
-                          return marginalCost > 0 ? (
-                            <span className="text-ink-500 text-xs">
-                              +{formatMoney(marginalCost)}
-                            </span>
-                          ) : null
-                        })()}
+                        <AddedAnswerCost data={data} />
                       </button>
                     )}
                   </Col>
@@ -2145,6 +2098,7 @@ export function MarketPreview(props: {
                                   )
                                 }
                               }}
+                              aria-label={`Remove range ${i + 1}`}
                               className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 rounded-full border p-1 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                             >
                               <XIcon className="h-5 w-5" aria-hidden="true" />
@@ -2195,6 +2149,7 @@ export function MarketPreview(props: {
                                     )
                                   }
                                 }}
+                                aria-label={`Remove range ${i + 1}`}
                                 className="hover:bg-canvas-50 border-ink-300 text-ink-700 bg-canvas-0 focus:ring-primary-500 absolute -right-1 -top-1 rounded-full border p-0.5 shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2"
                               >
                                 <XIcon className="h-3 w-3" aria-hidden="true" />
@@ -2220,43 +2175,7 @@ export function MarketPreview(props: {
                         <PlusIcon className="h-4 w-4" />
                         Add{' '}
                         {data.shouldAnswersSumToOne ? 'bucket' : 'threshold'}
-                        {(() => {
-                          // Calculate marginal cost for adding one more answer
-                          const currentCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    answers.length * answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const newCost =
-                            data.liquidityTier && answers.length > 0
-                              ? (() => {
-                                  const tierIndex = [
-                                    100, 1000, 10000, 100000,
-                                  ].indexOf(data.liquidityTier)
-                                  const answerCostTiers = [25, 100, 250, 1000]
-                                  return Math.max(
-                                    (answers.length + 1) *
-                                      answerCostTiers[tierIndex],
-                                    data.liquidityTier
-                                  )
-                                })()
-                              : 0
-                          const marginalCost = newCost - currentCost
-
-                          return marginalCost > 0 ? (
-                            <span className="text-ink-500 text-xs">
-                              +{formatMoney(marginalCost)}
-                            </span>
-                          ) : null
-                        })()}
+                        <AddedAnswerCost data={data} />
                       </button>
                     )}
                   </Col>
@@ -2284,6 +2203,7 @@ export function MarketPreview(props: {
         )}
 
         {/* Description Editor */}
+        <FieldError error={fieldErrors.description} />
         {isEditable && descriptionEditor ? (
           <div className="relative">
             <div
@@ -2342,6 +2262,7 @@ export function MarketPreview(props: {
       {/* Topics Modal */}
       {isEditable && onUpdateGroups && (
         <Modal
+          ariaLabel="Edit topics"
           open={isTopicsModalOpen}
           setOpen={handleSetTopicsModal}
           size="md"
@@ -2365,8 +2286,18 @@ export function MarketPreview(props: {
   )
 }
 
+// Says what is wrong with an outlined field.
+function FieldError(props: { error: string | undefined }) {
+  if (!props.error) return null
+  return (
+    <span role="alert" className="text-sm text-red-500">
+      {props.error}
+    </span>
+  )
+}
+
 // Binary Probability Section Component
-function BinaryProbabilitySection(props: {
+export function BinaryProbabilitySection(props: {
   probability: number
   isEditable: boolean
   onProbabilityChange?: (newProb: number) => void
@@ -2374,12 +2305,19 @@ function BinaryProbabilitySection(props: {
   const { probability, isEditable, onProbabilityChange } = props
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [localProb, setLocalProb] = useState(probability)
+  // The text in the box while you type. On the way to 30 it is 3, which is out
+  // of range: the box keeps the 3, and the market has the nearest number, 5.
+  const [typedProb, setTypedProb] = useState<string>()
 
   useEffect(() => {
     setLocalProb(probability)
   }, [probability])
 
+  // Closing the window with Escape doesn't blur the box.
+  useEffect(() => setTypedProb(undefined), [isModalOpen])
+
   const handleProbChange = (newProb: number) => {
+    setTypedProb(undefined)
     const clamped = Math.max(5, Math.min(95, newProb))
     setLocalProb(clamped)
     onProbabilityChange?.(clamped)
@@ -2393,6 +2331,7 @@ function BinaryProbabilitySection(props: {
         </span>
         {isEditable && onProbabilityChange && (
           <button
+            aria-label="Set starting probability"
             onClick={() => setIsModalOpen(true)}
             className="text-ink-500 hover:text-ink-700"
           >
@@ -2425,12 +2364,14 @@ function BinaryProbabilitySection(props: {
                   max={95}
                   step={1}
                   className="h-[60px] w-full !text-xl"
-                  value={localProb}
+                  value={typedProb ?? localProb}
                   onChange={(e) => {
                     const val =
                       e.target.value === '' ? 50 : Number(e.target.value)
                     handleProbChange(val)
+                    setTypedProb(e.target.value)
                   }}
+                  onBlur={() => setTypedProb(undefined)}
                 />
                 <Row className="absolute right-2 top-3.5 gap-1.5 sm:gap-2">
                   <button

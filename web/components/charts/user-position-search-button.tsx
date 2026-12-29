@@ -1,5 +1,5 @@
 import { useAPIGetter } from 'web/hooks/use-api-getter'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useRef, useState } from 'react'
 import { IconButton } from 'web/components/buttons/button'
 import { DisplayUser } from 'common/api/user-types'
 import { Col } from 'web/components/layout/col'
@@ -26,21 +26,22 @@ export const UserPositionSearchButton = (props: {
   const { contract, displayUser, currentUser, setDisplayUser } = props
 
   const [term, setTerm] = useState<string>('')
-  const { data: users, refresh } = useAPIGetter('search-contract-positions', {
-    contractId: contract.id,
-    term,
-    limit: 5,
-  })
   const [searchUsers, setSearchUsers] = useState(false)
-  useEffect(() => {
-    refresh()
-  }, [term])
+  const { data: users } = useAPIGetter(
+    'search-contract-positions',
+    { contractId: contract.id, term, limit: 5 },
+    undefined,
+    // Not another market's users while this market's load.
+    `search-contract-positions-${contract.id}`,
+    searchUsers
+  )
   const metrics = useSavedContractMetrics(contract)
   const ref = useRef<HTMLInputElement>(null)
   return (
     <Row className={'flex-row-reverse items-center'}>
       {!searchUsers && displayUser ? (
         <DropdownMenu
+          ariaLabel="Change or clear user positions"
           buttonContent={
             <div
               className={

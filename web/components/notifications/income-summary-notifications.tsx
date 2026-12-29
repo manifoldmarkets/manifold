@@ -18,7 +18,9 @@ import { formatMoney, maybePluralize } from 'common/util/format'
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
 
+import { formatTimeShort } from 'client-common/lib/time'
 import { STREAK_MILESTONES } from 'common/store-review'
+import { streakDeadlineMs } from 'common/streak-snapshot'
 import { DAY_MS } from 'common/util/time'
 import { UserLink } from 'web/components/widgets/user-link'
 import { useStoreReviewNudge } from 'web/hooks/use-store-review-nudge'
@@ -51,7 +53,10 @@ import {
   PARTNER_UNIQUE_TRADER_THRESHOLD,
 } from 'common/partner'
 import { getEffectiveTier } from 'common/user'
-import { TokenNumber } from 'web/components/widgets/token-number'
+import {
+  type NumberDisplayType,
+  TokenNumber,
+} from 'web/components/widgets/token-number'
 import { first } from 'lodash'
 import { truncateText } from '../widgets/truncate'
 import { BettingStreakProgressModal } from '../profile/first-streak-modal'
@@ -333,7 +338,11 @@ export function QuestIncomeNotification(props: {
       onClick={() => setOpen(true)}
     >
       <span className="line-clamp-3">
-        <IncomeNotificationLabel notification={notification} /> Bonus for{' '}
+        <IncomeNotificationLabel
+          notification={notification}
+          numberType={'toDecimal'}
+        />{' '}
+        Bonus for{' '}
         <PrimaryNotificationLink
           text={`completing the ${
             QUEST_DETAILS[questType]?.title ?? 'weekly'
@@ -427,6 +436,7 @@ export function BettingStreakBonusIncomeNotification(props: {
               isInline={true}
               amount={bonusAmount}
               coinType={'mana'}
+              numberType={'toDecimal'}
             />
           )}{' '}
           {bonusAmount && bonusAmount >= maxBonus && <span>(max) </span>}
@@ -452,6 +462,8 @@ export function BettingStreakExpiringNotification(props: {
   const [open, setOpen] = useState(false)
   const user = useUser()
   const streakInDays = notification.data?.streak
+  // The day this was sent, not today: the text must hold when read later.
+  const deadline = streakDeadlineMs(new Date(notification.createdTime))
   return (
     <NotificationFrame
       notification={notification}
@@ -467,7 +479,9 @@ export function BettingStreakExpiringNotification(props: {
         />
       }
       onClick={() => setOpen(true)}
-      subtitle={'Place a prediction in the next 3 hours to keep it.'}
+      subtitle={`Place a prediction by ${formatTimeShort(
+        deadline
+      )} to keep it.`}
     >
       <span className="line-clamp-3">
         Don't let your <span>🔥 {streakInDays} day</span>{' '}
@@ -792,15 +806,17 @@ export function LeagueChangedNotification(props: {
 function IncomeNotificationLabel(props: {
   notification: Notification
   token?: 'M$' | 'CASH'
+  numberType?: NumberDisplayType
   className?: string
 }) {
-  const { notification, token = 'M$', className } = props
+  const { notification, token = 'M$', numberType, className } = props
   const { sourceText } = notification
   return sourceText && token === 'M$' ? (
     <TokenNumber
       className={clsx('text-teal-600', className)}
       amount={parseFloat(sourceText)}
       coinType={'mana'}
+      numberType={numberType}
       isInline
     />
   ) : sourceText && token === 'CASH' ? (
@@ -863,7 +879,7 @@ function MultiUserNotificationModal(props: {
     | undefined
 
   return (
-    <Modal open={open} setOpen={setOpen} size={'md'}>
+    <Modal ariaLabel={modalLabel} open={open} setOpen={setOpen} size={'md'}>
       <Col className="bg-canvas-0 text-ink-1000 relative items-start gap-4 rounded-md p-6">
         <span className={'sticky top-0 text-xl'}>{modalLabel}</span>
         {(relatedNotifications?.length ?? 0) > 0 ? (

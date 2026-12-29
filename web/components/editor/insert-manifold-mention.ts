@@ -41,21 +41,24 @@ export const replaceUrlWithTitleLink = (
   if (!range) return
   editor
     .chain()
-    .focus()
     .deleteRange(range)
-    .insertContentAt(range.from, [
-      {
-        type: 'text',
-        text: cleanTitle,
-        marks: [
-          {
-            type: 'link',
-            attrs: { href: url, target: '_blank', rel: 'noopener ugc' },
-          },
-        ],
-      },
-      { type: 'text', text: ' ' },
-    ])
+    .insertContentAt(
+      range.from,
+      [
+        {
+          type: 'text',
+          text: cleanTitle,
+          marks: [
+            {
+              type: 'link',
+              attrs: { href: url, target: '_blank', rel: 'noopener ugc' },
+            },
+          ],
+        },
+        { type: 'text', text: ' ' },
+      ],
+      { updateSelection: false }
+    )
     .run()
 }
 
@@ -73,18 +76,21 @@ export const replaceManifoldUrlWithMention = async (
     if (!range) return
     editor
       .chain()
-      .focus()
       .deleteRange(range)
-      .insertContentAt(range.from, [
-        {
-          type: 'contract-mention',
-          attrs: {
-            id: contract.id,
-            label: contractPath(contract),
+      .insertContentAt(
+        range.from,
+        [
+          {
+            type: 'contract-mention',
+            attrs: {
+              id: contract.id,
+              label: contractPath(contract),
+            },
           },
-        },
-        { type: 'text', text: ' ' },
-      ])
+          { type: 'text', text: ' ' },
+        ],
+        { updateSelection: false }
+      )
       .run()
   } catch {
     // Slug not found, network error, etc. — leave URL as-is.

@@ -104,6 +104,7 @@ export const ManaEarnedBreakdown = (props: {
 
   return (
     <Modal
+      ariaLabel={`Mana earned by ${user.name}`}
       className={clsx(MODAL_CLASS)}
       open={showDialog}
       setOpen={(open) => setShowDialog(open)}
@@ -147,7 +148,11 @@ export const ManaEarnedBreakdown = (props: {
 
         {contracts && contracts.length > 0 && (
           <Row className="items-center gap-2">
-            <ShortToggle on={showHighestFirst} setOn={setShowHighestFirst} />
+            <ShortToggle
+              on={showHighestFirst}
+              setOn={setShowHighestFirst}
+              ariaLabel="Highest first"
+            />
             <span className="text-ink-600 text-sm">Highest first</span>
           </Row>
         )}

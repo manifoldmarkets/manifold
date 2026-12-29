@@ -7,13 +7,18 @@ import { removeUndefinedProps } from 'common/util/object'
 import clsx from 'clsx'
 import Link from 'next/link'
 import Router from 'next/router'
+import { SEO } from 'web/components/SEO'
 import { Button } from 'web/components/buttons/button'
 import { BackButton } from 'web/components/contract/back-button'
 import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
 import { Spacer } from 'web/components/layout/spacer'
 import { ExpandingInput } from 'web/components/widgets/expanding-input'
-import { TextEditor, useTextEditor } from 'web/components/widgets/editor'
+import {
+  getEditorLocalStorageKey,
+  TextEditor,
+  useTextEditor,
+} from 'web/components/widgets/editor'
 import { InfoTooltip } from 'web/components/widgets/info-tooltip'
 import ShortToggle from 'web/components/widgets/short-toggle'
 import { linkClass } from 'web/components/widgets/site-link'
@@ -23,6 +28,7 @@ import { useAdmin } from 'web/hooks/use-admin'
 import { ModActionTag } from 'web/components/moderation/mod-action'
 import { useUser } from 'web/hooks/use-user'
 import { api, APIError } from 'web/lib/api/api'
+import { safeLocalStorage } from 'web/lib/util/local'
 
 export async function getServerSideProps(context: any) {
   return {
@@ -39,6 +45,11 @@ export default function CreatePostPage(props: {
 }) {
   return (
     <Page trackPageView={'create post page'}>
+      <SEO
+        title="Create a post"
+        description="Write a post for the Manifold community."
+        url="/create-post"
+      />
       <CreatePostForm
         defaultTitle={props.title}
         defaultContent={props.content}
@@ -62,8 +73,9 @@ export function CreatePostForm(props: {
   const [isAnnouncement, setIsAnnouncement] = useState(false)
   const [isChangeLog, setIsChangeLog] = useState(false)
 
+  const key = `post ${group?.id || ''}`
   const editor = useTextEditor({
-    key: `post ${group?.id || ''}`,
+    key,
     size: 'lg',
     defaultValue: defaultContent,
   })
@@ -100,6 +112,8 @@ export function CreatePostForm(props: {
     })
     if (result.post) {
       editor.commands.clearContent(true)
+      // Force clear save, because it can fail if the editor unmounts.
+      safeLocalStorage?.removeItem(getEditorLocalStorageKey(key))
       await Router.push(`/post/${result.post.slug}`)
     }
   }
@@ -119,7 +133,7 @@ export function CreatePostForm(props: {
               </label>
               <ExpandingInput
                 autoFocus
-                maxLength={480}
+                maxLength={160} // the API's limit for a new post
                 value={title}
                 onChange={(e) => setTitle(e.target.value || '')}
               />
@@ -138,6 +152,7 @@ export function CreatePostForm(props: {
                       colorMode="warning"
                       on={isAnnouncement}
                       setOn={setIsAnnouncement}
+                      ariaLabel="Announcement (sends a notification to all users)"
                     />
                     <span
                       className={clsx(
@@ -150,7 +165,11 @@ export function CreatePostForm(props: {
                     <ModActionTag admin />
                   </Row>
                   <Row className="items-center gap-2 px-1 py-2">
-                    <ShortToggle on={isChangeLog} setOn={setIsChangeLog} />
+                    <ShortToggle
+                      on={isChangeLog}
+                      setOn={setIsChangeLog}
+                      ariaLabel="Changelog"
+                    />
                     <span className="mb-1">
                       Changelog (shows up on the{' '}
                       <Link
@@ -169,6 +188,7 @@ export function CreatePostForm(props: {
                 <ShortToggle
                   on={postVisibility === 'public'}
                   setOn={(on) => setPostVisibility(on ? 'public' : 'unlisted')}
+                  ariaLabel="Publicly listed"
                 />
                 <span className="mb-1">
                   Publicly listed{' '}
@@ -186,6 +206,7 @@ export function CreatePostForm(props: {
             disabled={!isValid || editor.storage.upload.mutation.isLoading}
             onClick={async () => {
               setIsSubmitting(true)
+              setError('')
               await savePost(title)
               setIsSubmitting(false)
             }}

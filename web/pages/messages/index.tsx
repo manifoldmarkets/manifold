@@ -2,6 +2,7 @@ import clsx from 'clsx'
 import { User } from 'common/user'
 import { parseJsonContentToText } from 'common/util/parse'
 import Link from 'next/link'
+import { SEO } from 'web/components/SEO'
 import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
@@ -26,6 +27,11 @@ export default function MessagesPage() {
   const currentUser = useUser()
   return (
     <Page trackPageView={'messages page'} className={'p-2'}>
+      <SEO
+        title="Messages"
+        description="Your private messages on Manifold."
+        url="/messages"
+      />
       {currentUser && <MessagesContent currentUser={currentUser} />}
     </Page>
   )

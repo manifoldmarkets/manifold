@@ -160,7 +160,7 @@ export const ReviewPanel = (props: {
               choicesMap={tipChoices}
               setChoice={handleTipChoice}
               color="indigo"
-              className="self-start"
+              className="self-start max-[359px]:gap-0"
             />
             {tipChoice === 'custom' && (
               <AmountInput
@@ -197,6 +197,8 @@ export const StarRating = (props: {
       {range(0, 5).map((i) => {
         return (
           <button
+            aria-label={`${i + 1} ${i === 0 ? 'star' : 'stars'}`}
+            aria-pressed={i + 1 === rating}
             className="relative"
             key={i}
             onClick={(e) => {

@@ -118,7 +118,7 @@ export default function SportsPage({
     hides,
     sportsByKey
   )
-  const lookingPastBlocked = useLoadPastBlocked({
+  const { looking: lookingPastBlocked, retry } = useLoadPastBlocked({
     feed: 'all',
     shown: shownCount(games, weekends),
     loaded: schedule?.games.length ?? 0,
@@ -191,6 +191,7 @@ export default function SportsPage({
           loading: loading || !schedule || lookingPastBlocked,
           hasMore,
           loadMore,
+          refreshing,
           showLeague: true,
           esports: esportsControls
             ? { on: showEsports, setOn: setShowEsports }
@@ -202,6 +203,7 @@ export default function SportsPage({
                 counts={rail?.counts ?? {}}
                 communityMarkets={markets.upcoming.length > 0}
                 allBlocked={on > 0}
+                retry={retry}
                 showEsports={
                   onlyEsportsLeft
                     ? () => setShowEsports(true, 'empty')

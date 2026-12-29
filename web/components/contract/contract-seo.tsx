@@ -1,3 +1,4 @@
+import { getDisplayProbability } from 'common/calculate'
 import { Contract, contractPath } from 'common/contract'
 import {
   getSeoDescription,
@@ -5,6 +6,7 @@ import {
   OgCardProps,
 } from 'common/contract-seo'
 import { OG_MARKET_IMAGE } from 'common/edge/og'
+import { getFormattedMappedValue } from 'common/pseudo-numeric'
 import { removeUndefinedProps } from 'common/util/object'
 import { parseJsonContentToText } from 'common/util/parse'
 
@@ -65,6 +67,11 @@ export function ContractSEO(props: {
     resolution: contract.resolution ?? undefined,
     outcomeType: contract.outcomeType,
     probability: 'prob' in contract ? (contract as any).prob : undefined,
+    // A numeric market's prob is only its place between min and max
+    expectedValue:
+      contract.outcomeType === 'PSEUDO_NUMERIC'
+        ? getFormattedMappedValue(contract, getDisplayProbability(contract))
+        : undefined,
     uniqueBettorCount: contract.uniqueBettorCount ?? 0,
     answers,
     lastUpdatedTime: contract.lastUpdatedTime,

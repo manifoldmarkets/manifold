@@ -31,8 +31,9 @@ export function PollPanel(props: {
   contract: PollContract
   maxOptions?: number
   showResults?: boolean
+  seeMoreTarget?: '_blank'
 }) {
-  const { contract, maxOptions } = props
+  const { contract, maxOptions, seeMoreTarget } = props
   const {
     options,
     closeTime,
@@ -320,6 +321,7 @@ export function PollPanel(props: {
         <Link
           className="text-ink-500 hover:text-primary-500"
           href={contractPath(contract)}
+          target={seeMoreTarget}
         >
           See {options.length - optionsToShow.length} more options{' '}
           <ArrowRightIcon className="inline h-4 w-4" />
@@ -382,7 +384,11 @@ export function SeeVotesButton(props: {
       >
         <span>{displayValue}</span>
       </button>
-      <Modal open={open} setOpen={setOpen}>
+      <Modal
+        ariaLabel={`Votes on ${option.text}`}
+        open={open}
+        setOpen={setOpen}
+      >
         <SeeVotesModalContent
           option={option}
           contractId={contractId}

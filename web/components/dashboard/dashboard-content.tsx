@@ -41,6 +41,13 @@ export const DashboardContent = (props: {
     (x): x is DashboardQuestionItem => x.type === 'question'
   )
 
+  // The same question or link can be here twice, and each card needs its own
+  // key: with equal keys, removing one leaves the wrong cards on screen.
+  const keys = items.map((item, i) => {
+    const repeats = items.slice(0, i).filter((x) => key(x) === key(item)).length
+    return repeats ? `${key(item)} ${repeats}` : key(item)
+  })
+
   const slugs = questions.map((q) => q.slug)
   const contracts = useContracts(slugs, 'slug', initialContracts)
 
@@ -51,9 +58,9 @@ export const DashboardContent = (props: {
     <>
       {!isEditing ? (
         <div className="mb-4 flex flex-col gap-4">
-          {items.map((item) => (
+          {items.map((item, i) => (
             <Card
-              key={key(item)}
+              key={keys[i]}
               item={item}
               previews={previews}
               contracts={contracts}
@@ -80,8 +87,8 @@ export const DashboardContent = (props: {
               >
                 {items.map((item, index) => (
                   <Draggable
-                    key={key(item)}
-                    draggableId={key(item)}
+                    key={keys[index]}
+                    draggableId={keys[index]}
                     index={index}
                   >
                     {(provided) => (
@@ -225,6 +232,7 @@ const Card = (props: {
 function RemoveButton(props: { onClick: () => void }) {
   return (
     <button
+      aria-label="Remove item"
       className="text-ink-500 hover:text-ink-700 absolute -top-2 right-0  transition-colors"
       onClick={props.onClick}
     >

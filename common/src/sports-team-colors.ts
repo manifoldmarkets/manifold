@@ -519,6 +519,24 @@ export function ciede2000(
   )
 }
 
+/**
+ * Luminance that gives text 4.5:1 contrast on the page in each theme, on both
+ * of the page's background shades (canvas-0 and canvas-50).
+ */
+export const LIGHT_PAGE_TEXT_BAND: LuminanceBand = { min: 0, max: 0.16 }
+export const DARK_PAGE_TEXT_BAND: LuminanceBand = { min: 0.28, max: 1 }
+
+/**
+ * A colour as text on the page, for each theme. One colour can't do both: a
+ * navy vanishes on the dark page, a pale gold on the light one.
+ */
+export function pageTextColors(hex: string): { light: string; dark: string } {
+  return {
+    light: fitLuminance(hex, LIGHT_PAGE_TEXT_BAND),
+    dark: fitLuminance(hex, DARK_PAGE_TEXT_BAND),
+  }
+}
+
 /** Black or white text, whichever reads better on `hex`. */
 export function readableTextColor(hex: string): '#000000' | '#FFFFFF' {
   const luminance = relativeLuminance(hex)

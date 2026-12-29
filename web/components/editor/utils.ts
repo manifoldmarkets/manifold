@@ -8,6 +8,7 @@ import {
   GlobalAttributes,
   getSchema,
 } from '@tiptap/react'
+import type { Editor as CoreEditor } from '@tiptap/core'
 import { isEmpty, isPlainObject, omitBy } from 'lodash'
 import { createElement, Fragment, ReactNode } from 'react'
 
@@ -22,6 +23,22 @@ export function insertContent(editor: Editor | null, ...contents: Content[]) {
   }
   // If you're getting an "undefined" error here, make sure the editor has a unique key
   e.run()
+}
+
+/**
+ * Turns a URL at the very end of the text into a link before it is sent. The
+ * editor links a URL once a space follows it, so this adds a space and takes
+ * it away again. At the character limit the editor refuses the space, and
+ * then the last character is the writer's own.
+ */
+export function linkifyEnd(editor: CoreEditor) {
+  editor.commands.focus('end')
+  if (!editor.state.selection.empty) return
+  const docBefore = editor.state.doc
+  editor.commands.insertContent(' ')
+  if (editor.state.doc === docBefore) return
+  const endPos = editor.state.selection.from
+  editor.commands.deleteRange({ from: endPos - 1, to: endPos })
 }
 
 // stricter version of DOMOutputSpec from prosemirror-model  TODO: attrs is optional
@@ -816,6 +833,22 @@ export const cleanStoredDoc = (
     reading.push(inside)
   }
   return cleaned
+}
+
+/** Whether stored content holds a node of this type, at any depth. */
+export const hasNodeType = (stored: unknown, type: string) => {
+  const unread = [stored]
+  while (unread.length) {
+    const node = unread.pop()
+    if (Array.isArray(node)) {
+      for (const child of node) unread.push(child)
+    } else if (isPlainObject(node)) {
+      const { type: nodeType, content } = node as JSONContent
+      if (nodeType === type) return true
+      unread.push(content)
+    }
+  }
+  return false
 }
 
 /**

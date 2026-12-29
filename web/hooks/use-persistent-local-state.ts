@@ -7,8 +7,11 @@ import { useIsClient } from 'web/hooks/use-is-client'
 
 export const usePersistentLocalState = <T>(initialValue: T, key: string) => {
   const isClient = useIsClient()
+  // A function, so that storage is read and parsed on the first render only.
   const [state, setState] = useState<T>(
-    (isClient && safeJsonParse(safeLocalStorage?.getItem(key))) || initialValue
+    () =>
+      (isClient && safeJsonParse(safeLocalStorage?.getItem(key))) ||
+      initialValue
   )
   const [ready, setReady] = useState(false)
   const saveState = useEvent((newState: T | ((prevState: T) => T)) => {

@@ -115,6 +115,8 @@ export function DangerZone(props: {
   const canUnresolve =
     isResolved &&
     !isIndependentMulti &&
+    // The server can't unresolve the rest: polls, bounties and perps.
+    (mechanism === 'cpmm-1' || isMultiCpmm(contract)) &&
     (token === 'CASH'
       ? isAdmin
       : isAdmin || isMod || (isCreator && creatorCanUnresolve))

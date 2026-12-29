@@ -1,4 +1,6 @@
 import { useState, useCallback } from 'react'
+import { clearAPIGetterCache } from 'client-common/hooks/use-api-getter'
+import { removePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { User } from 'common/user'
 import { canTakeLoans } from 'common/loans'
 import { LoansModal } from 'web/components/profile/loans-modal'
@@ -18,6 +20,7 @@ import { useIsMobile } from 'web/hooks/use-is-mobile'
 import { api } from 'web/lib/api/api'
 import { formatMoney } from 'common/util/format'
 import toast from 'react-hot-toast'
+import { useDailyFreeLoan } from 'web/hooks/use-daily-free-loan'
 import { DailyFreeLoanModal } from './daily-free-loan-modal'
 import { VerificationRequiredModal } from 'web/components/modals/verification-required-modal'
 
@@ -36,7 +39,6 @@ export function DailyLoan(props: {
   const [showFreeLoanModal, setShowFreeLoanModal] = useState(false)
   const [showVerificationModal, setShowVerificationModal] = useState(false)
   const [isClaiming, setIsClaiming] = useState(false)
-  const [justClaimed, setJustClaimed] = useState(false)
 
   // Loans are open to unverified users too. Only admin-flagged accounts
   // ('requires_verification') are held back, and for those the verification
@@ -46,9 +48,11 @@ export function DailyLoan(props: {
   // Get free loan availability
   const {
     data: freeLoanData,
-    refresh: refreshFreeLoan,
+    refreshFresh: refreshFreeLoan,
     loading: freeLoanLoading,
-  } = useAPIGetter('get-free-loan-available', { userId: user.id })
+    justClaimed,
+    setJustClaimed,
+  } = useDailyFreeLoan(user.id)
   const canClaimFreeLoan = freeLoanData?.canClaim ?? false
   const freeLoanAmount = freeLoanData?.available ?? 0
 
@@ -68,7 +72,7 @@ export function DailyLoan(props: {
   const isMobile = useIsMobile()
 
   const handleClaimFreeLoan = useCallback(async () => {
-    if (!canClaimFreeLoan || isClaiming) return
+    if (!canClaimFreeLoan || isClaiming || justClaimed) return
 
     setIsClaiming(true)
     setJustClaimed(true) // Immediately show open chest
@@ -87,7 +91,13 @@ export function DailyLoan(props: {
     } finally {
       setIsClaiming(false)
     }
-  }, [canClaimFreeLoan, isClaiming, refreshFreeLoan, refreshPortfolio])
+  }, [
+    canClaimFreeLoan,
+    isClaiming,
+    justClaimed,
+    refreshFreeLoan,
+    refreshPortfolio,
+  ])
 
   const handleChestClick = useCallback(() => {
     // Flagged accounts must clear review before borrowing.
@@ -96,14 +106,23 @@ export function DailyLoan(props: {
       return
     }
 
-    if (canClaimFreeLoan && !isClaiming) {
+    if (canClaimFreeLoan && !isClaiming && !justClaimed) {
       // Golden chest - auto claim
       handleClaimFreeLoan()
     } else {
       // Brown chest - open daily free loan modal
+      // What was owed when it was last open may have been paid back since.
+      clearAPIGetterCache('get-total-loan-amount')
+      removePersistentInMemoryState('get-total-loan-amount')
       setShowFreeLoanModal(true)
     }
-  }, [canClaimFreeLoan, isClaiming, handleClaimFreeLoan, userCanTakeLoans])
+  }, [
+    canClaimFreeLoan,
+    isClaiming,
+    justClaimed,
+    handleClaimFreeLoan,
+    userCanTakeLoans,
+  ])
 
   const createdRecently = user.createdTime > Date.now() - LOAN_CHEST_AGE_MS
   if (createdRecently) {

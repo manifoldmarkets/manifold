@@ -1,5 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { SEO } from 'web/components/SEO'
 import { Page } from 'web/components/layout/page'
 import {
   NewQuestionParams,
@@ -10,7 +11,20 @@ import { useDefinedSearchParams } from 'web/hooks/use-defined-search-params'
 import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
 import { useUser } from 'web/hooks/use-user'
 
-export default function Create() {
+export default function CreatePage() {
+  return (
+    <>
+      <SEO
+        title="Create a market"
+        description="Create your own prediction market."
+        url="/create"
+      />
+      <Create />
+    </>
+  )
+}
+
+function Create() {
   useRedirectIfSignedOut()
 
   const user = useUser()

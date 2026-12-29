@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { formatMoney } from 'common/util/format'
+import { formatMoney, maybePluralize } from 'common/util/format'
 import { Row } from 'web/components/layout/row'
 
 export type UserPosition = {
@@ -142,7 +142,8 @@ export function PositionsHovercard({
               </Row>
               <span className="text-ink-400 text-sm">
                 {formatMoney(numericSummary.orders.total)} pending across{' '}
-                {numericSummary.orders.count} orders
+                {numericSummary.orders.count}{' '}
+                {maybePluralize('order', numericSummary.orders.count)}
               </span>
             </div>
           )}

@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import Link from 'next/link'
-import { ComponentProps, ReactNode } from 'react'
+import { ComponentProps, ReactNode, useMemo, useRef } from 'react'
 
 import {
   contractPath,
@@ -14,7 +14,7 @@ import { MultiBetProps } from 'client-common/lib/bet'
 import { Col } from '../layout/col'
 import { Modal, MODAL_CLASS } from '../layout/modal'
 import { Row } from '../layout/row'
-import { BinaryOutcomes, BuyPanel } from './bet-panel'
+import { BinaryOutcomes, BuyPanel, TicketDraft } from './bet-panel'
 
 // Lives apart from bet-dialog so answer rows can open a ticket: bet-dialog
 // imports AnswerBar from answer-components, so importing back would cycle.
@@ -103,6 +103,15 @@ export function TradeTicket(props: TradeTicketProps) {
     NO: { pseudonymName: 'NO', pseudonymColor: 'red' as const },
   }
 
+  // The panel below starts afresh for each answer. This is what it takes over
+  // when another one is picked: the amount, the side, and Quick or Limit.
+  const panelKey = contract.id + multiProps.answerToBuy.id
+  const draftRef = useRef<TicketDraft>({})
+  const startOutcome = useMemo(
+    () => initialOutcome ?? draftRef.current.outcome ?? 'YES',
+    [panelKey, initialOutcome]
+  )
+
   const initialProb = getAnswerProbability(contract, multiProps.answerToBuy.id)
   // Named sides (e.g. Republican/Democratic) show the chosen side's chance;
   // plain YES/NO shows the YES chance, which buying NO moves down.
@@ -139,7 +148,7 @@ export function TradeTicket(props: TradeTicketProps) {
 
   return (
     <BuyPanel
-      key={contract.id + multiProps.answerToBuy.id}
+      key={panelKey}
       contract={contract}
       multiProps={multiProps}
       onBuySuccess={onBuySuccess}
@@ -147,10 +156,11 @@ export function TradeTicket(props: TradeTicketProps) {
       location={trackingLocation}
       feedReason={feedReason}
       inModal={true}
-      initialOutcome={initialOutcome ?? 'YES'}
+      initialOutcome={startOutcome}
       alwaysShowOutcomeSwitcher
       compact
       pseudonym={pseudonym}
+      draftRef={draftRef}
       className="!m-0 !p-0"
     >
       {(selectedOutcome) => {

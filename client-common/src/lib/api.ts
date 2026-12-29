@@ -24,6 +24,17 @@ export type apiWithoutAuth<P extends APIPath> = (
   options?: BaseApiCallOptions
 ) => Promise<APIResponse<P>>
 
+// Whether an answer can be shown to anyone who asks, by the endpoint's own
+// policy: publicly cached, and no sign-in needed.
+export const isSameForEveryone = (path: APIPath) => {
+  const { authed, preferAuth, cache } = API[path] as {
+    authed: boolean
+    preferAuth?: boolean
+    cache?: string
+  }
+  return !authed && !preferAuth && !!cache?.startsWith('public')
+}
+
 // This is the preferred way of using the api going forward
 export async function apiWithAuth<P extends APIPath>(
   path: P,

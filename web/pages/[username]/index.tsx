@@ -13,6 +13,7 @@ import { isUserLikelySpammer } from 'common/user'
 import { unauthedApi } from 'common/util/api'
 import { buildArray } from 'common/util/array'
 import { removeUndefinedProps } from 'common/util/object'
+import { maybePluralize } from 'common/util/format'
 import { OPEN_SHOWCASE_PICKER_EVENT } from 'web/components/trophies/open-showcase-picker'
 import { ProfileShowcase } from 'web/components/trophies/profile-showcase'
 import { TrophiesTab } from 'web/components/trophies/trophies-tab'
@@ -35,7 +36,10 @@ import { Modal } from 'web/components/layout/modal'
 import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
 import { Spacer } from 'web/components/layout/spacer'
-import { QueryUncontrolledTabs, Tabs } from 'web/components/layout/tabs'
+import {
+  ControlledTabs,
+  QueryUncontrolledTabs,
+} from 'web/components/layout/tabs'
 import { SendMessageButton } from 'web/components/messaging/send-message-button'
 import { BalanceChangeTable } from 'web/components/portfolio/balance-change-table'
 import { PortfolioSummary } from 'web/components/portfolio/portfolio-summary'
@@ -245,16 +249,23 @@ function UserProfile(props: {
   }, [])
 
   useEffect(() => {
+    // This component stays mounted when you go from one profile to another.
+    setFollowsYou(false)
+    let stale = false
     if (currentUser && currentUser.id !== user.id) {
       db.from('user_follows')
         .select('user_id')
         .eq('follow_id', currentUser.id)
         .eq('user_id', user.id)
         .then(({ data }) => {
+          if (stale) return
           setFollowsYou(
             data?.some(({ user_id }) => user_id === user.id) ?? false
           )
         })
+    }
+    return () => {
+      stale = true
     }
   }, [currentUser?.id, user?.id])
 
@@ -560,7 +571,7 @@ function UserProfile(props: {
 
 type FollowsDialogTab = 'following' | 'followers'
 
-function ProfilePublicStats(props: {
+export function ProfilePublicStats(props: {
   user: User
   currentUser: User | undefined | null
   className?: string
@@ -595,7 +606,7 @@ function ProfilePublicStats(props: {
         <span className={clsx('font-semibold')}>
           {followerIds?.length ?? ''}
         </span>{' '}
-        Followers
+        {maybePluralize('Follower', followerIds?.length ?? 0)}
       </TextButton>
 
       {isCurrentUser && <UserLikedContractsButton user={user} />}
@@ -633,7 +644,8 @@ function ProfilePublicStats(props: {
 
       <FollowsDialog
         user={user}
-        defaultTab={followsTab}
+        tab={followsTab}
+        setTab={setFollowsTab}
         followingIds={followingIds}
         followerIds={followerIds}
         isOpen={followsOpen}
@@ -647,18 +659,19 @@ function FollowsDialog(props: {
   user: User
   followingIds: string[] | undefined
   followerIds: string[] | undefined
-  defaultTab: FollowsDialogTab
+  tab: FollowsDialogTab
+  setTab: (tab: FollowsDialogTab) => void
   isOpen: boolean
   setIsOpen: (isOpen: boolean) => void
 }) {
-  const { user, followingIds, followerIds, defaultTab, isOpen, setIsOpen } =
+  const { user, followingIds, followerIds, tab, setTab, isOpen, setIsOpen } =
     props
 
   return (
-    <Modal open={isOpen} setOpen={setIsOpen}>
+    <Modal ariaLabel={user.name} open={isOpen} setOpen={setIsOpen}>
       <Col className="bg-canvas-0 max-h-[90vh] rounded pt-6">
         <div className="px-6 pb-1 text-center text-xl">{user.name}</div>
-        <Tabs
+        <ControlledTabs
           className="mx-6"
           tabs={[
             {
@@ -670,7 +683,8 @@ function FollowsDialog(props: {
               content: <FollowList userIds={followerIds} />,
             },
           ]}
-          defaultIndex={defaultTab === 'following' ? 0 : 1}
+          activeIndex={tab === 'following' ? 0 : 1}
+          onClick={(_, i) => setTab(i === 0 ? 'following' : 'followers')}
         />
       </Col>
     </Modal>

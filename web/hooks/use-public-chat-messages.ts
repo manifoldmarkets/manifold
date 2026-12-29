@@ -12,7 +12,7 @@ export function usePublicChat(channelId: string, limit: number) {
 
   const [newestId, setNewestId] = usePersistentLocalState<number | undefined>(
     undefined,
-    `public-chat-newest-id`
+    `public-chat-newest-id-${channelId}`
   )
 
   const fetchMessages = async () => {

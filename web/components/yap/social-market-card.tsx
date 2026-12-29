@@ -11,8 +11,10 @@ import {
   getBinaryProbPercent,
   isMultiCpmm,
   PollContract,
+  renderResolution,
   StonkContract,
 } from 'common/contract'
+import { getProbability } from 'common/calculate'
 import { TRADE_TERM } from 'common/envs/constants'
 import { useLiveContractWithStatus } from 'web/hooks/use-contract'
 import { useUser } from 'web/hooks/use-user'
@@ -108,8 +110,21 @@ function SocialMarketFrame(props: { market: Contract; children?: ReactNode }) {
   )
 }
 
+// A pick-one market's resolution is the id of the winning answer, and the
+// post's copy of the market has no answers to look its name up in.
+const getResolvedLabel = (market: Contract) => {
+  if (market.resolution === 'CANCEL') return 'N/A'
+  if (market.outcomeType === 'BINARY' && market.resolution)
+    return renderResolution(
+      market.resolution,
+      market.resolutionProbability ?? getProbability(market)
+    )
+  return 'Resolved'
+}
+
 function SocialMarketSummary(props: { market: Contract }) {
   const { market } = props
+  const resolvedLabel = market.isResolved ? getResolvedLabel(market) : undefined
   return (
     <>
       <span className="min-w-0 flex-1">
@@ -130,11 +145,11 @@ function SocialMarketSummary(props: { market: Contract }) {
         </span>
       </span>
       <span className="bg-primary-500/10 text-primary-700 shrink-0 rounded-md px-2 py-1 text-sm font-semibold tabular-nums">
-        {market.isResolved && market.resolution && (
+        {resolvedLabel && resolvedLabel !== 'Resolved' && (
           <span className="sr-only">Resolved: </span>
         )}
-        {market.isResolved
-          ? market.resolution ?? 'Resolved'
+        {resolvedLabel
+          ? resolvedLabel
           : market.outcomeType === 'BINARY'
           ? getBinaryProbPercent(market)
           : 'View market'}

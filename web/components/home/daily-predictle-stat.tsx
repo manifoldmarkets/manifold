@@ -6,15 +6,11 @@ import { track } from 'web/lib/service/analytics'
 import { Col } from '../layout/col'
 import { safeLocalStorage } from 'web/lib/util/local'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
+import {
+  getTodayDateStringPT,
+  usePredictlePuzzle,
+} from 'web/hooks/use-predictle-puzzle'
 import { useUser } from 'web/hooks/use-user'
-
-// Get today's date string in Pacific Time (matches predictle page logic)
-function getTodayDateStringPT(): string {
-  const now = new Date()
-  return now.toLocaleDateString('en-CA', {
-    timeZone: 'America/Los_Angeles',
-  })
-}
 
 export const DailyPredictleStat = (props: { className?: string }) => {
   const { className } = props
@@ -27,11 +23,8 @@ export const DailyPredictleStat = (props: { className?: string }) => {
   } | null>(null)
 
   // Fetch puzzle number for today
-  const { data: predictleData, loading: predictleLoading } = useAPIGetter(
-    'get-predictle-markets',
-    {}
-  )
-  const puzzleNumber = predictleData?.puzzleNumber
+  const { puzzle, loading: predictleLoading } = usePredictlePuzzle()
+  const puzzleNumber = puzzle?.puzzleNumber
 
   // Fetch server result for logged-in users (only shows completed games)
   const { data: serverResult, loading: serverLoading } = useAPIGetter(

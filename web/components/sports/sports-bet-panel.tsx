@@ -55,6 +55,7 @@ function useSportsContract(contractId: string | undefined) {
 function SportsLoadError(props: { onClose: () => void }) {
   return (
     <Modal
+      ariaLabel="Couldn't load this market"
       open
       setOpen={(open) => {
         if (!open) props.onClose()

@@ -44,7 +44,7 @@ export function GIFModal(props: {
   }, [term, open])
 
   return (
-    <Modal open={open} setOpen={setOpen}>
+    <Modal ariaLabel="Add GIF" open={open} setOpen={setOpen}>
       <Col className={clsx(MODAL_CLASS)}>
         <Input
           value={term}

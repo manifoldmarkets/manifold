@@ -7,7 +7,12 @@ import {
   contractPath,
   dayProbChange,
 } from 'common/contract'
-import { getMaxSharesOutcome } from 'common/contract-metric'
+import {
+  ContractMetric,
+  getMaxSharesOutcome,
+  getMostToWin,
+  isSummary,
+} from 'common/contract-metric'
 import {
   ENV_CONFIG,
   SPICE_MARKET_TOOLTIP,
@@ -27,7 +32,7 @@ import { removeEmojis } from 'common/util/string'
 import Link from 'next/link'
 import { FaArrowDown, FaArrowUp } from 'react-icons/fa6'
 import { useLiveContract } from 'web/hooks/use-contract'
-import { useSavedContractMetrics } from 'web/hooks/use-saved-contract-metrics'
+import { useAllSavedContractMetrics } from 'web/hooks/use-saved-contract-metrics'
 import { useUser } from 'web/hooks/use-user'
 import { track } from 'web/lib/service/analytics'
 import { SpiceCoin } from 'web/public/custom-components/spiceCoin'
@@ -144,11 +149,12 @@ export function ContractsTable(props: {
 
 function PositionRow(props: {
   contract: Contract
-  savedMetric: NonNullable<ReturnType<typeof useSavedContractMetrics>>
+  savedMetric: ContractMetric
+  mostToWin: number
   columns: ColumnFormat[]
 }) {
-  const { contract, savedMetric, columns } = props
-  const { payout, totalShares = {}, profit, from } = savedMetric
+  const { contract, savedMetric, mostToWin, columns } = props
+  const { payout, profit, from } = savedMetric
   const dayChange = from?.day.profit ?? 0
   const maxSharesOutcome = getMaxSharesOutcome(savedMetric)
   return (
@@ -166,9 +172,7 @@ function PositionRow(props: {
         </Col>
         <Col className="col-span-1">
           <span className="">
-            {maxSharesOutcome
-              ? formatMoney(totalShares[maxSharesOutcome] ?? 0)
-              : 0}{' '}
+            {maxSharesOutcome ? formatMoney(mostToWin) : 0}{' '}
             {maxSharesOutcome && contract.mechanism === 'cpmm-1' && (
               <span>{maxSharesOutcome}</span>
             )}
@@ -219,21 +223,6 @@ export function ContractRow(props: {
     trackingPostfix,
     compactMobile,
   } = props
-
-  const savedMetric = useSavedContractMetrics(contract)
-  const maxSharesOutcome = getMaxSharesOutcome(savedMetric)
-  const columnsComponent = (
-    <Row className="items-center justify-end">
-      {columns.map((column) => (
-        <div
-          key={contract.id + column.header + '-mobile'}
-          className={clsx(faded && 'text-ink-500', 'flex', column.width)}
-        >
-          {column.content({ contract })}
-        </div>
-      ))}
-    </Row>
-  )
 
   return (
     <Col className=" w-full sm:mb-0.5">
@@ -310,8 +299,8 @@ export function ContractRow(props: {
                     className={clsx(
                       'mx-1 inline-flex items-center rounded-full px-1 align-middle text-xs',
                       answer.probChanges.day > 0
-                        ? 'bg-teal-600/10 text-teal-600'
-                        : 'text-scarlet-500 bg-scarlet-500/10'
+                        ? 'bg-teal-600/10 text-teal-700'
+                        : 'text-scarlet-700 bg-scarlet-500/10'
                     )}
                   >
                     {answer.probChanges.day > 0 ? (
@@ -332,51 +321,76 @@ export function ContractRow(props: {
         )}
       </Link>
 
-      {showPosition && savedMetric ? (
-        <>
-          {/* Mobile view combines value, profit, and action columns in a single row */}
-          <Row className="border-ink-300 block items-center justify-between pb-2 pl-2 pt-1 sm:hidden">
-            {/* Left Side: Value & Profit */}
-            <Row className="text-ink-700 items-center gap-2 text-right">
-              <Col className="w-20 shrink-0 ">
-                {formatMoney(savedMetric.payout)}
-              </Col>
-              <Col className="w-24 shrink-0 ">
-                <span className="">
-                  {maxSharesOutcome
-                    ? formatMoney(
-                        savedMetric.totalShares[maxSharesOutcome] ?? 0
-                      )
-                    : 0}{' '}
-                  {maxSharesOutcome && contract.mechanism === 'cpmm-1' && (
-                    <>
-                      <span className="sm:hidden">
-                        {maxSharesOutcome.slice(0, 1)}
-                      </span>
-                      <span className="hidden sm:inline">
-                        {maxSharesOutcome}
-                      </span>
-                    </>
-                  )}
-                </span>
-              </Col>
-            </Row>
-
-            {/* Mobile Action Columns */}
-            {columnsComponent}
-          </Row>
-
-          {/* Desktop View: position row  */}
-          <Col className={clsx('hidden sm:block')}>
-            <PositionRow
-              contract={contract}
-              savedMetric={savedMetric!}
-              columns={columns}
-            />
-          </Col>
-        </>
-      ) : null}
+      {showPosition && (
+        <SavedPosition contract={contract} columns={columns} faded={faded} />
+      )}
     </Col>
+  )
+}
+
+// A component of its own because reading the position costs a request and a
+// subscription per market, and most lists don't show it.
+function SavedPosition(props: {
+  contract: Contract
+  columns: ColumnFormat[]
+  faded?: boolean
+}) {
+  const { contract, columns, faded } = props
+  const metrics = useAllSavedContractMetrics(contract)
+  const savedMetric = metrics?.find(isSummary)
+  if (!metrics || !savedMetric) return null
+  const mostToWin = getMostToWin(contract, metrics)
+  const maxSharesOutcome = getMaxSharesOutcome(savedMetric)
+
+  return (
+    <>
+      {/* Mobile view combines value, profit, and action columns in a single row */}
+      <Row className="border-ink-300 block items-center justify-between pb-2 pl-2 pt-1 sm:hidden">
+        {/* Left Side: Value & Profit */}
+        <Row className="text-ink-700 items-center gap-2 text-right">
+          <Col className="w-20 shrink-0 ">
+            {formatMoney(savedMetric.payout)}
+          </Col>
+          <Col className="w-24 shrink-0 ">
+            <span className="">
+              {maxSharesOutcome ? formatMoney(mostToWin) : 0}{' '}
+              {maxSharesOutcome && contract.mechanism === 'cpmm-1' && (
+                <>
+                  <span className="sm:hidden">
+                    {maxSharesOutcome.slice(0, 1)}
+                  </span>
+                  <span className="hidden sm:inline">{maxSharesOutcome}</span>
+                </>
+              )}
+            </span>
+          </Col>
+        </Row>
+
+        {/* Mobile Action Columns */}
+        <Row className="items-center justify-end">
+          {columns.map((column) => (
+            <div
+              key={contract.id + column.header + '-mobile'}
+              className={clsx(faded && 'text-ink-500', 'flex', column.width)}
+            >
+              {/* Not a plain call: it may use hooks, and the first render stops
+              above. */}
+              <column.content contract={contract} />
+            </div>
+          ))}
+        </Row>
+      </Row>
+
+      {/* Desktop View: position row  */}
+      <Col className={clsx('hidden sm:block')}>
+        <PositionRow
+          contract={contract}
+          savedMetric={savedMetric}
+          mostToWin={mostToWin}
+          columns={columns}
+        />
+      </Col>
+    </>
   )
 }
 
@@ -384,12 +398,12 @@ export function LoadingContractRow() {
   return (
     <div className="border-ink-200 flex w-full animate-pulse border-b p-2 last:border-none sm:rounded-md sm:border-none">
       <div className="flex w-full flex-col justify-between gap-1 sm:flex-row sm:gap-4">
-        <Row className={clsx('sm:w-[calc(100%-12rem] w-full gap-2 sm:gap-4')}>
-          <div className="h-6 w-6 rounded-full bg-gray-500" />
-          <div className="h-5 grow rounded-full bg-gray-500" />
+        <Row className="w-full gap-2 sm:w-[calc(100%-12rem)] sm:gap-4">
+          <div className="bg-ink-200 h-6 w-6 rounded-full" />
+          <div className="bg-ink-200 h-5 grow rounded-full" />
         </Row>
         <div className="self-end sm:self-start">
-          <div className="h-5 w-[175px] rounded-full bg-gray-500" />
+          <div className="bg-ink-200 h-5 w-[175px] rounded-full" />
         </div>
       </div>
     </div>
@@ -433,8 +447,8 @@ export function ContractStatusLabel(props: {
                 className={clsx(
                   ' mx-1 mb-0.5 inline-flex items-center rounded-full px-1 align-middle text-xs',
                   contract.probChanges.day > 0
-                    ? 'bg-teal-600/10 text-teal-600'
-                    : 'text-scarlet-500 bg-scarlet-500/10'
+                    ? 'bg-teal-600/10 text-teal-700'
+                    : 'text-scarlet-700 bg-scarlet-500/10'
                 )}
               >
                 {contract.probChanges.day > 0 ? (
@@ -518,7 +532,9 @@ export function ContractStatusLabel(props: {
       )
     }
     case 'POLL': {
-      return <span className="text-fuchsia-500/70">POLL</span>
+      return (
+        <span className="text-fuchsia-700 dark:text-fuchsia-400">POLL</span>
+      )
     }
     case 'PERP': {
       const price = Number(contract.oraclePrice)

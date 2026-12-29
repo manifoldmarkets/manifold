@@ -61,6 +61,7 @@ const VoteButton = (props: { contract: Contract }) => {
         </Button>
         {open && (
           <Modal
+            ariaLabel={`Vote on ${props.contract.question}`}
             open={open}
             setOpen={setOpen}
             size="md"
@@ -164,7 +165,7 @@ export function ResolveButton(props: { contract: Contract }) {
     (contract.outcomeType === 'PSEUDO_NUMERIC' ||
       contract.outcomeType === 'BINARY' ||
       contract.outcomeType === 'QUADRATIC_FUNDING' ||
-      contract.outcomeType === 'MULTIPLE_CHOICE')
+      isMultiCpmm(contract))
   ) {
     return (
       <>
@@ -181,6 +182,7 @@ export function ResolveButton(props: { contract: Contract }) {
         </Button>
         {open && (
           <Modal
+            ariaLabel={`Resolve ${contract.question}`}
             open={open}
             setOpen={setOpen}
             className={MODAL_CLASS}
@@ -213,15 +215,15 @@ export function SmallResolutionPanel(props: {
       onClose={() => setOpen(false)}
       inModal
     />
-  ) : outcomeType === 'MULTIPLE_CHOICE' && !contract.shouldAnswersSumToOne ? (
+  ) : isMultiCpmm(contract) && !contract.shouldAnswersSumToOne ? (
     <IndependentAnswersResolvePanel
-      contract={contract as CPMMMultiContract}
+      contract={contract}
       onClose={() => setOpen(false)}
       show={true}
     />
-  ) : outcomeType === 'MULTIPLE_CHOICE' ? (
+  ) : isMultiCpmm(contract) ? (
     <AnswersResolvePanel
-      contract={contract as CPMMMultiContract}
+      contract={contract}
       onClose={() => setOpen(false)}
       inModal
     />

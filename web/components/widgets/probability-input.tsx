@@ -43,6 +43,9 @@ export function ProbabilitySlider(props: {
       step={1}
       disabled={disabled}
       fillToRight={outcome === 'NO'}
+      ariaLabel="Probability"
+      // The slider's own value is an index into PROBABILITY_SLIDER_VALUES.
+      ariaValueText={`${sliderIndexToProb(probToSliderIndex(prob ?? 0))}%`}
     />
   )
 }

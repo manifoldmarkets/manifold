@@ -20,10 +20,15 @@ export function DailyFreeLoanModal(props: {
   const { data: freeLoanData } = useAPIGetter('get-free-loan-available', {
     userId: user.id,
   })
+  // What is owed on margin loans, with interest. Most people have none.
+  const { data: marginOwedData } = useAPIGetter(
+    'get-total-loan-amount',
+    freeLoanData?.currentMarginLoan ? {} : undefined
+  )
 
   if (!freeLoanData) {
     return (
-      <Modal open={isOpen} setOpen={setOpen}>
+      <Modal ariaLabel="Daily Loan" open={isOpen} setOpen={setOpen}>
         <Col className="bg-canvas-0 items-center justify-center rounded-md p-8">
           <LoadingIndicator />
         </Col>
@@ -35,7 +40,11 @@ export function DailyFreeLoanModal(props: {
   const freeLoanAvailable = freeLoanData.available
   const currentFreeLoan = freeLoanData.currentFreeLoan ?? 0
   const currentMarginLoan = freeLoanData.currentMarginLoan ?? 0
-  const totalLoan = freeLoanData.totalLoan ?? 0
+  // For showing only: the max counts loans without interest.
+  const marginOwed = currentMarginLoan
+    ? Math.max(currentMarginLoan, marginOwedData?.totalOwed ?? 0)
+    : 0
+  const totalOwed = currentFreeLoan + marginOwed
   const todaysClaim = freeLoanData.todaysFreeLoan ?? 0
 
   // Determine the reason for ineligibility
@@ -130,15 +139,16 @@ export function DailyFreeLoanModal(props: {
                 TOTAL LOAN
               </span>
               <span className="text-xl font-bold text-blue-700 dark:text-blue-300">
-                {formatMoney(totalLoan)}
+                {formatMoney(totalOwed)}
               </span>
             </Col>
           </Row>
           <p className="text-ink-500 mt-2 text-center text-xs">
-            {totalLoan > 0 && (
+            {totalOwed > 0 && (
               <>
                 Free: {formatMoney(currentFreeLoan)} • Margin:{' '}
-                {formatMoney(currentMarginLoan)} •{' '}
+                {formatMoney(marginOwed)}
+                {marginOwed > currentMarginLoan && ' incl. interest'} •{' '}
               </>
             )}
             Max: {formatMoney(freeLoanData.maxLoan)}

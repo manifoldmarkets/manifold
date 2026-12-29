@@ -44,6 +44,14 @@ export const getCookiesFromString = (cookiesStr: string) => {
   }
 }
 
-export const getCookie = (cookie: string) => {
-  return getCookiesFromString(document.cookie)[cookie]
+export const getCookie = (cookie: string): string | undefined => {
+  let cookies: string
+  try {
+    cookies = document.cookie
+  } catch {
+    // Using cookies throws in an iframe sandboxed without allow-same-origin,
+    // and an embedded market can be in one.
+    return undefined
+  }
+  return getCookiesFromString(cookies)[cookie]
 }

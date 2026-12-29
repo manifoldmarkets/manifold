@@ -9,7 +9,8 @@ import { usePersistentInMemoryState } from './use-persistent-in-memory-state'
 
 export function useBetsOnce(
   api: (params: APIParams<'bets'>) => Promise<APIResponse<'bets'>>,
-  options: APIParams<'bets'>
+  options: APIParams<'bets'>,
+  enabled = true
 ) {
   const [bets, setBets] = usePersistentInMemoryState<Bet[] | undefined>(
     undefined,
@@ -21,12 +22,13 @@ export function useBetsOnce(
   const latestRequest = useRef(0)
   useEffectCheckEquality(() => {
     const requestId = ++latestRequest.current
+    if (!enabled) return
     api(options ?? {}).then((bets) => {
       if (requestId === latestRequest.current) setBets(bets)
     })
-  }, [options])
+  }, [options, enabled])
 
-  return bets
+  return enabled ? bets : undefined
 }
 
 export const useContractBets = (

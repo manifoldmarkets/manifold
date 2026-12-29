@@ -83,7 +83,9 @@ export function MinimalistTabs(props: TabProps & { activeIndex: number }) {
   hasRenderedIndexRef.current.add(activeIndex)
 
   const focusTab = (index: number) => {
-    requestAnimationFrame(() => tabRefs.current[index]?.focus())
+    requestAnimationFrame(() =>
+      tabRefs.current[index]?.focus({ preventScroll: true })
+    )
   }
 
   return (
@@ -92,6 +94,7 @@ export function MinimalistTabs(props: TabProps & { activeIndex: number }) {
         role="tablist"
         className={clsx('border-ink-200 border-b pb-1', className)}
         aria-label="Tabs"
+        revealActiveKey={String(activeIndex)}
       >
         {tabs.map((tab, i) => (
           <button
@@ -185,7 +188,9 @@ export function ControlledTabs(props: TabProps & { activeIndex: number }) {
   hasRenderedIndexRef.current.add(activeIndex)
 
   const focusTab = (index: number) => {
-    requestAnimationFrame(() => tabRefs.current[index]?.focus())
+    requestAnimationFrame(() =>
+      tabRefs.current[index]?.focus({ preventScroll: true })
+    )
   }
 
   return (
@@ -195,6 +200,7 @@ export function ControlledTabs(props: TabProps & { activeIndex: number }) {
         className={clsx('border-ink-200 border-b', className)}
         labelsParentClassName={labelsParentClassName}
         aria-label="Tabs"
+        revealActiveKey={String(activeIndex)}
       >
         {tabs.map((tab, i) => (
           <button

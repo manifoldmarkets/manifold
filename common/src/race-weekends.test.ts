@@ -5,6 +5,7 @@ import {
   ChampionshipCandidate,
   driverCode,
   findRaceRelatedMarkets,
+  formatDriverPrice,
   pickRaceChampionships,
   raceDisplayName,
   raceHeart,
@@ -837,6 +838,20 @@ describe("the featured weekend's driver board", () => {
     expect(rows[0]).toMatchObject({ code: 'RUS' })
     expect(rows[0].cells.win).toMatchObject({ won: true, closed: true })
     expect(rows[1].cells.win?.won).toBe(false)
+  })
+})
+
+describe("a driver's price", () => {
+  it('never calls a race that is still open certain', () => {
+    expect([0.004, 0.31, 0.996].map(formatDriverPrice)).toEqual([
+      '<1%',
+      '31%',
+      '>99%',
+    ])
+  })
+
+  it('shows 0% for a driver who lost', () => {
+    expect(formatDriverPrice(0)).toBe('0%')
   })
 })
 

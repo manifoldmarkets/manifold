@@ -1,6 +1,7 @@
 import { XIcon } from '@heroicons/react/outline'
 import { getPerpTicker } from 'common/perps/ticker'
 import { User } from 'common/user'
+import { maybePluralize } from 'common/util/format'
 import Link from 'next/link'
 import { memo, useEffect, useState } from 'react'
 import { TextButton } from 'web/components/buttons/text-button'
@@ -54,9 +55,10 @@ export const UserLikedContractsButton = memo(
           )}
           className={className}
         >
-          <span className="font-semibold">{likedContentCount}</span> Likes
+          <span className="font-semibold">{likedContentCount}</span>{' '}
+          {maybePluralize('Like', likedContentCount)}
         </TextButton>
-        <Modal open={isOpen} setOpen={setIsOpen} size={'lg'}>
+        <Modal ariaLabel="Likes" open={isOpen} setOpen={setIsOpen} size={'lg'}>
           <Col className="bg-canvas-0 rounded p-6">
             <Row className={'mb-4 ml-2 items-center justify-between gap-4 '}>
               <span className={'text-xl'}>Likes</span>
@@ -91,16 +93,20 @@ export const UserLikedContractsButton = memo(
                       {contract.question}
                     </Link>
                   </Col>
-                  <XIcon
-                    className="ml-2 h-5 w-5 shrink-0 cursor-pointer"
+                  <button
+                    type="button"
+                    aria-label={`Unlike ${contract.question}`}
+                    className="ml-2 shrink-0"
                     onClick={() => {
                       unreact(contract.id, 'contract', 'like')
-                      setLikedContent(
-                        filteredLikedContent.filter((c) => c.id !== contract.id)
+                      setLikedContent((liked) =>
+                        liked?.filter((c) => c.id !== contract.id)
                       )
                       setLikedContentCount(likedContentCount - 1)
                     }}
-                  />
+                  >
+                    <XIcon className="h-5 w-5" aria-hidden="true" />
+                  </button>
                 </Row>
               ))}
             </Col>

@@ -24,7 +24,6 @@ import {
 } from 'common/leagues'
 import { toLabel } from 'common/util/adjective-animal'
 import { formatMoney } from 'common/util/format'
-import { DAY_MS } from 'common/util/time'
 import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
@@ -63,11 +62,13 @@ export async function getStaticProps(props: {
         ? parseInt(seasonParam)
         : undefined
 
-    const currentSeasonInfo = await api('get-season-info', {})
-    const seasonInfo = await api('get-season-info', season ? { season } : {})
+    const [currentSeasonInfo, seasonInfo] = await Promise.all([
+      api('get-season-info', {}),
+      season ? api('get-season-info', { season }) : undefined,
+    ])
     return {
       props: {
-        initialSeasonInfo: seasonInfo,
+        initialSeasonInfo: seasonInfo ?? currentSeasonInfo,
         currentSeasonInfo,
       },
       revalidate: 60,
@@ -204,10 +205,9 @@ export default function Leagues(props: LeaguesProps) {
 
   const seasonStatus = seasonInfo?.status
   const countdownEnd = getSeasonCountdownEnd(season)
-  const { approxEnd: seasonEnd } = getApproximateSeasonDates(season)
+  const { approxEnd: randomPeriodEnd } = getApproximateSeasonDates(season)
   const closingPeriod =
-    seasonStatus === 'active' && seasonEnd.getTime() < Date.now() + DAY_MS
-  const randomPeriodEnd = new Date(countdownEnd.getTime() + DAY_MS)
+    seasonStatus === 'active' && countdownEnd.getTime() < Date.now()
 
   const userRow = seasonRows.find((row) => row.user_id === user?.id)
   const userDivision = userRow?.division
@@ -278,7 +278,7 @@ export default function Leagues(props: LeaguesProps) {
                 </span>
               ) : seasonStatus === 'complete' ? (
                 <span className="text-ink-600 text-sm">
-                  Ended {formatTime(seasonEnd)}
+                  Ended {formatTime(seasonInfo?.endTime ?? randomPeriodEnd)}
                 </span>
               ) : (
                 <span className="text-ink-600 text-sm">
@@ -322,6 +322,8 @@ export default function Leagues(props: LeaguesProps) {
                 fadeEdges={!isMobile}
                 showArrowsOnHover={!isMobile}
                 labelsParentClassName="-mb-px gap-1"
+                // Your division too: its "You" label changes the tab's width.
+                revealActiveKey={`${division}-${userDivision}`}
               >
                 {divisions.map((div) => {
                   const isSelected = div === division
@@ -330,6 +332,7 @@ export default function Leagues(props: LeaguesProps) {
                     <button
                       key={div}
                       onClick={() => onSetDivision(div)}
+                      aria-current={isSelected ? 'page' : undefined}
                       className={clsx(
                         'flex shrink-0 items-center gap-2 border-b-2 px-4 py-2 text-sm font-medium transition-colors',
                         isSelected
@@ -457,6 +460,10 @@ function UserLeagueStatus(props: {
     DIVISION_CARD_STYLES[division] ?? DIVISION_CARD_STYLES[1]
 
   const getZone = () => {
+    // Bronze needs 100 mana earned to promote, whatever the rank. Same rule as
+    // getDivisionChange, which decides the real promotions.
+    if (division === 1 && mana_earned < 100)
+      return { label: `Remaining in ${currentDivision}`, color: 'text-ink-500' }
     if (rank <= doublePromotion && nextNextDivision)
       return {
         label: `Promoting to ${nextNextDivision}`,

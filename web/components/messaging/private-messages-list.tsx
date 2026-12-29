@@ -59,7 +59,7 @@ function ChatItem({
       className={clsx(
         'group relative rounded-xl p-3 transition-all duration-150',
         isUnseen
-          ? 'bg-primary-50 dark:bg-primary-900/15 hover:bg-primary-100 dark:hover:bg-primary-900/25'
+          ? 'bg-primary-50 hover:bg-primary-100'
           : 'hover:bg-canvas-50 dark:hover:bg-canvas-50/50'
       )}
     >
@@ -117,7 +117,7 @@ function ChatItem({
               className={clsx(
                 'flex-shrink-0 text-xs',
                 isUnseen
-                  ? 'text-primary-600 dark:text-primary-400 font-medium'
+                  ? 'text-primary-600 font-medium'
                   : 'text-ink-400 dark:text-ink-500'
               )}
             >
@@ -129,9 +129,7 @@ function ChatItem({
             <span
               className={clsx(
                 'line-clamp-1 text-sm',
-                isUnseen
-                  ? 'text-ink-700 dark:text-ink-400'
-                  : 'text-ink-500 dark:text-ink-500'
+                isUnseen ? 'text-ink-700' : 'text-ink-500 dark:text-ink-500'
               )}
             >
               {chat && (
@@ -195,7 +193,7 @@ export function PrivateMessagesList() {
             <span>
               {channels.length} conversation{channels.length !== 1 && 's'}
               {unseenChannelIds.size > 0 && (
-                <span className="text-primary-600 dark:text-primary-400 ml-1">
+                <span className="text-primary-600 ml-1">
                   · {unseenChannelIds.size} unread
                 </span>
               )}

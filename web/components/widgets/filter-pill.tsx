@@ -48,7 +48,7 @@ export function FilterPill(props: {
         type="button"
         aria-pressed={state !== 'off'}
         className={clsx(
-          'flex h-6 cursor-pointer select-none flex-row items-center gap-1 whitespace-nowrap rounded-full px-2 text-sm outline-none transition-colors',
+          'flex h-6 cursor-pointer select-none flex-row items-center gap-1 whitespace-nowrap rounded-full px-2 text-sm transition-colors',
           state === 'include'
             ? 'bg-primary-500 hover:bg-primary-600 focus-visible:bg-primary-600 text-white'
             : state === 'exclude'

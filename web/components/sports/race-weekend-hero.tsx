@@ -11,6 +11,7 @@ import {
   DriverBoardCell,
   DriverBoardMarket,
   DriverBoardRow,
+  formatDriverPrice,
   raceDisplayName,
   RaceSessionEvent,
   raceSessionEvent,
@@ -514,8 +515,6 @@ function DriverBadge(props: { row: DriverBoardRow; size: 'sm' | 'lg' }) {
   )
 }
 
-const pct = (p: number) => `${Math.round(p * 100)}%`
-
 /**
  * The front of the grid: pole's six favourites in grid order, in painted grid
  * boxes on the asphalt (dark in either theme, like the real thing).
@@ -540,7 +539,9 @@ function StartingGrid(props: {
                 disabled={cell.closed}
                 onClick={() => onBet(marketId, cell.answerId)}
                 aria-label={`${row.name}: ${
-                  cell.won ? 'took pole' : `${pct(cell.prob)} chance of pole`
+                  cell.won
+                    ? 'took pole'
+                    : `${formatDriverPrice(cell.prob)} chance of pole`
                 }`}
                 className={clsx(
                   // Two lines, so a box as narrow as a 320px phone's still
@@ -560,7 +561,7 @@ function StartingGrid(props: {
                     )}
                   </span>
                   <span className="shrink-0 text-sm font-black tabular-nums text-teal-300 group-hover:text-white">
-                    {cell.won ? '✓' : pct(cell.prob)}
+                    {cell.won ? '✓' : formatDriverPrice(cell.prob)}
                   </span>
                 </span>
                 <span className="flex min-w-0 items-center gap-1.5">
@@ -690,7 +691,7 @@ function PodiumStand(props: {
                     ? mode === 'podium'
                       ? 'on the podium'
                       : 'won'
-                    : `${pct(cell.prob)} chance to ${
+                    : `${formatDriverPrice(cell.prob)} chance to ${
                         mode === 'podium' ? 'finish top three' : 'win'
                       }`
                 }`}
@@ -714,7 +715,7 @@ function PodiumStand(props: {
                       : 'bg-canvas-0 group-disabled:group-hover:bg-canvas-0 text-teal-700 group-hover:bg-teal-500 group-hover:text-white group-disabled:group-hover:text-teal-700'
                   )}
                 >
-                  {cell.won ? '✓' : pct(cell.prob)}
+                  {cell.won ? '✓' : formatDriverPrice(cell.prob)}
                 </span>
               </button>
               <div
@@ -902,7 +903,9 @@ function TowerPrice(props: {
       type="button"
       disabled={cell.closed}
       onClick={() => onBet(cell.answerId)}
-      aria-label={`${label}: ${cell.won ? 'won' : pct(cell.prob)}`}
+      aria-label={`${label}: ${
+        cell.won ? 'won' : formatDriverPrice(cell.prob)
+      }`}
       className={clsx(
         'focus-visible:ring-primary-500 h-8 w-full rounded-md text-xs font-bold tabular-nums transition-colors focus-visible:ring-2',
         flash === 'up' && '!bg-teal-500/40 !text-teal-700',
@@ -910,12 +913,17 @@ function TowerPrice(props: {
         cell.won
           ? 'bg-teal-500 text-white'
           : primary
-          ? 'bg-teal-500/15 text-teal-700 hover:bg-teal-500 hover:text-white'
-          : 'bg-canvas-50 text-ink-600 border-ink-200 border hover:bg-teal-500/20 hover:text-teal-700',
-        cell.closed && !cell.won && 'cursor-default opacity-60'
+          ? 'bg-teal-500/[0.15] text-teal-700'
+          : 'bg-canvas-50 text-ink-600 border-ink-200 border',
+        !cell.won &&
+          (cell.closed
+            ? 'cursor-default opacity-60'
+            : primary
+            ? 'hover:bg-teal-500 hover:text-white'
+            : 'hover:bg-teal-500/20 hover:text-teal-700')
       )}
     >
-      {cell.won ? '✓' : pct(cell.prob)}
+      {cell.won ? '✓' : formatDriverPrice(cell.prob)}
     </button>
   )
 }

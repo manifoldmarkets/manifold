@@ -8,12 +8,13 @@ import {
 } from '@hello-pangea/dnd'
 import clsx from 'clsx'
 
+import { Button } from 'web/components/buttons/button'
 import { Page } from 'web/components/layout/page'
 import { SEO } from 'web/components/SEO'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
-import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
+import { usePredictlePuzzle } from 'web/hooks/use-predictle-puzzle'
 import { contractPath } from 'common/contract'
 import { referralQuery } from 'common/util/share'
 import Link from 'next/link'
@@ -359,8 +360,14 @@ function PredicteGame(props: {
     setOrderedMarkets(newOrder)
   }
 
+  // Guessing the same order again could only waste a guess, on a double press
+  // for one.
+  const isSameAsLastGuess =
+    gameState.attempts.length > 0 &&
+    orderedMarkets.every((m, i) => m.id === markets[i]?.id)
+
   const handleSubmit = () => {
-    if (gameState.completed) return
+    if (gameState.completed || isSameAsLastGuess) return
 
     // Calculate feedback for each market
     const feedback: { marketId: string; feedback: Feedback[] }[] =
@@ -546,15 +553,17 @@ function PredicteGame(props: {
       {!gameState.completed ? (
         <button
           onClick={handleSubmit}
-          disabled={attemptNumber >= 4}
+          disabled={attemptNumber >= 4 || isSameAsLastGuess}
           className={clsx(
             'relative w-full overflow-hidden rounded-xl py-4 text-lg font-bold text-white shadow-lg transition-all',
-            attemptNumber >= 4
-              ? 'cursor-not-allowed bg-gray-400 dark:bg-slate-600'
+            attemptNumber >= 4 || isSameAsLastGuess
+              ? 'cursor-not-allowed bg-gray-500 dark:bg-slate-600'
               : 'bg-gradient-to-r from-violet-600 via-fuchsia-500 to-pink-500 shadow-fuchsia-200 hover:scale-[1.02] hover:shadow-xl hover:shadow-fuchsia-200 active:scale-[0.98] dark:shadow-fuchsia-500/30 dark:hover:shadow-fuchsia-500/40'
           )}
         >
-          <span className="relative z-10">Submit Guess</span>
+          <span className="relative z-10">
+            {isSameAsLastGuess ? 'Move a card to guess again' : 'Submit Guess'}
+          </span>
         </button>
       ) : (
         <Col className="gap-3">
@@ -597,7 +606,7 @@ function PredicteGame(props: {
 
       {/* Footer */}
       <p
-        className="text-center text-xs text-slate-400 dark:text-slate-500"
+        className="text-center text-xs text-slate-600 dark:text-slate-400"
         style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
       >
         Predictle #{puzzleNumber} • New puzzle daily at midnight PT
@@ -773,7 +782,7 @@ export default function PredictlePage() {
   // In the Android app, a downward swipe on a card would otherwise refresh the page
   useDisableNativePullToRefresh()
 
-  const { data, loading } = useAPIGetter('get-predictle-markets', {})
+  const { puzzle, error, loading, refresh } = usePredictlePuzzle()
 
   // Detect iOS for background positioning workaround
   const [isIOS, setIsIOS] = useState(false)
@@ -854,7 +863,23 @@ export default function PredictlePage() {
           className="mx-auto w-full max-w-xl overscroll-y-none px-4 py-8"
           style={{ paddingBottom: 'max(2rem, env(safe-area-inset-bottom))' }}
         >
-          {loading || !data ? (
+          {puzzle ? (
+            <PredicteGame
+              key={puzzle.dateString}
+              markets={puzzle.markets}
+              correctOrder={puzzle.correctOrder}
+              dateString={puzzle.dateString}
+              puzzleNumber={puzzle.puzzleNumber}
+            />
+          ) : error && !loading ? (
+            <Col className="items-center gap-4 py-12" role="alert">
+              <img src="/predictle-logo.png" alt="" className="h-20 w-20" />
+              <p className="text-slate-600 dark:text-slate-300">
+                Couldn't load today's puzzle.
+              </p>
+              <Button onClick={refresh}>Try again</Button>
+            </Col>
+          ) : (
             <Col className="items-center gap-4 py-12">
               <img
                 src="/predictle-logo.png"
@@ -866,13 +891,6 @@ export default function PredictlePage() {
                 Loading today's puzzle...
               </p>
             </Col>
-          ) : (
-            <PredicteGame
-              markets={data.markets}
-              correctOrder={data.correctOrder}
-              dateString={data.dateString}
-              puzzleNumber={data.puzzleNumber}
-            />
           )}
         </Col>
       </div>

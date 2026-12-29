@@ -2,7 +2,11 @@ import Link from 'next/link'
 import { sortBy } from 'lodash'
 import { useState } from 'react'
 import { contractPath, CPMMMultiContract, isMultiCpmm } from 'common/contract'
-import { f1Season, RaceChampionship } from 'common/race-weekends'
+import {
+  f1Season,
+  formatDriverPrice,
+  RaceChampionship,
+} from 'common/race-weekends'
 import { shortFormatNumber } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
@@ -134,16 +138,17 @@ function TitleRace(props: {
         </span>
       </Row>
       {leaders.map((a) => {
-        const pct = Math.round(
-          (Number.isFinite(a.prob) ? Math.min(1, Math.max(0, a.prob)) : 0) * 100
-        )
+        const prob = Number.isFinite(a.prob)
+          ? Math.min(1, Math.max(0, a.prob))
+          : 0
+        const price = formatDriverPrice(prob)
         return (
           <button
             key={a.id}
             type="button"
             disabled={closed}
             onClick={() => openBet(a.id)}
-            aria-label={`Bet on ${a.text} (${pct}%)`}
+            aria-label={`Bet on ${a.text} (${price})`}
             className="hover:bg-canvas-50 focus-visible:ring-primary-500 flex min-h-[36px] min-w-0 items-center gap-2 rounded-md px-1 text-left focus-visible:ring-2 disabled:cursor-default"
           >
             <span className="text-ink-900 w-28 shrink-0 truncate text-sm sm:w-36">
@@ -152,11 +157,11 @@ function TitleRace(props: {
             <span className="bg-canvas-100 relative h-2 min-w-0 flex-1 overflow-hidden rounded-full">
               <span
                 className="bg-primary-500 absolute inset-y-0 left-0 rounded-full"
-                style={{ width: `${pct}%` }}
+                style={{ width: `${prob * 100}%` }}
               />
             </span>
             <span className="text-ink-900 w-10 shrink-0 text-right text-sm font-semibold tabular-nums">
-              {pct}%
+              {price}
             </span>
           </button>
         )

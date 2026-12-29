@@ -69,6 +69,7 @@ export const UserWatchedContractsButton = memo(
           Watched Markets
         </TextButton>
         <Modal
+          ariaLabel="Watched Markets"
           open={isOpen}
           setOpen={setIsOpen}
           size="lg"

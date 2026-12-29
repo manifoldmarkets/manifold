@@ -3,8 +3,9 @@ import { useRouter } from 'next/router'
 import { getEffectiveTier, User } from 'common/user'
 import clsx from 'clsx'
 import { track } from 'web/lib/service/analytics'
+import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { Row } from 'web/components/layout/row'
-import { formatMoney } from 'common/util/format'
+import { formatMoneyToDecimal } from 'common/util/format'
 import { Modal } from 'web/components/layout/modal'
 import { Col } from 'web/components/layout/col'
 import { useRecordLearnStep } from 'web/hooks/use-record-learn-step'
@@ -12,6 +13,7 @@ import { dailyStatsClass } from 'web/components/home/daily-stats'
 import { InfoTooltip } from '../widgets/info-tooltip'
 import {
   BettingStreakModal,
+  getTodaysStreakDay,
   hasCompletedStreakToday,
   wasStreakFrozenRecently,
 } from 'web/components/profile/betting-streak-modal'
@@ -22,7 +24,10 @@ import {
   BETTING_STREAK_BONUS_MAX,
 } from 'common/economy'
 import { QUEST_DETAILS } from 'common/quest'
-import { getEffectiveBonusMultiplier } from 'common/supporter-config'
+import {
+  getEffectiveBonusMultiplier,
+  roundTierBonus,
+} from 'common/supporter-config'
 import { useQuestStatus } from 'web/hooks/use-quest-status'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import Link from 'next/link'
@@ -41,6 +46,8 @@ export const QuestsOrStreak = memo(function DailyProfit(props: {
 }) {
   const { user } = props
   const router = useRouter()
+  // Draws the flame again when the page is shown again: the day may have ended.
+  useIsPageVisible()
 
   const [showQuestsModal, setShowQuestsModal] = useState(false)
 
@@ -120,7 +127,7 @@ export function QuestsModal(props: {
 
   if (!questToCompletionStatus)
     return (
-      <Modal open={open} setOpen={setOpen} size={'lg'}>
+      <Modal ariaLabel="Your quests" open={open} setOpen={setOpen} size={'lg'}>
         <LoadingIndicator />
       </Modal>
     )
@@ -135,10 +142,10 @@ export function QuestsModal(props: {
   const questMultiplier = getEffectiveBonusMultiplier(effectiveTier, 'quest')
   const streakMultiplier = getEffectiveBonusMultiplier(effectiveTier, 'streak')
 
-  // Preview the streak bonus for the next-day streak.
-  const previewStreakAmount = Math.floor(
+  // The streak bonus for today's prediction, as payBettingStreak pays it.
+  const previewStreakAmount = roundTierBonus(
     Math.min(
-      BETTING_STREAK_BONUS_AMOUNT * (user.currentBettingStreak || 1),
+      BETTING_STREAK_BONUS_AMOUNT * getTodaysStreakDay(user),
       BETTING_STREAK_BONUS_MAX
     ) * streakMultiplier
   )
@@ -196,7 +203,7 @@ export function QuestsModal(props: {
             title={`Share ${shareStatus.requiredCount} market today`}
             complete={shareStatus.currentCount >= shareStatus.requiredCount}
             status={`(${shareStatus.currentCount}/${shareStatus.requiredCount})`}
-            reward={Math.floor(
+            reward={roundTierBonus(
               QUEST_DETAILS.SHARES.rewardAmount * questMultiplier
             )}
             info={
@@ -209,7 +216,7 @@ export function QuestsModal(props: {
             title={`Create a market this week`}
             complete={createStatus.currentCount >= createStatus.requiredCount}
             status={`(${createStatus.currentCount}/${createStatus.requiredCount})`}
-            reward={Math.floor(
+            reward={roundTierBonus(
               QUEST_DETAILS.MARKETS_CREATED.rewardAmount * questMultiplier
             )}
             href={'/create'}
@@ -222,7 +229,7 @@ export function QuestsModal(props: {
               createThreeStatus.currentCount >= createThreeStatus.requiredCount
             }
             status={`(${createThreeStatus.currentCount}/${createThreeStatus.requiredCount})`}
-            reward={Math.floor(
+            reward={roundTierBonus(
               QUEST_DETAILS.MARKETS_CREATED_3.rewardAmount * questMultiplier
             )}
             href={'/create'}
@@ -323,8 +330,8 @@ const QuestRow = (props: {
             </span>
             <span
               className={clsx(
-                'text-ink-500 text-sm',
-                complete && 'text-indigo-500'
+                'text-sm',
+                complete ? 'text-primary-600' : 'text-ink-500'
               )}
             >
               {complete ? 'Complete!' : status}
@@ -339,7 +346,7 @@ const QuestRow = (props: {
             complete ? 'text-teal-600' : 'text-ink-500'
           )}
         >
-          +{formatMoney(reward)}
+          +{formatMoneyToDecimal(reward)}
         </span>
       </Col>
     </Row>

@@ -12,10 +12,14 @@ import { useGamePositions } from './use-game-positions'
 type Feed = ComponentProps<typeof GameFeed>
 type Markets = ComponentProps<typeof SportMarkets>
 
-export function MoreGames(props: { load: Feed['loadMore'] }) {
+export function MoreGames(props: {
+  load: Feed['loadMore']
+  refreshing: Feed['refreshing']
+}) {
   return (
     <button
-      className="text-primary-700 min-h-[44px] text-sm font-semibold"
+      className="text-primary-700 min-h-[44px] text-sm font-semibold disabled:opacity-60"
+      disabled={props.refreshing}
       onClick={() => void props.load()}
     >
       Load more games
@@ -29,6 +33,7 @@ export function SportsPicks(props: {
   loading: boolean
   hasMore: boolean
   loadMore: Feed['loadMore']
+  refreshing: Feed['refreshing']
 }) {
   const { games, markets } = props
   const refs = markets.upcoming
@@ -95,7 +100,9 @@ export function SportsPicks(props: {
       {!heldGames.length && !heldMarkets.length && (
         <p>No picks on these events yet.</p>
       )}
-      {props.hasMore && <MoreGames load={props.loadMore} />}
+      {props.hasMore && (
+        <MoreGames load={props.loadMore} refreshing={props.refreshing} />
+      )}
       {positions.user && (
         <Link
           className="text-primary-700 flex min-h-[44px] items-center text-sm"

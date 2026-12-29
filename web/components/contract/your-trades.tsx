@@ -20,11 +20,11 @@ export function YourTrades(props: {
   const { contract, contractMetric, yourNewBets } = props
   const user = useUser()
 
-  const staticBets = useBetsOnce((params) => api('bets', params), {
-    contractId: contract.id,
-    userId: !user ? 'loading' : user.id,
-    order: 'asc',
-  })
+  const staticBets = useBetsOnce(
+    (params) => api('bets', params),
+    { contractId: contract.id, userId: user?.id, order: 'asc' },
+    !!user
+  )
 
   const userBets = sortBy(
     uniqBy([...yourNewBets, ...(staticBets ?? [])], 'id'),
@@ -41,7 +41,7 @@ export function YourTrades(props: {
           contract.id,
           (params) => api('bets', params),
           useIsPageVisible,
-          { enabled: true }
+          { enabled: !!user }
         ) ?? []
       : []
   const userLimitBets = allLimitBets.filter(

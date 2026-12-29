@@ -1,29 +1,32 @@
 'use client'
-import { DaimoModal } from '@daimo/sdk/web'
 import clsx from 'clsx'
 import { useRouter } from 'next/router'
 
 import { isUserBanned } from 'common/ban-utils'
 import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
-import { DaimoProviders } from 'web/components/crypto/crypto-providers'
 import { SEO } from 'web/components/SEO'
 import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
 import { useUser } from 'web/hooks/use-user'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
-import { useEffect, useRef, useState } from 'react'
+import { ComponentType, useEffect, useRef, useState } from 'react'
 import { usePersonalizedManaOffers } from 'web/hooks/use-personalized-mana-offers'
 import { PersonalizedOfferCard } from 'web/components/checkout/personalized-offer-card'
 import { HiddenOfferChip } from 'web/components/checkout/hidden-offer-chip'
 import { HolidaySaleNote } from 'web/components/checkout/holiday-sale-note'
 import { useActiveHolidaySale } from 'web/hooks/use-holiday-sale'
 import { getActiveHolidaySale } from 'common/holiday-sale'
-import { checkoutURL } from 'web/lib/service/stripe'
+import {
+  checkoutURL,
+  getPaymentReturnUrl,
+  markCardPaymentStarted,
+  takeCardPaymentStarted,
+} from 'web/lib/service/stripe'
 import { Row } from 'web/components/layout/row'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { Button } from 'web/components/buttons/button'
 import { Modal, MODAL_CLASS } from 'web/components/layout/modal'
-import { PriceTile } from 'web/components/add-funds-modal'
+import { PriceTile, useLoadingPrice } from 'web/components/add-funds-modal'
 import { usePrices } from 'web/hooks/use-prices'
 import {
   CurrencyDollarIcon,
@@ -45,6 +48,7 @@ import {
 } from 'common/economy'
 import { formatMoney } from 'common/util/format'
 import { api } from 'web/lib/api/api'
+import type { DaimoModalProps } from '@daimo/sdk/web'
 
 const MANA_TIERS_USD = [10, 25, 50, 100, 500, 1000, 2500]
 
@@ -59,6 +63,7 @@ type SessionState =
       // exact offer the lock was taken on — not the live effectiveOfferId,
       // which can flip to null if the user dismisses during payment.
       offerId: string | null
+      PaymentModal: ComponentType<DaimoModalProps>
     }
   | { status: 'completed' }
   | { status: 'error'; message: string }
@@ -161,7 +166,7 @@ function ManaRewardsTable(props: { isFirstCryptoPurchase: boolean }) {
 function CreditCardPurchaseGrid() {
   const user = useUser()
   const prices = usePrices()
-  const [loadingPrice, setLoadingPrice] = useState<number | null>(null)
+  const [loadingPrice, setLoadingPrice] = useLoadingPrice()
 
   return (
     <div className="grid grid-cols-2 gap-4 gap-y-6">
@@ -173,7 +178,7 @@ function CreditCardPurchaseGrid() {
             key={`price-tile-${amounts.mana}`}
             amounts={amounts}
             index={index}
-            loadingPrice={loadingPrice as any}
+            loadingPrice={loadingPrice}
             disabled={false}
             user={user}
             onClick={() => setLoadingPrice(amounts.priceInDollars)}
@@ -256,10 +261,44 @@ function CheckoutContent() {
     ? offers.dismissedNextRedeemableOfferId
     : offers.nextRedeemableOfferId
 
+  // False once the buyer leaves the page or turns to paying by card. Closing
+  // the card dialog again doesn't undo that: only a press for crypto does.
+  const stillWantsCrypto = useRef(false)
+  useEffect(
+    () => () => {
+      stillWantsCrypto.current = false
+    },
+    [creditCardModalOpen]
+  )
+
   const handleBuyManaClick = async (offerId?: string) => {
     if (!canPay) return
+    stillWantsCrypto.current = true
 
     setSessionState({ status: 'creating' })
+
+    // The wallet code is large, so it is only downloaded for a payment. That
+    // comes before the session, because a session locks the offer, and someone
+    // who gives up on a slow download must still be able to pay by card.
+    const paymentModal = await import(
+      'web/components/crypto/daimo-payment-modal'
+    ).catch((e) => {
+      console.error('Failed to load the crypto payment window:', e)
+      return null
+    })
+    if (!stillWantsCrypto.current) {
+      setSessionState({ status: 'idle' })
+      return
+    }
+    if (!paymentModal) {
+      setSessionState({
+        status: 'error',
+        // A failed download is remembered until the page reloads.
+        message:
+          'The payment window failed to load. Please refresh the page and try again.',
+      })
+      return
+    }
 
     try {
       const result = await api(
@@ -271,6 +310,7 @@ function CheckoutContent() {
         sessionId: result.sessionId,
         clientSecret: result.clientSecret,
         offerId: offerId ?? null,
+        PaymentModal: paymentModal.DaimoPaymentModal,
       })
     } catch (e: unknown) {
       // 409 = another payment session is already in flight for this offer.
@@ -293,19 +333,31 @@ function CheckoutContent() {
     const action = checkoutURL(
       user.id,
       offers.priceUsdStripe,
-      typeof window !== 'undefined' ? window.location.href : '',
+      getPaymentReturnUrl(),
       effectiveOfferId
     )
+    markCardPaymentStarted()
     const form = document.createElement('form')
     form.method = 'POST'
     form.action = action
     document.body.appendChild(form)
+    stillWantsCrypto.current = false
     form.submit()
   }
 
   const handlePaymentCompleted = () => {
     setSessionState({ status: 'completed' })
   }
+
+  // Someone who paid by card comes back here from Stripe.
+  const { purchaseSuccess } = router.query
+  useEffect(() => {
+    if (purchaseSuccess === undefined) return
+    const paidHere = takeCardPaymentStarted()
+    if (paidHere && purchaseSuccess === 'true') handlePaymentCompleted()
+    // So a reload or a bookmark doesn't say it again.
+    router.replace('/checkout', undefined, { shallow: true })
+  }, [purchaseSuccess])
 
   // After a successful Daimo payment the webhook commits offer redemption
   // server-side. A brief delay catches the typical webhook latency so the
@@ -670,7 +722,7 @@ function CheckoutContent() {
 
       {/* Daimo Modal - rendered when session is ready */}
       {sessionState.status === 'ready' && (
-        <DaimoModal
+        <sessionState.PaymentModal
           sessionId={sessionState.sessionId}
           clientSecret={sessionState.clientSecret}
           onPaymentCompleted={handlePaymentCompleted}
@@ -709,9 +761,7 @@ export default function CheckoutPage() {
         image="/buy-mana-graphics/100k.png"
       />
 
-      <DaimoProviders>
-        <CheckoutContent />
-      </DaimoProviders>
+      <CheckoutContent />
     </Page>
   )
 }

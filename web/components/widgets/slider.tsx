@@ -7,7 +7,7 @@ export const sliderColors = {
   green: ['bg-teal-400', 'focus:outline-teal-600/30 bg-teal-600'],
   'light-green': [
     'bg-emerald-200/50 dark:bg-emerald-800/50',
-    'focus:outline-emerald-200/20 bg-emerald-200 dark:bg-teal-200',
+    'focus:outline-emerald-200/20 bg-emerald-200 dark:bg-teal-400',
   ],
   red: ['bg-scarlet-400', 'focus:outline-scarlet-600/30 bg-scarlet-600'],
   indigo: ['bg-primary-300', 'focus:outline-primary-500/30 bg-primary-500'],
@@ -62,11 +62,10 @@ export function Slider(props: {
 
   return (
     <RxSlider.Root
-      aria-label={ariaLabel}
-      aria-valuetext={ariaValueText}
+      {...markPointerUse}
       className={clsx(
         className,
-        'relative flex touch-none select-none items-center',
+        'group/slider relative flex touch-none select-none items-center',
         marks ? 'h-[43px]' : 'h-5'
       )}
       value={filterDefined([amount, fillToRight ? max : undefined])}
@@ -115,6 +114,8 @@ export function Slider(props: {
       </Track>
       <Thumb
         className={thumbClasses}
+        ariaLabel={ariaLabel}
+        ariaValueText={ariaValueText}
         style={isCustomColor ? { backgroundColor: color } : undefined}
       />
     </RxSlider.Root>
@@ -133,6 +134,8 @@ export function RangeSlider(props: {
   handleSize?: number
   className?: string
   marks?: Mark[]
+  ariaLabel?: string
+  ariaValueText?: (value: number) => string
 }) {
   const {
     lowValue,
@@ -145,14 +148,17 @@ export function RangeSlider(props: {
     color = 'indigo',
     className,
     marks,
+    ariaLabel,
+    ariaValueText,
   } = props
 
   const [trackClasses, thumbClasses] = sliderColors[color]
 
   return (
     <RxSlider.Root
+      {...markPointerUse}
       className={clsx(
-        'relative flex h-7 touch-none select-none items-center',
+        'group/slider relative flex h-7 touch-none select-none items-center',
         className
       )}
       value={[lowValue, highValue]}
@@ -177,10 +183,35 @@ export function RangeSlider(props: {
           ))}
         </div>
       </Track>
-      <Thumb className={thumbClasses} />
-      <Thumb className={thumbClasses} />
+      <Thumb
+        className={thumbClasses}
+        ariaLabel={ariaLabel && `${ariaLabel} minimum`}
+        ariaValueText={ariaValueText?.(lowValue)}
+      />
+      <Thumb
+        className={thumbClasses}
+        ariaLabel={ariaLabel && `${ariaLabel} maximum`}
+        ariaValueText={ariaValueText?.(highValue)}
+      />
     </RxSlider.Root>
   )
+}
+
+// Radix moves focus to the thumb from script, so a click or drag matches
+// :focus-visible too. Note when the pointer is in use, so that the strong focus
+// ring only shows for the keyboard.
+const clearPointer = (e: React.SyntheticEvent<HTMLElement>) => {
+  delete e.currentTarget.dataset.pointer
+}
+const markPointerUse = {
+  onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+    e.currentTarget.dataset.pointer = ''
+  },
+  onKeyDown: clearPointer,
+  // Radix can move focus from one thumb to the other during a press.
+  onBlur: (e: React.FocusEvent<HTMLElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) clearPointer(e)
+  },
 }
 
 const Track = (props: {
@@ -200,11 +231,21 @@ const Track = (props: {
   )
 }
 
-const Thumb = (props: { className: string; style?: React.CSSProperties }) => (
+// Radix puts role="slider" on the thumb, so the name and value text go here
+// and not on the root.
+const Thumb = (props: {
+  className: string
+  style?: React.CSSProperties
+  ariaLabel?: string
+  ariaValueText?: string
+}) => (
   <RxSlider.Thumb
+    // Passing undefined would remove Radix's own "Minimum" and "Maximum".
+    {...(props.ariaLabel ? { 'aria-label': props.ariaLabel } : {})}
+    aria-valuetext={props.ariaValueText}
     className={clsx(
       props.className,
-      'block h-5 w-5 cursor-col-resize rounded-full outline outline-4 outline-transparent transition-colors'
+      'group-[:not([data-pointer])]/slider:focus-visible:outline-primary-500 block h-5 w-5 cursor-col-resize rounded-full outline outline-4 outline-transparent transition-colors'
     )}
     style={props.style}
   />

@@ -7,7 +7,7 @@ import {
 } from 'common/notification'
 import { User } from 'common/user'
 import { Dictionary, first, groupBy, sortBy } from 'lodash'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { APIParams, APIResponse } from 'common/api/schema'
@@ -45,13 +45,23 @@ export function useNotifications(
     })
   }
 
+  // The last request failed. `notifications` still holds any cached list.
+  const [error, setError] = useState(false)
+  // The last request was answered, so the list is not just what was cached.
+  const [loaded, setLoaded] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const retry = () => setAttempt((n) => n + 1)
+
   useEffect(() => {
     if (userId) {
+      setError(false)
+      setLoaded(false)
       const params = {
         limit: count,
         after: newOnly ? latestCreatedTime : undefined,
       }
-      api(params).then((newData) => {
+      const load = api(params).then((newData) => {
+        setLoaded(true)
         setNotifications((oldData) => {
           const byId = new Map<string, Notification>()
 
@@ -99,8 +109,12 @@ export function useNotifications(
           )
         }
       })
+      load.catch((e) => {
+        console.error('Failed to load notifications', e)
+        setError(true)
+      })
     }
-  }, [userId, count, newOnly])
+  }, [userId, count, newOnly, attempt])
 
   useApiSubscription({
     topics: [`user-notifications/${userId}`],
@@ -138,7 +152,7 @@ export function useNotifications(
       }
     },
   })
-  return { notifications, markAllAsSeen }
+  return { notifications, markAllAsSeen, error, loaded, retry }
 }
 
 export function useGroupedUnseenNotifications(
@@ -179,11 +193,8 @@ export function useGroupedNotifications(
   selectTypes?: notification_source_types[],
   selectReasons?: NotificationReason[]
 ) {
-  const { notifications, markAllAsSeen } = useNotifications(
-    user.id,
-    api,
-    usePersistentLocalState
-  )
+  const { notifications, markAllAsSeen, error, loaded, retry } =
+    useNotifications(user.id, api, usePersistentLocalState)
   const filteredNotifications = notifications?.filter(
     (n) =>
       (selectTypes?.includes(n.sourceType) ||
@@ -225,7 +236,7 @@ export function useGroupedNotifications(
         !(n.data as CommentNotificationData)?.isReply)
   )
 
-  return useMemo(
+  const grouped = useMemo(
     () => ({
       mostRecentNotification,
       pinnedNotifications,
@@ -236,6 +247,7 @@ export function useGroupedNotifications(
     }),
     [JSON.stringify(notifications)]
   )
+  return { ...grouped, error, loaded, retry }
 }
 
 const groupNotifications = (

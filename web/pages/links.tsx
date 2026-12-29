@@ -90,7 +90,11 @@ export default function LinkPage(props: {
           <Subtitle>Your Manalinks</Subtitle>
           <Row className="text-ink-500 items-center gap-4 text-sm">
             Show claimed links
-            <ShortToggle on={showDisabled} setOn={setShowDisabled} />
+            <ShortToggle
+              on={showDisabled}
+              setOn={setShowDisabled}
+              ariaLabel="Show claimed links"
+            />
           </Row>
         </Row>
         {canSend ? (

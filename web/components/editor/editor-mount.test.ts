@@ -16,7 +16,9 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { getSchema } from '@tiptap/core'
 import type { Content, Editor, Extensions, JSONContent } from '@tiptap/core'
+import CharacterCount from '@tiptap/extension-character-count'
 import { editorExtensions } from 'web/components/widgets/editor'
 
 const jsdomPath = join(
@@ -72,7 +74,7 @@ const setUp = (activeExtensions?: Extensions) => {
     require('@tiptap/starter-kit') as typeof import('@tiptap/starter-kit')
   const image =
     require('@tiptap/extension-image') as typeof import('@tiptap/extension-image')
-  const { cleanStoredDoc, toEditorContent } =
+  const { cleanStoredDoc, linkifyEnd, toEditorContent } =
     require('./utils') as typeof import('./utils')
   /* eslint-enable @typescript-eslint/no-require-imports */
   const extensions = activeExtensions ?? [starterKit.default, image.Image]
@@ -100,7 +102,7 @@ const setUp = (activeExtensions?: Extensions) => {
   // what the site's editor is started with
   const enter = (stored: unknown) =>
     toEditorContent(stored as Content, extensions)
-  return { withEditor, load, enter, close: () => window.close() }
+  return { withEditor, load, enter, linkifyEnd, close: () => window.close() }
 }
 
 const doc = (...content: unknown[]) => ({ type: 'doc', content })
@@ -116,7 +118,7 @@ for (const [format, heading] of Object.entries({
   API: { type: 'heading', text: 'Forecast' },
 })) {
   test(
-    `editing a small comment saves its ${format} heading as a paragraph`,
+    `a small editor without headings saves a ${format} one as a paragraph`,
     { skip },
     (t) => {
       const { withEditor, enter, close } = setUp(editorExtensions(true))
@@ -136,6 +138,31 @@ for (const [format, heading] of Object.entries({
     }
   )
 }
+
+test('getting a comment ready to send keeps every character', { skip }, (t) => {
+  const url = 'https://example.com'
+  const { withEditor, linkifyEnd, close } = setUp([
+    ...editorExtensions(true),
+    CharacterCount.configure({ limit: 4 + url.length }),
+  ])
+  t.after(close)
+  const send = (value: string) =>
+    withEditor(doc(paragraph(text(value))), (editor) => {
+      linkifyEnd(editor)
+      return {
+        text: editor.getText(),
+        links: JSON.stringify(editor.getJSON()).includes('"type":"link"'),
+      }
+    })
+  // With room for a space, a URL at the end becomes a link.
+  assert.deepEqual(send(`at ${url}`), { text: `at ${url}`, links: true })
+  // With no room left, the last character is not the added space.
+  for (const full of [`x at${' '.repeat(url.length)}`, `see ${url}`])
+    assert.deepEqual(send(full), { text: full, links: false })
+  // A comment stored over the limit can be opened, and is kept whole too.
+  const long = 'a'.repeat(100)
+  assert.equal(send(long).text, long)
+})
 
 // Types one letter at the start of every paragraph, heading and code block.
 const typeEverywhere = (editor: Editor) => {
@@ -252,3 +279,34 @@ test('stored documents in a real editor view', { skip }, async (t) => {
     assert.ok(shown.text.endsWith('xbottom'), shown.text.slice(-40))
   })
 })
+
+test(
+  'an edit box keeps the headings and rules of its comment',
+  { skip },
+  (t) => {
+    const stored = doc(
+      { type: 'heading', attrs: { level: 2 }, content: [text('Forecast')] },
+      paragraph(text('Expect rain')),
+      { type: 'horizontalRule' },
+      {
+        type: 'blockquote',
+        content: [{ type: 'heading', attrs: { level: 3 } }],
+      }
+    )
+    const { withEditor, enter, close } = setUp(
+      editorExtensions(true, undefined, stored as Content)
+    )
+    t.after(close)
+    // saved as it was opened
+    const saved = withEditor(enter(stored), (editor) => editor.getJSON())
+    assert.equal(JSON.stringify(saved), JSON.stringify(stored))
+
+    const names = (content: unknown) =>
+      getSchema(editorExtensions(true, undefined, content as Content)).nodes
+    // Other comments still have neither.
+    for (const plain of [undefined, '', doc(paragraph(text('heading')))]) {
+      assert.ok(!names(plain).heading)
+      assert.ok(!names(plain).horizontalRule)
+    }
+  }
+)

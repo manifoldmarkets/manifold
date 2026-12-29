@@ -240,7 +240,7 @@ export function PersonalizedOfferCard(props: {
             type="button"
             onClick={onDismiss}
             disabled={dismissDisabled}
-            className="border-ink-300 bg-canvas-50 text-ink-700 hover:bg-ink-100 hover:text-ink-900 dark:border-ink-400 dark:bg-canvas-100 dark:text-ink-300 dark:hover:bg-ink-200 dark:hover:text-ink-100 mx-auto rounded-md border px-4 py-1.5 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+            className="border-ink-300 bg-canvas-50 text-ink-700 hover:bg-ink-100 hover:text-ink-900 mx-auto rounded-md border px-4 py-1.5 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50"
           >
             Dismiss offer
           </button>

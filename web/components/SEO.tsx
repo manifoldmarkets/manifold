@@ -1,12 +1,18 @@
 import { removeUndefinedProps } from 'common/util/object'
 import { buildOgUrl } from 'common/util/og'
 import Head from 'next/head'
+import { usePathname } from 'next/navigation'
 
 export function SEO<
   P extends Record<string, string | string[] | undefined>
 >(props: {
   title: string
   description: string
+  /**
+   * The page's path, used as its canonical address. Defaults to the current
+   * path without its query. Pass it when several paths show the same page, or
+   * when the query is what tells pages apart.
+   */
   url?: string
   ogProps?: { props: P; endpoint: string }
   image?: string
@@ -18,13 +24,16 @@ export function SEO<
   const {
     title,
     description,
-    url,
     image,
     imageSize,
     imageAlt,
     ogProps,
     shouldIgnore,
   } = props
+
+  // Null while a dynamic route doesn't know its params yet
+  const pathname = usePathname()
+  const url = props.url ?? pathname
 
   const imageUrl =
     image ??

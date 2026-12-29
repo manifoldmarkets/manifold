@@ -1,6 +1,6 @@
 import { useRouter } from 'next/router'
-import { useEffect, useState } from 'react'
-import { pickBy, debounce, mapValues } from 'lodash'
+import { useEffect, useRef, useState } from 'react'
+import { pickBy, debounce } from 'lodash'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 
 type UrlParams = Record<string, string | undefined>
@@ -21,31 +21,38 @@ export const usePersistentQueriesState = <T extends UrlParams>(
   // On page load, initialize the state to the current query params once.
   useEffect(() => {
     if (router.isReady) {
-      setState({
-        ...defaultValue,
-        ...mapValues(router.query, (v) =>
-          typeof v === 'string' ? decodeURIComponent(v) : v
-        ),
-      })
+      // router.query is already decoded. Decoding it again throws on a search
+      // like "50%".
+      setState({ ...defaultValue, ...router.query })
       setReady(true)
     }
   }, [router.isReady])
 
-  const setRouteQuery = debounce((newQuery: string) => {
-    const { pathname } = router
-    const q = newQuery ? '?' + newQuery : ''
-    router.replace(pathname + q, undefined, { shallow: true })
-  }, 200)
+  // Changes that router.query doesn't have yet.
+  const unsaved = useRef<Partial<T>>({})
+
+  // Made once, so that a burst of changes shares one timer.
+  const [replaceRoute] = useState(() =>
+    debounce(async (url: string) => {
+      const saving = unsaved.current
+      await router.replace(url, undefined, { shallow: true })
+      unsaved.current = pickBy(
+        unsaved.current,
+        (value, key) => value !== saving[key]
+      ) as Partial<T>
+    }, 200)
+  )
 
   const updateState = (update: Partial<T>) => {
+    unsaved.current = { ...unsaved.current, ...update }
     // Include current query because it might have been updated by another component.
-    const newState = { ...state, ...router.query, ...update } as T
+    const newState = { ...state, ...router.query, ...unsaved.current } as T
     setState(newState)
     const query = pickBy(newState, (v) => v)
     const newQuery = Object.entries(query)
       .map(([key, val]) => `${key}=${encodeURIComponent(val!)}`)
       .join('&')
-    setRouteQuery(newQuery)
+    replaceRoute(router.pathname + (newQuery ? '?' + newQuery : ''))
   }
 
   return [state, updateState, ready]
