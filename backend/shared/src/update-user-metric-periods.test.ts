@@ -144,6 +144,64 @@ beforeEach(() => {
     )
 })
 
+it('gives each multiple choice market its own answers, in the order read', async () => {
+  const contractIds = ['c1', 'c2', 'no-answers', 'binary']
+  // Rows of different markets are interleaved, as the query may return them.
+  const answerRows = [
+    { id: 'a1', contract_id: 'c1' },
+    { id: 'b1', contract_id: 'c2' },
+    { id: 'a2', contract_id: 'c1' },
+    { id: 'other', contract_id: 'not-loaded' },
+    { id: 'b2', contract_id: 'c2' },
+    { id: 'a3', contract_id: 'c1' },
+  ]
+  const reads = {
+    map: async (
+      sql: string,
+      _values: unknown[],
+      convert: (r: unknown) => unknown
+    ) => {
+      if (sql.includes('recent_activity')) return []
+      if (sql.includes('ucm.has_shares = true')) {
+        return contractIds.map((contractId, i) => {
+          const row = metricRow(FIRST_CHUNK_USER)
+          return convert({ ...row, id: i, data: { ...row.data, contractId } })
+        })
+      }
+      throw new Error(`unexpected read: ${sql}`)
+    },
+    multi: async () => [
+      contractIds.map((id) => ({
+        data: { id, mechanism: id === 'binary' ? 'cpmm-1' : 'cpmm-multi-1' },
+        importance_score: 0,
+      })),
+      answerRows,
+      [],
+    ],
+  }
+  jest
+    .mocked(createSupabaseDirectClient)
+    .mockReturnValue(
+      reads as unknown as ReturnType<typeof createSupabaseDirectClient>
+    )
+  jest.mocked(calculateMetricsFromProbabilityChanges).mockReturnValue([])
+
+  const { contractsById } = await updateUserMetricPeriods(
+    [FIRST_CHUNK_USER],
+    undefined,
+    true
+  )
+
+  const answerIdsOf = (id: string) =>
+    (contractsById[id] as { answers?: { id: string }[] }).answers?.map(
+      (a) => a.id
+    )
+  expect(answerIdsOf('c1')).toEqual(['a1', 'a2', 'a3'])
+  expect(answerIdsOf('c2')).toEqual(['b1', 'b2'])
+  expect(answerIdsOf('no-answers')).toEqual([])
+  expect(answerIdsOf('binary')).toBeUndefined()
+})
+
 it('writes one batch per chunk of users', async () => {
   freshMetricsWithProfit(() => 12)
   await updateUserMetricPeriods(userIds)
