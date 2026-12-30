@@ -52,12 +52,14 @@ export const EditCommentModal = (props: {
       contractId: contract.id,
     })
 
+    // Clear before setting any state. Removing a mention makes React render at
+    // once, and turning the editor back on halfway through its update throws.
+    if (!editor.isDestroyed) editor.commands.clearContent(true)
+    // force clear save, because it can fail if editor unrenders
+    safeLocalStorage?.removeItem(`text ${key}`)
     setContent(content)
 
     setIsSubmitting(false)
-    editor.commands.clearContent(true)
-    // force clear save, because it can fail if editor unrenders
-    safeLocalStorage?.removeItem(`text ${key}`)
     setOpen(false)
   }
 
