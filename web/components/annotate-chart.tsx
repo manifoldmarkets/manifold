@@ -1,3 +1,4 @@
+import { latestChartEdit } from 'web/hooks/chart-annotation-updates'
 import { Modal, MODAL_CLASS } from 'web/components/layout/modal'
 import { Col } from 'web/components/layout/col'
 import clsx from 'clsx'
@@ -115,16 +116,19 @@ export const AnnotateChartModal = (props: {
       const params = { eventTime, text: linked ? undefined : note.trim() }
       const change = probChange ? probChange / 100 : undefined
       if (editing) {
-        const { annotation } = await editChartAnnotation({
-          ...params,
-          id: editing.id,
-          probChange: change ?? null,
-        })
-        notifyChartChange({
-          id: annotation.id,
-          contract_id: annotation.contract_id,
-          annotation,
-        })
+        const result = await latestChartEdit(editing.id, () =>
+          editChartAnnotation({
+            ...params,
+            id: editing.id,
+            probChange: change ?? null,
+          })
+        )
+        if (result)
+          notifyChartChange({
+            id: result.annotation.id,
+            contract_id: result.annotation.contract_id,
+            annotation: result.annotation,
+          })
       } else {
         await createChartAnnotation({
           ...params,

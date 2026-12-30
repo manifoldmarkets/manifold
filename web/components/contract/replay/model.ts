@@ -102,7 +102,7 @@ export type Adjustment = Pick<
 >
 export type Tape = {
   positions: PositionEvent[]
-  splits?: Quote[]
+  indirectQuotes?: Quote[]
   market: Market
   answer?: Answer
   book?: Book
@@ -326,7 +326,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     .filter((b) => b.contractId === m.id && (!a || a.id === b.answerId))
     .sort((x, y) => x.createdTime - y.createdTime)
   const seen = new Set<string>(),
-    transferQuotes = new Map<number, Quote>(),
+    indirectQuotes = new Map<number, Quote>(),
     ts: Trade[] = [],
     adjustments: Adjustment[] = [],
     prices: { t: number; p: number }[] = []
@@ -371,12 +371,12 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     const quotedTransfer = conversion && prob(b.probAfter)
     // A single-answer replay has no board to advance its readout. Many
     // accounts can receive the same quote in one transfer transaction.
-    if (a && quotedTransfer)
-      transferQuotes.set(b.createdTime, {
+    if (a && (quotedTransfer || linkedMove))
+      indirectQuotes.set(b.createdTime, {
         id: a.id,
         time: b.createdTime,
         price: b.probAfter,
-        split: true,
+        split: !!conversion,
       })
     if (!printable(b) && !linkedMove && !quotedTransfer) continue
     if (book && b.answerId) {
@@ -448,8 +448,8 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
   if (book) book.quotes.push(...splits.quotes)
   else if (a && splits.quotes.length) {
     for (const q of splits.quotes) {
-      if (q.id !== a.id || transferQuotes.has(q.time)) continue
-      transferQuotes.set(q.time, q)
+      if (q.id !== a.id || indirectQuotes.has(q.time)) continue
+      indirectQuotes.set(q.time, q)
       if (q.price != null) prices.push({ t: q.time, p: q.price })
     }
     prices.sort((x, y) => x.t - y.t)
@@ -489,7 +489,7 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
             : o.resolution === 'MKT'
             ? o.resolutionProbability
             : undefined
-        if (prob(payout))
+        if (prob(payout) || o.resolution === 'CANCEL')
           book.quotes.push({
             time: o.resolutionTime,
             id: o.id,
@@ -556,12 +556,12 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     book,
     trades: ts,
     positions,
-    splits: transferQuotes.size
-      ? [...transferQuotes.values()].sort((x, y) => x.time - y.time)
+    indirectQuotes: indirectQuotes.size
+      ? [...indirectQuotes.values()].sort((x, y) => x.time - y.time)
       : undefined,
     quotes: book ? undefined : prices,
     open: start,
-    last: price,
+    last: !book && prices.length ? prices[prices.length - 1].p : price,
     count: new Set(ts.map((e) => e.uid)).size,
     resolution,
     status:
@@ -616,7 +616,7 @@ export type Plan = {
   end: number
   moments: number[]
   positionMoments: number[]
-  splitFrames?: (Quote & { at: number })[]
+  quoteFrames?: (Quote & { at: number })[]
   feed: number[]
   stars: Set<number>
   selected: string[]
@@ -686,13 +686,26 @@ function selection(t: Tape, limit: number) {
 // updates per second, always looking backward. Keep featured moves exact.
 // Precomputing change points makes scrubbing and 30/60 fps exports agree.
 export function readableOdds(p: Plan, chart?: ChartTimeline) {
-  const { moments, stars, swing, tape } = p
-  const keys = new Set([...stars, moments.length - 1])
-  if (swing) {
-    keys.add(swing.from)
-    keys.add(swing.to)
+  const { stars, swing, tape } = p
+  const samples = p.moments.map((at, i) => ({
+    at,
+    price: tape.trades[i].price,
+    pin:
+      stars.has(i) ||
+      i === swing?.from ||
+      i === swing?.to ||
+      i === p.moments.length - 1,
+  }))
+  if (p.quoteFrames?.length) {
+    for (const q of p.quoteFrames) {
+      if (q.price != null)
+        samples.push({ at: q.at, price: q.price, pin: !!q.split })
+    }
+    samples.sort((a, b) => a.at - b.at)
   }
-  const pins = [...keys].sort((a, b) => a - b)
+  samples[samples.length - 1].pin = true
+  const moments = samples.map((v) => v.at)
+  const pins = samples.flatMap((v, i) => (v.pin ? [i] : []))
   const times: number[] = [],
     values: number[] = []
   const hold = 1 / 3
@@ -709,7 +722,7 @@ export function readableOdds(p: Plan, chart?: ChartTimeline) {
       while (i + 1 < moments.length && moments[i + 1] <= at) i++
     }
     times.push(at)
-    values.push(tape.trades[i].price)
+    values.push(samples[i].price)
     next = at + hold
     i++
   }
@@ -961,12 +974,21 @@ export function makePlan(
   )
   for (const i of marks)
     path.push([(moments[i] - start) / (end - start), ts[i].price])
-  let splitFrames: Plan['splitFrames']
-  if (t.splits?.length) {
+  let quoteFrames: Plan['quoteFrames']
+  if (t.indirectQuotes?.length) {
     const cursor = marketClock(ts, moments, start, end, marketRange(t))
-    splitFrames = t.splits.map((q) => ({ ...q, at: cursor(q.time) }))
-    for (const q of splitFrames)
-      if (q.price != null) path.push([(q.at - start) / (end - start), q.price])
+    quoteFrames = t.indirectQuotes.map((q) => ({ ...q, at: cursor(q.time) }))
+    // A popular linked answer can receive thousands of price-only updates.
+    // Retain the exact clock, but bound the chart work per rendered frame.
+    let bucket = -1
+    for (const q of quoteFrames) {
+      if (q.price == null) continue
+      const u = (q.at - start) / (end - start)
+      const pixel = Math.floor(u * 720)
+      if (pixel === bucket) path.pop()
+      path.push([u, q.price])
+      bucket = pixel
+    }
     path.sort((a, b) => a[0] - b[0])
   }
   const snaps: Snapshot[] = [{ at: start - 0.2, points: new Map() }]
@@ -1055,7 +1077,7 @@ export function makePlan(
       showFeed,
       counts,
       positionMoments,
-      splitFrames,
+      quoteFrames,
       swing,
       length,
       start,
@@ -1109,7 +1131,7 @@ export function makePlan(
     showFeed,
     counts,
     positionMoments,
-    splitFrames,
+    quoteFrames,
     swing,
     length,
     start,

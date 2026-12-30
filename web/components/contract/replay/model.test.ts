@@ -1,3 +1,4 @@
+import { positionLabel } from './story-picture'
 import { labelPositions, labelY } from './event-lines'
 import { test } from 'node:test'
 import type { Contract } from 'common/contract'
@@ -1692,7 +1693,12 @@ test('an answer event pins the exact linked quote in both the board and individu
   assert.equal(z.price, undefined)
   assert.equal(all.id, 5)
   assert.equal(all.price, undefined)
-  const single = makePlan(tape(multi, bets, answers[0]), 20)
+  // Bound this synthetic market's clock so the quote at 3000 isn't
+  // compressed into the same frame as the note at 2300.
+  const single = makePlan(
+    tape({ ...multi, resolutionTime: 6000 }, bets, answers[0]),
+    20
+  )
   const selected = chartEvents(single, notes)
   assert.deepEqual(
     selected.map((e) => e.id),
@@ -1701,6 +1707,7 @@ test('an answer event pins the exact linked quote in both the board and individu
   assert.equal(selected[0].price, x.price)
   const read = readableOdds(single, withChartEvents(single, selected).chart)
   assert.equal(read(selected[0].cursor + 0.01), x.price)
+  assert.equal(read(single.end), 0.35)
 })
 test('concise event text drops long URLs and wraps only the public caption', () => {
   assert.equal(
@@ -2063,7 +2070,7 @@ test('a YES-only Other split reprices both halves at creation without an Other r
     )
   }
   const single = makePlan(tape(market, rows, market.answers[2]), 20)
-  assert.equal(frameSnapshot(single, single.end).split?.price, after)
+  assert.equal(frameSnapshot(single, single.end).quote?.price, after)
   assert.equal(
     spotlightProfit(single, 'u1').at(single.end)?.profit,
     shares * after - 100
@@ -2120,11 +2127,11 @@ test('a recorded Other NO conversion updates the individual quote until a later 
       crowd: 'none',
     })
     const split = p.positionMoments[1]
-    assert.equal(frameSnapshot(p, p.moments[0]).split, undefined)
-    assert.equal(frameSnapshot(p, split).split?.price, after)
+    assert.equal(frameSnapshot(p, p.moments[0]).quote, undefined)
+    assert.equal(frameSnapshot(p, split).quote?.price, after)
     assert.equal(frameSnapshot(p, split).now, 3000)
     assert.equal(
-      frameSnapshot(p, p.end).split?.price,
+      frameSnapshot(p, p.end).quote?.price,
       history === rows ? after : undefined
     )
     assert.equal(chartEvents(p, [note(1, 3000, 'o')])[0].price, after)
@@ -2665,4 +2672,218 @@ test('linked team charts show opposing goals at the selected team’s own odds',
   ])
   assert.equal(marks.length, 1)
   assert.ok(Math.abs(marks[0].price! - 0.2) < 1e-6)
+})
+
+test('an indirect price change after the last fill advances the individual chart without changing positions', () => {
+  for (const mechanism of ['cpmm-multi-1', 'cpmm-multi-2']) {
+    const market = { ...multi, mechanism, resolutionTime: 6000 }
+    const p = makePlan(tape(market, records, answers[0]), 20)
+    assert.equal(p.feed.length, 1)
+    assert.equal(p.tape.positions.length, 1)
+    assert.equal(p.tape.last, 0.35)
+    assert.equal(p.path.at(-1)?.[1], 0.35)
+    const read = readableOdds(p)
+    for (const [time, price] of [
+      [3000, 0.25],
+      [5000, 0.35],
+    ]) {
+      const frame = p.quoteFrames!.find((q) => q.time === time)!
+      assert.equal(frameSnapshot(p, frame.at).now, time)
+      assert.equal(frameSnapshot(p, frame.at).quote?.price, price)
+      assert.equal(read(frame.at), price)
+      assert.equal(chartEvents(p, [note(time, time, 'x')])[0].price, price)
+    }
+    assert.equal(frameSnapshot(p, p.moments[0]).quote, undefined)
+    assert.equal(
+      closingFacts({ ...p.tape, status: 'Resolved' }, true)?.lastTrade?.price,
+      '60%'
+    )
+  }
+})
+
+const linkedAddition = {
+  ...multi,
+  mechanism: 'cpmm-multi-2',
+  resolutionTime: 5000,
+  answers: ['x', 'y', 'o', 'z'].map((id) => ({
+    id,
+    text: id,
+    isOther: id === 'o',
+    createdTime: id === 'z' ? 3000 : 1,
+  })),
+}
+const repricing = (
+  id: number,
+  answerId: string,
+  createdTime: number,
+  probBefore: number,
+  probAfter: number
+) =>
+  bet(id, {
+    answerId,
+    createdTime,
+    probBefore,
+    probAfter,
+    amount: 0,
+    shares: 0,
+    outcome: 'NO',
+    userId: 'maker',
+    isRedemption: true,
+  })
+test('a v2 addition with no Other holders opens both halves at creation', () => {
+  const before = [
+    bet(1, { answerId: 'x', probBefore: 0.4, probAfter: 0.5 }),
+    repricing(2, 'y', 1000, 0.25, 0.2),
+    repricing(3, 'o', 1000, 0.35, 0.3),
+  ]
+  const after = [
+    bet(4, { answerId: 'y', probBefore: 0.2, probAfter: 0.3 }),
+    repricing(5, 'x', 4000, 0.5, 0.44),
+    repricing(6, 'o', 4000, 0.15, 0.13),
+    repricing(7, 'z', 4000, 0.15, 0.13),
+  ]
+  for (const later of [[], after]) {
+    const market = {
+      ...linkedAddition,
+      answers: linkedAddition.answers.map((a, i) => ({
+        ...a,
+        p: 0.5,
+        pool: { YES: 100 - [50, 20, 15, 15][i], NO: [50, 20, 15, 15][i] },
+      })),
+    }
+    const p = makePlan(tape(market, [...later, ...before]), 20)
+    const [old, now] = chartEvents(p, [note(1, 2999, 'o'), note(2, 3100, 'o')])
+    assert.equal(old.price, 0.3)
+    assert.equal(now.price, 0.15)
+    assert.equal(now.board!.rows.find((r) => r.answer.id === 'z')?.price, 0.15)
+    assert.equal(
+      now.board!.rows.reduce((s, r) => s + r.price!, 0),
+      1
+    )
+    assert.equal(p.board!.find((b) => b.time === 3000)?.rows.length, 4)
+    assert.equal(p.tape.positions.length, later.length ? 2 : 1)
+    assert.equal(
+      p.board!.at(-1)!.rows.find((r) => r.answer.id === 'o')?.price,
+      later.length ? 0.13 : 0.15
+    )
+  }
+})
+
+test('a v1 split applies the delayed repricing, grants and valuation in one frame', () => {
+  const market = { ...linkedAddition, mechanism: 'cpmm-multi-1' }
+  const b = [
+    bet(1, {
+      answerId: 'o',
+      probBefore: 0.2,
+      probAfter: 0.3,
+      shares: 100,
+      amount: 20,
+    }),
+    ...['x', 'y', 'o', 'z'].map((id, i) =>
+      repricing(
+        i + 2,
+        id,
+        3010,
+        [0.4, 0.3, 0.3, 0.2][i],
+        [0.36, 0.26, 0.25, 0.13][i]
+      )
+    ),
+    bet(6, {
+      answerId: 'z',
+      createdTime: 3020,
+      userId: 'u1',
+      isRedemption: true,
+      shares: 100,
+      amount: 0,
+      probBefore: 0.13,
+      probAfter: 0.13,
+    }),
+    bet(7, {
+      answerId: 'x',
+      createdTime: 4000,
+      probBefore: 0.36,
+      probAfter: 0.39,
+    }),
+    repricing(8, 'o', 4000, 0.25, 0.23),
+    repricing(9, 'z', 4000, 0.13, 0.12),
+  ]
+  for (const grants of [true, false]) {
+    const rows = b.filter((r) => grants || r.id !== 'b6').reverse()
+    const p = makePlan(tape(market, rows), 20, false, { trader: 'u1' })
+    const frame = p.board!.find((b) => b.time === 3000)!
+    assert.deepEqual(
+      frame.rows.map((r) => r.price),
+      [0.36, 0.26, 0.25, 0.13]
+    )
+    assert.deepEqual(
+      chartEvents(p, [
+        note(1, 2999, 'o'),
+        note(2, 3000, 'o'),
+        note(3, 4000, 'o'),
+      ]).map((e) => e.price),
+      [0.3, 0.25, 0.23]
+    )
+    if (grants) assert.equal(spotlightProfit(p, 'u1').at(p.end)?.high, 18)
+  }
+})
+
+test('an independent cancellation after the last execution retires its price and refunds its P&L', () => {
+  const market = {
+    ...multi,
+    shouldAnswersSumToOne: false,
+    isResolved: true,
+    resolutionTime: 6000,
+    answers: [
+      { ...answers[0], resolution: 'CANCEL', resolutionTime: 3000 },
+      { ...answers[1], resolution: 'YES', resolutionTime: 6000 },
+    ],
+  }
+  const p = makePlan(
+    tape(market, [bet(1, { answerId: 'x', probAfter: 0.6 })]),
+    20,
+    false,
+    { trader: 'u1' }
+  )
+  const [before, after] = chartEvents(p, [
+    note(1, 2000, 'x'),
+    note(2, 4000, 'x'),
+  ])
+  const profit = spotlightProfit(p, 'u1')
+  assert.equal(before.price, 0.6)
+  assert.equal(profit.at(before.cursor)?.profit, 2)
+  assert.equal(after.price, undefined)
+  assert.equal(profit.at(after.cursor)?.profit, 0)
+  assert.equal(profit.at(p.end)?.profit, 0)
+})
+
+test('spotlight converts only displayed stock shares and labels both sides', () => {
+  const stock = { ...m, outcomeType: 'STONK' }
+  assert.equal(positionLabel(stock, 183.333), '0.04 LONG shares')
+  assert.equal(positionLabel(stock, -183.333), '0.04 SHORT shares')
+  assert.equal(positionLabel(stock, 91.666), '0.02 LONG shares')
+  assert.equal(positionLabel(m, -183.333), '183 NO shares')
+})
+
+test('a late grant does not compress actual trades when a holder has switched', () => {
+  const rows = [
+    bet(1, { userId: 'a', answerId: 'x', shares: 20 }),
+    bet(2, { userId: 'a', answerId: 'o', shares: 60 }),
+    bet(3, {
+      userId: 'a',
+      answerId: 'z',
+      shares: 60,
+      amount: 0,
+      isRedemption: true,
+      probBefore: 0.2,
+      probAfter: 0.2,
+    }),
+  ]
+  const t = tape({ ...linkedAddition, resolutionTime: 3100 }, rows)
+  for (const linger of [true, false]) {
+    const a = makePlan(t, 20, false, { crowd: 'all', linger })
+    const b = makePlan(t, 20, false, { crowd: 'none', linger })
+    assert.ok(a.holders!.switches)
+    assert.deepEqual(a.moments, b.moments)
+    assert.ok(a.positionMoments.at(-1)! > a.moments.at(-1)!)
+  }
 })

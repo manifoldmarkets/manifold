@@ -195,7 +195,9 @@ export function timeCrossings(
         at = Math.max(at, flight[i] - (focus ? 0 : lag))
         trial[i] = at
       }
-      return at
+      // The pacing target reserves the last fill's hold. An adjustment
+      // after that fill lives in the tail and must not shorten earlier gaps.
+      return trial[executions?.[n - 1] ?? n - 1]
     }
     let separation = 0.115
     if (fit(0, separation) > start + (target - start) * 0.52) separation = 0.072

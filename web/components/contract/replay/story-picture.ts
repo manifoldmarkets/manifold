@@ -1,3 +1,6 @@
+import { getStonkDisplayShares } from 'common/stonk'
+import type { StonkContract } from 'common/contract'
+import type { Market } from './model'
 import type { Picture } from './picture'
 import type { ChartEvent } from './chart-events'
 import { eventOdds } from './chart-events'
@@ -24,6 +27,22 @@ import { answerLabel, matchResult } from './leaderboard'
 import { plainLabel } from './replay-flags'
 import { holdersAt } from './holders'
 import { profitAxis, spotlightProfit } from './spotlight-profit'
+
+export function positionLabel(market: Market, net: number) {
+  const stock = market.outcomeType === 'STONK'
+  const size = stock
+    ? getStonkDisplayShares(market as StonkContract, Math.abs(net), 2)
+    : Math.abs(net)
+  const exposure = stock
+    ? size
+      ? String(size)
+      : '<0.001'
+    : size < 1
+    ? '<1'
+    : num(size)
+  const side = stock ? (net > 0 ? 'LONG' : 'SHORT') : net > 0 ? 'YES' : 'NO'
+  return exposure + ' ' + side + (size === 1 ? ' share' : ' shares')
+}
 
 type Line = [number, number][]
 const ease = (v: number) => clamp(v) ** 2 * (3 - 2 * clamp(v))
@@ -599,12 +618,8 @@ export class StoryPicture {
       pic.face(p.trader, 122, 432, 51 + 7 * pulse)
       pic.text(pic.handle(p.trader), 194, 424, 52, ink, 670, 'left', 335)
       const net = this.exposures[upper(this.exposureTimes, t) - 1] ?? 0
-      const exposure =
-        Math.abs(net) < 1 && net !== 0 ? '<1' : num(Math.abs(net))
       const position = net
-        ? exposure +
-          (net > 0 ? ' YES' : ' NO') +
-          (Math.abs(net) === 1 ? ' share' : ' shares')
+        ? positionLabel(m, net)
         : last
         ? 'Flat'
         : 'No position'
@@ -623,7 +638,7 @@ export class StoryPicture {
       const readout = book
         ? event?.board?.rows.find((r) => r.answer.id === option)?.price ??
           latest(base, at)
-        : event || p.splitFrames?.length
+        : event || p.quoteFrames?.length
         ? raw
         : ts[upper(p.moments, at) - 1]?.price ?? p.tape.open
       const value =
@@ -634,7 +649,13 @@ export class StoryPicture {
           : priceLabel(m, readout)
       const action = trade
         ? (trade.amount < 0 ? 'Last trade · sold ' : 'Last trade · bought ') +
-          (trade.side > 0 ? 'YES' : 'NO') +
+          (m.outcomeType === 'STONK'
+            ? trade.side > 0
+              ? 'LONG'
+              : 'SHORT'
+            : trade.side > 0
+            ? 'YES'
+            : 'NO') +
           ' · ' +
           mana(trade.amount)
         : 'Waiting for first trade'
@@ -979,7 +1000,7 @@ export class StoryPicture {
       const amber = colors.dark ? '#FFC568' : '#A55609'
       pic.cap('At the last trade', 540, 531, 29, slate, 'center')
       pic.text(
-        priceLabel(m, p.tape.last),
+        priceLabel(m, p.tape.trades.at(-1)!.price),
         289,
         719,
         144,

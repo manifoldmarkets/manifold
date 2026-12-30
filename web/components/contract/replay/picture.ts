@@ -635,7 +635,8 @@ export class Picture extends ReplayArt {
       if (closing) this.credit()
       return
     }
-    const mt = closing ? p.tape.trades.at(-1)!.time : p.tape.trades[0].time
+    const mt = p.tape.trades[0].time
+    const lastTime = Math.max(ts.at(-1)!.time, p.quoteFrames?.at(-1)?.time ?? 0)
     const orbit = (front: boolean) => {
       ids.forEach((id, i) => {
         const angle = (i / ids.length) * tau + 0.37 * dt + 0.31
@@ -730,10 +731,7 @@ export class Picture extends ReplayArt {
         940
       )
       this.text(
-        day(mt) +
-          (day(mt) === day(ts.at(-1)!.time)
-            ? ''
-            : '   –   ' + day(ts.at(-1)!.time)),
+        day(mt) + (day(mt) === day(lastTime) ? '' : '   –   ' + day(lastTime)),
         540,
         1182,
         47,
@@ -1445,15 +1443,15 @@ export class Picture extends ReplayArt {
     // A note may fall in a long gap. Don't jump the clock or an answer's
     // linked quote back to the previous fill when the pause ends.
     const latest = this.event ?? this.markers[upper(this.markerTimes, t) - 1]
-    const { anchor, now, boardIndex, split } = frameSnapshot(
+    const { anchor, now, boardIndex, quote } = frameSnapshot(
       p,
       t,
       latest,
       this.event
     )
     const q =
-      anchor?.price ?? split?.price ?? (idx < 0 ? p.tape.open : ts[idx].price)
-    const shown = this.event || split ? q : this.readout?.(t) ?? q
+      anchor?.price ?? quote?.price ?? (idx < 0 ? p.tape.open : ts[idx].price)
+    const shown = this.event || quote?.split ? q : this.readout?.(t) ?? q
     this.title(this.style.title || m.question, 207, 53, 3)
     if (this.feature) {
       this.feature.draw(t, idx, now, q, shown, this.event)

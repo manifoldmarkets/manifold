@@ -25,6 +25,13 @@ export function otherSplits(m: Market, bets: Bet[]) {
   const splits = new Map<number, Map<string, number>>()
   const firstChanges = new Map<number, Map<string, Bet>>()
   const history: Bet[] = []
+  // V1 issues a batch of NO redemptions after creating the answer, before
+  // granting shares. Only group the new answer's own zero-share batch,
+  // never a normal arbitrage update accompanying a paid execution.
+  const legacy = m.mechanism === 'cpmm-multi-1'
+  const batches = new Map<number, Bet[]>()
+  const executions = new Set<number>()
+  const lastGrant = new Map<number, number>()
   const rows = bets.map((b) => {
     if (
       b.contractId !== m.id ||
@@ -38,6 +45,19 @@ export function otherSplits(m: Market, bets: Bet[]) {
     )
       return b
     const index = upper(times, b.createdTime) - 1
+    if (legacy && index >= 0) {
+      if (b.amount !== 0 && !b.isRedemption) executions.add(b.createdTime)
+      if (
+        b.isRedemption &&
+        b.amount === 0 &&
+        b.shares === 0 &&
+        b.outcome === 'NO'
+      ) {
+        const group = batches.get(b.createdTime) ?? []
+        group.push(b)
+        batches.set(b.createdTime, group)
+      }
+    }
     const transfer =
       b.isRedemption &&
       !b.isAutoRedemption &&
@@ -60,12 +80,46 @@ export function otherSplits(m: Market, bets: Bet[]) {
       return b
     }
     if (index < 0) return b
+    lastGrant.set(index, Math.max(lastGrant.get(index) ?? 0, b.createdTime))
     const observed = splits.get(index) ?? new Map<string, number>()
     observed.set(b.answerId, b.probAfter)
     splits.set(index, observed)
     return { ...b, createdTime: times[index] }
   })
-  if (!splits.size) return { bets, quotes }
+  const retimed = new Map<Bet, number>()
+  if (legacy) {
+    for (const [at, group] of batches) {
+      const index = upper(times, at) - 1
+      const time = times[index]
+      if (executions.has(at) || at > (lastGrant.get(index) ?? Infinity))
+        continue
+      const added = group.find((b) => b.answerId === additions[index].id)
+      if (
+        !added ||
+        firstChanges.get(index)?.get(added.answerId!) !== added ||
+        !group.some((b) => b.answerId === other.id && b.userId === added.userId)
+      )
+        continue
+      // Use all post-arbitrage prices together, including when there are
+      // no Other holders and therefore no grants at all.
+      for (const b of group) {
+        if (b.userId !== added.userId) continue
+        retimed.set(b, time)
+        quotes.push({ id: b.answerId!, time, price: b.probAfter, split: true })
+      }
+      splits.delete(index)
+    }
+  } else if (m.mechanism === 'cpmm-multi-2') {
+    // No account receives a transfer if nobody held Other. Creation still
+    // changes the odds, even when there is no later trade on the new answer.
+    for (const [i, a] of additions.entries()) {
+      if (
+        !splits.has(i) &&
+        a.createdTime! > (other.createdTime ?? m.createdTime)
+      )
+        splits.set(i, new Map())
+    }
+  }
   history.sort((a, b) => a.createdTime - b.createdTime)
   let i = 0,
     previous: number | undefined
@@ -75,12 +129,9 @@ export function otherSplits(m: Market, bets: Bet[]) {
     while (i < history.length && history[i].createdTime <= time)
       previous = history[i++].probAfter
     // A recorded price on Other always takes precedence.
-    if (observed.has(other.id) || history[i - 1]?.createdTime === time) {
-      previous = observed.get(other.id) ?? previous
-      continue
-    }
-    const opening = observed.get(additions[index].id)
-    if (!price(opening)) continue
+    const observedOther =
+      observed.get(other.id) ??
+      (history[i - 1]?.createdTime === time ? previous : undefined)
     // The next change records the price just before that change. It can
     // only describe this split if no further answer has been added since.
     const firstPrice = (answer: Answer) => {
@@ -94,12 +145,25 @@ export function otherSplits(m: Market, bets: Bet[]) {
         return getCpmmProbability(answer.pool, answer.p)
       if (!m.isResolved && !answer.resolution) return answer.probability
     }
+    const added = additions[index]
+    const opening = observed.get(added.id) ?? firstPrice(added)
+    if (!observed.has(added.id))
+      quotes.push({
+        id: added.id,
+        time,
+        price: price(opening) ? opening : undefined,
+        split: true,
+      })
+    if (price(observedOther)) {
+      previous = observedOther
+      continue
+    }
     const recorded = firstPrice(other)
     // Between consecutive v2 splits, Other funds the opening down to 1%.
     // Below 1% it keeps its price (addAnswerToCpmmMulti2Pools).
     const after = price(recorded)
       ? recorded
-      : m.mechanism === 'cpmm-multi-2' && price(previous)
+      : m.mechanism === 'cpmm-multi-2' && price(previous) && price(opening)
       ? Math.max(Math.min(previous, MIN_CPMM_PROB), previous - opening)
       : undefined
     // If an older mechanism did not leave enough evidence, break the
@@ -108,9 +172,11 @@ export function otherSplits(m: Market, bets: Bet[]) {
     // At the price floor some of the opening comes from listed answers.
     // They need their own observations, not a proportional approximation.
     if (
-      price(previous) &&
-      price(after) &&
-      Math.abs(previous - after - opening) > 1e-8
+      (price(previous) &&
+        price(after) &&
+        price(opening) &&
+        Math.abs(previous - after - opening) > 1e-8) ||
+      (!price(previous) && price(after) && after <= MIN_CPMM_PROB)
     )
       for (const a of m.answers!) {
         if (
@@ -129,5 +195,13 @@ export function otherSplits(m: Market, bets: Bet[]) {
       }
     previous = after
   }
-  return { bets: rows, quotes }
+  return {
+    bets: retimed.size
+      ? rows.map((b) => {
+          const time = retimed.get(b)
+          return time == null ? b : { ...b, createdTime: time }
+        })
+      : rows,
+    quotes,
+  }
 }

@@ -184,20 +184,26 @@ export function frameSnapshot(
   }
   const boardIndex = lo - 1
   const entry = p.tape.positions[upper(p.positionMoments, at) - 1]
-  // A transfer is itself a position entry. Only an actual subsequent
-  // execution can supersede its price on the single-answer chart.
+  // Indirect quotes move the selected answer even without a share transfer.
   const lastTrade = p.tape.trades[upper(p.moments, at) - 1]
-  const split = p.splitFrames?.findLast(
-    (q) => q.at <= at && q.time > (lastTrade?.time ?? 0)
-  )
+  lo = 0
+  hi = p.quoteFrames?.length ?? 0
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (p.quoteFrames![mid].at <= at) lo = mid + 1
+    else hi = mid
+  }
+  const quote = p.quoteFrames?.[lo - 1]
+  const indirect =
+    quote && quote.time > (lastTrade?.time ?? 0) ? quote : undefined
   const time = Math.max(
     p.tape.answer?.createdTime ?? p.tape.market.createdTime,
     p.board?.[boardIndex]?.time ?? 0,
-    split?.time ?? 0,
+    indirect?.time ?? 0,
     entry?.time ?? 0
   )
   const anchor = held ?? (latest && latest.time >= time ? latest : undefined)
-  return { boardIndex, anchor, split, now: anchor?.time ?? time }
+  return { boardIndex, anchor, quote: indirect, now: anchor?.time ?? time }
 }
 
 // Mirror the date on the preview. In particular, don't interpolate forward

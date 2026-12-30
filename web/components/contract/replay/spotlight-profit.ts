@@ -122,7 +122,7 @@ export function spotlightProfit(
   if (!book && entries !== trades)
     for (const q of tape.quotes ?? [])
       changes.push({ at: cursor(q.t), id: '', price: q.p })
-  for (const q of p.splitFrames ?? [])
+  for (const q of p.quoteFrames ?? [])
     changes.push({ at: q.at, id: '', price: q.price ?? NaN })
   if (book) {
     const paths =
@@ -137,7 +137,9 @@ export function spotlightProfit(
       if (
         !valid(resolutionTime) ||
         resolutionTime <= 0 ||
-        resolutionTime >= trades[trades.length - 1].time
+        tape.market.shouldAnswersSumToOne ||
+        resolutionTime < (a.createdTime ?? tape.market.createdTime) ||
+        resolutionTime > (book.range?.end ?? tape.loaded)
       )
         continue
       const payout =

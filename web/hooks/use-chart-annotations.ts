@@ -1,3 +1,4 @@
+import { observeChartChange } from './chart-annotation-updates'
 import { useState, useEffect } from 'react'
 import { PointerMode } from 'web/components/charts/helpers'
 import { useUser } from 'web/hooks/use-user'
@@ -47,6 +48,7 @@ export const useAnnotateChartTools = (
 
   const apply = ({ id, contract_id, annotation }: Change) => {
     if (contract_id !== contract.id) return
+    observeChartChange(id)
     setChartAnnotations((prev) => {
       const rest = prev.filter((note) => note.id !== id)
       return annotation

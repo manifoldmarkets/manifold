@@ -85,7 +85,7 @@ From the web workspace in PowerShell, with the monorepo dependencies installed, 
 
 ```powershell
 $env:TS_NODE_COMPILER_OPTIONS='{"module":"CommonJS","moduleResolution":"node","jsx":"react-jsx"}'
-node --test -r ts-node/register/transpile-only -r tsconfig-paths/register components/contract/replay/model.test.ts
+node --test -r ts-node/register/transpile-only -r tsconfig-paths/register components/contract/replay/model.test.ts hooks/chart-annotation-updates.test.ts
 yarn tsc --noEmit
 ```
 
