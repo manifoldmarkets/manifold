@@ -14,6 +14,7 @@ import { removeUndefinedProps } from 'common/util/object'
 import { isEmpty } from 'lodash'
 import { trackPublicEvent } from 'shared/analytics'
 import { trackAuditEvent } from 'shared/audit-events'
+import { closeEmailsSentAfterMove } from 'shared/close-reminder-count'
 import { throwErrorIfNotMod } from 'shared/helpers/auth'
 import { ALL_PERP_LAUNCH_MARKETS } from 'shared/perps/launch-manifest'
 import { recordContractEdit } from 'shared/record-contract-edit'
@@ -184,6 +185,7 @@ export const updateMarket: APIHandler<'market/:contractId/update'> =
       question,
       coverImageUrl,
       closeTime,
+      closeEmailsSent: closeEmailsSentAfterMove(contract, closeTime),
       visibility,
       unlistedById: visibility === 'unlisted' ? auth.uid : undefined,
       addAnswersMode,
