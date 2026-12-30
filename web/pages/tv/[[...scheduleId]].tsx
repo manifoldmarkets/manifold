@@ -22,7 +22,8 @@ export async function getStaticProps(props: {
     .select('*')
     .order('start_time', { ascending: true })
 
-  if (scheduleId) {
+  // /tv/schedule is the list. As an id, it would fail the whole query.
+  if (scheduleId && scheduleId !== 'schedule') {
     query = query.or(`end_time.gt.${cutoff},id.eq.${scheduleId}`)
   } else {
     query = query.gt('end_time', cutoff)
