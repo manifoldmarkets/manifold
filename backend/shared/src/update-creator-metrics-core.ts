@@ -133,7 +133,7 @@ const getPeriodTradersByUserId = async (
   )
 }
 
-const getCreatorTraders = async (
+export const getCreatorTraders = async (
   pg: SupabaseDirectClient,
   userIds: string[],
   since: number
