@@ -12,7 +12,7 @@ import { pointer, select } from 'd3-selection'
 import { CurveFactory, area, line } from 'd3-shape'
 import { ZoomBehavior, zoom, zoomIdentity } from 'd3-zoom'
 import dayjs from 'dayjs'
-import { clamp, sortBy } from 'lodash'
+import { clamp, last, max, min, sortBy } from 'lodash'
 import React, {
   ReactNode,
   SVGProps,
@@ -622,6 +622,23 @@ export const getRightmostVisibleDate = (
   }
 }
 
+// The expected value can lie outside the answers. On a "before ..." market it is
+// after the last date when that date is unlikely to be met. The axis then covers
+// the whole line. It doesn't when only earlier values are outside: an
+// "above ..." market starts at half its highest number.
+export const widenToValues = (
+  range: { min: number; max: number },
+  data: { y: number }[]
+) => {
+  const value = last(data)?.y ?? NaN
+  if (!(value < range.min || value > range.max)) return range
+  const values = data.map((p) => p.y).filter(Number.isFinite)
+  return {
+    min: Math.min(range.min, min(values) ?? value),
+    max: Math.max(range.max, max(values) ?? value),
+  }
+}
+
 // Numeric analogue of binary.tsx's getVisibleYRange. Returns the full contract
 // range by default; when the user has zoomed the x-axis (e.g. by clicking 1D /
 // 1W), returns a padded y-range fit to the visible-window data, clamped to
@@ -635,14 +652,8 @@ export const getVisibleNumericYRange = (params: {
   zoomParams?: ZoomParams
   paddingFraction?: number
 }): [number, number] => {
-  const {
-    data,
-    contractMin,
-    contractMax,
-    zoomY,
-    zoomParams,
-    paddingFraction = 0.1,
-  } = params
+  const { data, zoomY, zoomParams, paddingFraction = 0.1 } = params
+  let { contractMin, contractMax } = params
 
   if (!zoomY || !zoomParams?.xScale) return [contractMin, contractMax]
 
@@ -662,18 +673,35 @@ export const getVisibleNumericYRange = (params: {
 
   let dataMin = Infinity
   let dataMax = -Infinity
+  // The last value before the range counts too: it is where the line enters.
+  let entry = { x: -Infinity, y: NaN }
   for (const { x, y } of data) {
-    if (x < minXMs || x > maxXMs) continue
-    if (!Number.isFinite(y)) continue
+    if (x > maxXMs || !Number.isFinite(y)) continue
+    if (x < minXMs) {
+      if (x >= entry.x) entry = { x, y }
+      continue
+    }
     if (y < dataMin) dataMin = y
     if (y > dataMax) dataMax = y
+  }
+  if (Number.isFinite(entry.y)) {
+    dataMin = Math.min(dataMin, entry.y)
+    dataMax = Math.max(dataMax, entry.y)
   }
   if (!Number.isFinite(dataMin) || !Number.isFinite(dataMax)) {
     return [contractMin, contractMax]
   }
+  // An earlier value can lie outside the answers too
+  contractMin = Math.min(contractMin, dataMin)
+  contractMax = Math.max(contractMax, dataMax)
 
   const contractRange = contractMax - contractMin
-  if (dataMin === dataMax) {
+  // Two expected values that should be the same can differ in their last
+  // digits, because the chances behind one of them were rescaled to add up to
+  // 100%. Fitting the axis to that difference would only show noise. Compared
+  // with the values, not the market's range, which can be huge on a log scale.
+  const noise = 1e-9 * Math.max(Math.abs(dataMin), Math.abs(dataMax))
+  if (dataMax - dataMin <= noise) {
     const flatPad = Number.isFinite(contractRange) ? contractRange * 0.05 : 0
     return [
       Math.max(dataMin - flatPad, contractMin),

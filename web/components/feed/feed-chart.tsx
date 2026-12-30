@@ -12,6 +12,7 @@ import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-i
 import { buildArray } from 'common/util/array'
 import { groupBy, mapValues } from 'lodash'
 import { SizedBinaryChart } from '../charts/contract/binary'
+import { MultiDateContractChart } from '../charts/contract/multi-date'
 import { MultiNumericContractChart } from '../charts/contract/multi-numeric'
 import { SizedContainer } from '../sized-container'
 import { getBetPoints } from 'common/bets'
@@ -111,17 +112,27 @@ export function FeedNumericChart(props: {
   if (multiPoints && Object.keys(multiPoints).length > 0) {
     return (
       <SizedContainer className={clsx('w-full pb-3 pr-10', className)}>
-        {(w, h) => (
-          <MultiNumericContractChart
-            contract={contract as MultiNumericContract}
-            multiPoints={multiPoints}
-            width={w}
-            height={h}
-            zoomY
-            noWatermark
-            yKind={contract.outcomeType === 'DATE' ? 'date' : undefined}
-          />
-        )}
+        {(w, h) =>
+          contract.outcomeType === 'DATE' ? (
+            <MultiDateContractChart
+              contract={contract}
+              multiPoints={multiPoints}
+              width={w}
+              height={h}
+              zoomY
+              noWatermark
+            />
+          ) : (
+            <MultiNumericContractChart
+              contract={contract}
+              multiPoints={multiPoints}
+              width={w}
+              height={h}
+              zoomY
+              noWatermark
+            />
+          )
+        }
       </SizedContainer>
     )
   }

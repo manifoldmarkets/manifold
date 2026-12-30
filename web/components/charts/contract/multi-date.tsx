@@ -7,6 +7,7 @@ import {
   getEndDate,
   getRightmostVisibleDate,
   getVisibleNumericYRange,
+  widenToValues,
   ZoomParams,
 } from '../helpers'
 import { SingleValueHistoryChart } from '../generic-charts'
@@ -119,6 +120,7 @@ export const MultiDateContractChart = (props: {
   zoomParams?: ZoomParams
   showZoomer?: boolean
   zoomY?: boolean
+  noWatermark?: boolean
 }) => {
   const {
     contract,
@@ -128,6 +130,7 @@ export const MultiDateContractChart = (props: {
     zoomParams,
     showZoomer,
     zoomY,
+    noWatermark,
   } = props
   const start = contract.createdTime
   const end = getEndDate(contract)
@@ -149,7 +152,10 @@ export const MultiDateContractChart = (props: {
     ],
     [betPoints, end, endP, now]
   )
-  const { min: answerMin, max: answerMax } = getMinMax(contract)
+  const { min: answerMin, max: answerMax } = widenToValues(
+    getMinMax(contract),
+    singlePointData
+  )
   const [minY, maxY] = getVisibleNumericYRange({
     data: singlePointData,
     contractMin: answerMin,
@@ -184,6 +190,7 @@ export const MultiDateContractChart = (props: {
         />
       )}
       color={NUMERIC_GRAPH_COLOR}
+      noWatermark={noWatermark}
       yKind="date"
     />
   )
