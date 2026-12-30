@@ -13,16 +13,16 @@ export const getuserisgroupmember = authEndpoint(async (req, auth) => {
     return { isGroupMember: false }
   }
   const pg = createSupabaseDirectClient()
-  const { id: groupId } = await pg.one(
-    'select id from groups where slug = $1',
-    [groupSlug]
-  )
+  const group = await pg.oneOrNone('select id from groups where slug = $1', [
+    groupSlug,
+  ])
+  if (!group) return { isGroupMember: false }
   const userIsMember = await pg.one(
     `select exists(
         select * from group_members
         where group_id = $1
         and member_id= $2)`,
-    [groupId, auth.uid]
+    [group.id, auth.uid]
   )
   return { isGroupMember: userIsMember.exists }
 })

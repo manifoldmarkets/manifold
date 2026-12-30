@@ -1,4 +1,4 @@
-import { APIHandler } from './helpers/endpoint'
+import { APIError, APIHandler } from './helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { FieldVal } from 'shared/supabase/utils'
 import { updatePrivateUser } from 'shared/supabase/users'
@@ -12,15 +12,14 @@ export const blockGroup: APIHandler<'group/:slug/block'> = async (
     `select id from groups where slug = $1`,
     slug
   )
-  if (group.id) {
-    await pg.none(
-      `delete
+  if (!group) throw new APIError(404, 'Group not found')
+  await pg.none(
+    `delete
        from group_members
        where member_id = $1
          and group_id = $2`,
-      [auth.uid, group.id]
-    )
-  }
+    [auth.uid, group.id]
+  )
   await updatePrivateUser(pg, auth.uid, {
     blockedGroupSlugs: FieldVal.arrayConcat(slug),
   })
