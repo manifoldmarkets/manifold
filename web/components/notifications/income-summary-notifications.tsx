@@ -51,7 +51,10 @@ import {
   PARTNER_UNIQUE_TRADER_THRESHOLD,
 } from 'common/partner'
 import { getEffectiveTier } from 'common/user'
-import { TokenNumber } from 'web/components/widgets/token-number'
+import {
+  type NumberDisplayType,
+  TokenNumber,
+} from 'web/components/widgets/token-number'
 import { first } from 'lodash'
 import { truncateText } from '../widgets/truncate'
 import { BettingStreakProgressModal } from '../profile/first-streak-modal'
@@ -333,7 +336,11 @@ export function QuestIncomeNotification(props: {
       onClick={() => setOpen(true)}
     >
       <span className="line-clamp-3">
-        <IncomeNotificationLabel notification={notification} /> Bonus for{' '}
+        <IncomeNotificationLabel
+          notification={notification}
+          numberType={'toDecimal'}
+        />{' '}
+        Bonus for{' '}
         <PrimaryNotificationLink
           text={`completing the ${
             QUEST_DETAILS[questType]?.title ?? 'weekly'
@@ -427,6 +434,7 @@ export function BettingStreakBonusIncomeNotification(props: {
               isInline={true}
               amount={bonusAmount}
               coinType={'mana'}
+              numberType={'toDecimal'}
             />
           )}{' '}
           {bonusAmount && bonusAmount >= maxBonus && <span>(max) </span>}
@@ -792,15 +800,17 @@ export function LeagueChangedNotification(props: {
 function IncomeNotificationLabel(props: {
   notification: Notification
   token?: 'M$' | 'CASH'
+  numberType?: NumberDisplayType
   className?: string
 }) {
-  const { notification, token = 'M$', className } = props
+  const { notification, token = 'M$', numberType, className } = props
   const { sourceText } = notification
   return sourceText && token === 'M$' ? (
     <TokenNumber
       className={clsx('text-teal-600', className)}
       amount={parseFloat(sourceText)}
       coinType={'mana'}
+      numberType={numberType}
       isInline
     />
   ) : sourceText && token === 'CASH' ? (

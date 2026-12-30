@@ -646,7 +646,7 @@ function LimitOrderCancelledNotification(props: {
     betAnswer,
   } = (data as BetFillData) ?? {}
 
-  const amountRemaining = formatMoney(parseInt(sourceText ?? '0'))
+  const amountRemaining = formatMoney(parseFloat(sourceText ?? '0'))
   const limitAt =
     dataLimitAt !== undefined
       ? dataLimitAt
@@ -759,7 +759,7 @@ function LimitOrderExpiredNotification(props: {
 
   const [isLoading, setIsLoading] = useState(false)
 
-  const amountRemaining = formatMoney(parseInt(sourceText ?? '0'))
+  const amountRemaining = formatMoney(parseFloat(sourceText ?? '0'))
   const limitAt =
     dataLimitAt !== undefined
       ? dataLimitAt
@@ -903,7 +903,9 @@ function BetFillNotification(props: {
     outcomeType,
     betAnswer,
   } = (data as BetFillData) ?? {}
-  const amount = formatMoney(parseInt(sourceText ?? '0'))
+  // A filled order can add up to 24.999999999999996 of 25: formatMoney shows
+  // that as 25, but parseInt makes it 24.
+  const amount = formatMoney(parseFloat(sourceText ?? '0'))
   const limitAt =
     dataLimitAt !== undefined
       ? dataLimitAt
@@ -933,16 +935,18 @@ function BetFillNotification(props: {
       <span>{amount} of your limit order was filled</span>
     )
 
+  const isComplete =
+    limitOrderRemaining !== undefined && floatingEqual(limitOrderRemaining, 0)
   const subtitle = (
     <>
-      {limitOrderRemaining === 0 && (
+      {isComplete && (
         <>
           Your limit order{' '}
           {limitOrderTotal && <>for {formatMoney(limitOrderTotal)}</>} is
           complete
         </>
       )}
-      {!!limitOrderRemaining && (
+      {!!limitOrderRemaining && !isComplete && (
         <>
           You have {formatMoney(limitOrderRemaining)}
           {limitOrderTotal && <>/{formatMoney(limitOrderTotal)}</>} remaining in
