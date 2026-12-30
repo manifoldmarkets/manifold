@@ -96,6 +96,7 @@ import { CancelLabel } from '../outcome-label'
 import { PerpOverview } from '../perps/perp-overview'
 import { PollPanel } from '../poll/poll-panel'
 import { AlertBox } from '../widgets/alert-box'
+import { AnswerColorText } from '../widgets/answer-color-text'
 import { GradientContainer } from '../widgets/gradient-container'
 import { LoadingIndicator } from '../widgets/loading-indicator'
 import { Tooltip } from '../widgets/tooltip'
@@ -1107,9 +1108,9 @@ const BinaryChoiceOverview = (props: {
     <>
       {!contract.isResolved && (
         <Row className={clsx('justify-start gap-1 text-xl')}>
-          <span style={{ color: getAnswerColor(leadingAnswer) }}>
+          <AnswerColorText color={getAnswerColor(leadingAnswer)}>
             {leadingAnswer.text}
-          </span>
+          </AnswerColorText>
           <span>{formatPercent(leadingAnswer.prob)}</span>
           {getIsLive(contract) && (
             <Row className="items-center  gap-2 text-base text-red-500">

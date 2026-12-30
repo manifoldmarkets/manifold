@@ -32,11 +32,11 @@ import { Row } from '../layout/row'
 import {
   BinaryOutcomeLabel,
   NoLabel,
-  OutcomeLabel,
   ProbPercentLabel,
   YesLabel,
 } from '../outcome-label'
 import { UserHovercard } from '../user/user-hovercard'
+import { AnswerColorText } from '../widgets/answer-color-text'
 import { Avatar, EmptyAvatar } from '../widgets/avatar'
 import { Linkify } from '../widgets/linkify'
 import { Tooltip } from '../widgets/tooltip'
@@ -440,7 +440,7 @@ export const BinaryMultiSellRow = (props: {
         />
       )}
       <Button
-        className="!py-1"
+        className="group/sell !py-1"
         size="xs"
         color="gray-outline"
         onClick={(e) => {
@@ -451,12 +451,13 @@ export const BinaryMultiSellRow = (props: {
       >
         <Row className={'gap-1'}>
           Sell {Math.floor(sharesSum)}
-          <OutcomeLabel
-            outcome={sharesOutcome}
-            contract={contract}
-            truncate={'short'}
-            pseudonym={answerPseudonym}
-          />
+          <AnswerColorText
+            color={answerPseudonym[sharesOutcome].pseudonymColor}
+            // The button fills with grey on hover.
+            className="group-hover/sell:text-inherit"
+          >
+            {answerPseudonym[sharesOutcome].pseudonymName}
+          </AnswerColorText>
           shares
         </Row>
       </Button>
