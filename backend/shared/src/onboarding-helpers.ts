@@ -19,7 +19,10 @@ import {
 import { Notification } from 'common/notification'
 import { sendBonusWithInterestingMarketsEmail } from 'shared/emails'
 import { bulkInsertNotifications } from 'shared/supabase/notifications'
-import { getForYouMarkets } from 'shared/weekly-markets-emails'
+import {
+  FILTER_EMAIL_MARKETS,
+  getEmailMarkets,
+} from 'shared/weekly-markets-emails'
 import { bulkIncrementBalances } from './supabase/users'
 import { convertUser, convertPrivateUser } from 'common/supabase/users'
 import { bulkUpdateData } from './supabase/utils'
@@ -269,13 +272,14 @@ const sendSignupBonusEmail = async (emailData: {
   bonusAmount: number
 }) => {
   const { user, privateUser, bonusAmount } = emailData
-  const contractsToSend = await getForYouMarkets(privateUser.id, 6, privateUser)
+  const contractsToSend = await getEmailMarkets(privateUser, 6)
 
   await sendBonusWithInterestingMarketsEmail(
     user,
     privateUser,
     contractsToSend,
-    bonusAmount
+    bonusAmount,
+    FILTER_EMAIL_MARKETS
   )
 }
 

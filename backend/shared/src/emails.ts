@@ -21,6 +21,7 @@ import { formatNumericProbability } from 'common/pseudo-numeric'
 import { inferPriceDecimals } from 'common/perps/format'
 import { emailAddress } from './helpers/email-address'
 import { sendTemplateEmail, sendTextEmail } from './send-email'
+import { classifyQuestionSensitivity } from 'shared/helpers/email-subject-safety'
 import { contractUrl, getPrivateUser, getUser, log } from 'shared/utils'
 import { getContractOGProps } from 'common/contract-seo'
 import {
@@ -549,10 +550,30 @@ export const sendNewAnswerEmail = async (
   )
 }
 
+// Sensitive questions may be in the email, but never in its subject or in the
+// inbox preview, which the template holds in a hidden line at the top.
+const getScreenedSubject = async (contractsToSend: Contract[]) => {
+  const shownContracts = contractsToSend.slice(0, 6)
+  const sensitiveById = await classifyQuestionSensitivity(shownContracts)
+  const safeQuestions = shownContracts
+    .filter((c) => !sensitiveById.get(c.id))
+    .map((c) => c.question)
+  return safeQuestions.length > 0
+    ? {
+        subject: `${safeQuestions[0]} & 5 more interesting markets on Manifold`,
+        previewText: safeQuestions.join(' · '),
+      }
+    : {
+        subject: '6 interesting markets on Manifold this week',
+        previewText: 'Six markets picked for you this week',
+      }
+}
+
 export const sendInterestingMarketsEmail = async (
   userName: string,
   privateUser: PrivateUser,
-  contractsToSend: Contract[]
+  contractsToSend: Contract[],
+  screened = false
 ) => {
   if (isSportsBdlEnabled() && contractsToSend.length < 6) return false
   if (!privateUser || !privateUser.email) {
@@ -570,13 +591,22 @@ export const sendInterestingMarketsEmail = async (
 
   const firstName = userName.split(' ')[0]
 
+  // Unscreened, this is the email exactly as it was before screening existed.
+  const { subject, previewText } = screened
+    ? await getScreenedSubject(contractsToSend)
+    : {
+        subject: `${contractsToSend[0].question} & 5 more interesting markets on Manifold`,
+        previewText: '',
+      }
+
   const sent = await sendTemplateEmail(
     privateUser.email,
-    `${contractsToSend[0].question} & 5 more interesting markets on Manifold`,
+    subject,
     'interesting-markets',
     {
       name: firstName,
       unsubscribeUrl,
+      previewText,
       question1Title: contractsToSend[0].question,
       question1Link: contractUrl(contractsToSend[0]),
       question1ImgSrc: imageSourceUrl(contractsToSend[0]),
@@ -604,7 +634,8 @@ export const sendBonusWithInterestingMarketsEmail = async (
   user: User,
   privateUser: PrivateUser,
   contractsToSend: Contract[],
-  bonusAmount: number
+  bonusAmount: number,
+  screened = false
 ) => {
   if (!privateUser || !privateUser.email) return
   let unsubscribeUrl = ''
@@ -631,6 +662,10 @@ export const sendBonusWithInterestingMarketsEmail = async (
     return
   }
 
+  const { previewText } = screened
+    ? await getScreenedSubject(contractsToSend)
+    : { previewText: '' }
+
   await sendTemplateEmail(
     privateUser.email,
     `Interesting questions on Manifold + ${bonusAmount} bonus mana`,
@@ -638,6 +673,7 @@ export const sendBonusWithInterestingMarketsEmail = async (
     {
       name: firstName,
       unsubscribeUrl,
+      previewText,
       bonusAmount: formatMoney(bonusAmount),
       question1Title: contractsToSend[0].question,
       question1Link: contractUrl(contractsToSend[0]),
