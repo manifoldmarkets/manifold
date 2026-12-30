@@ -19,3 +19,10 @@ export const withEmailCampaign = (
 export const TRENDING_EMAIL_CAMPAIGN = 'email-trending'
 // The version everyone gets when no test is running.
 export const CURRENT_EMAIL_VERSION = 'current'
+
+/**
+ * What links and Mailgun call a version. During a test it includes the test's
+ * name, so clicks on last week's email don't count towards this week's test.
+ */
+export const getEmailVersionLabel = (version: string, test?: string) =>
+  test ? `${test}-${version}` : version

@@ -59,12 +59,14 @@ export async function sendWeeklyMarketsEmails() {
             6,
             privateUser
           )
+          const pick = picks.get(privateUser.id)
           // TODO: bulkify this
           const outcome = await sendInterestingMarketsEmail(
             privateUser.name,
             privateUser,
             contractsToSend,
-            picks.get(privateUser.id)?.version
+            pick?.version,
+            pick?.test
           )
           outcomes.set(privateUser.id, outcome)
           if (userIdsToAverageTopicConversionScores[privateUser.id]) {

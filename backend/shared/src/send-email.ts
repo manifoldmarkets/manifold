@@ -7,6 +7,10 @@ const initMailgun = () => {
   return mailgun({ apiKey, domain: 'mg.manifold.markets' })
 }
 
+// Mailgun reports on each tag separately, and allows an email several.
+const withExtraTags = (tag: string, extraTags: string[]) =>
+  extraTags.length > 0 ? [tag, ...extraTags] : tag
+
 // Who an email went to stays out of the logs: the id Mailgun gave it finds the
 // recipient in Mailgun's own log.
 export const sendTextEmail = async (
@@ -39,7 +43,8 @@ export const sendTemplateEmail = async (
   subject: string,
   templateId: string,
   templateData: Record<string, string>,
-  options?: Partial<mailgun.messages.SendTemplateData>
+  options?: Partial<mailgun.messages.SendTemplateData>,
+  extraTags: string[] = []
 ) => {
   const data: mailgun.messages.SendTemplateData = {
     ...options,
@@ -48,7 +53,7 @@ export const sendTemplateEmail = async (
     subject,
     template: templateId,
     'h:X-Mailgun-Variables': JSON.stringify(templateData),
-    'o:tag': templateId,
+    'o:tag': withExtraTags(templateId, extraTags),
     'o:tracking': true,
   }
   // The subject can hold a user's name, so the log says which template.
@@ -67,14 +72,15 @@ export const sendHtmlEmail = async (
   // What Mailgun's reports call this email.
   tag: string,
   email: { subject: string; html: string; text: string },
-  options?: Partial<mailgun.messages.SendData>
+  options?: Partial<mailgun.messages.SendData>,
+  extraTags: string[] = []
 ) => {
   const data: mailgun.messages.SendData = {
     ...options,
     from: options?.from ?? 'Manifold <info@manifold.markets>',
     to,
     ...email,
-    'o:tag': tag,
+    'o:tag': withExtraTags(tag, extraTags),
     'o:tracking': true,
   }
   const mg = initMailgun().messages()

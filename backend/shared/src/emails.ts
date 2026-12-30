@@ -3,6 +3,7 @@ import { formatOraclePrice } from 'common/perps/oracle-display'
 import { DOMAIN, ENV_CONFIG } from 'common/envs/constants'
 import {
   CURRENT_EMAIL_VERSION,
+  getEmailVersionLabel,
   TRENDING_EMAIL_CAMPAIGN,
   withEmailCampaign,
 } from 'common/email-campaign'
@@ -560,7 +561,8 @@ export const sendInterestingMarketsEmail = async (
   userName: string,
   privateUser: PrivateUser,
   contractsToSend: Contract[],
-  version: string = CURRENT_EMAIL_VERSION
+  version: string = CURRENT_EMAIL_VERSION,
+  test?: string
 ): Promise<EmailOutcome> => {
   const isCurrent = version === CURRENT_EMAIL_VERSION
   const versionInCode = TRENDING_EMAIL_VERSIONS[version]
@@ -586,14 +588,19 @@ export const sendInterestingMarketsEmail = async (
   if (!sendToEmail) return 'skipped'
 
   const firstName = userName.split(' ')[0]
+  const label = getEmailVersionLabel(version, test)
   const marketLink = (contract: Contract) =>
-    withEmailCampaign(contractUrl(contract), TRENDING_EMAIL_CAMPAIGN, version)
+    withEmailCampaign(contractUrl(contract), TRENDING_EMAIL_CAMPAIGN, label)
+
+  const testTags = test ? [label] : []
 
   if (!isCurrent) {
     const sent = await sendHtmlEmail(
       privateUser.email,
       'interesting-markets',
-      versionInCode.render(contractsToSend, unsubscribeUrl, marketLink)
+      versionInCode.render(contractsToSend, unsubscribeUrl, marketLink),
+      undefined,
+      testTags
     )
     return sent ? 'sent' : 'failed'
   }
@@ -623,7 +630,9 @@ export const sendInterestingMarketsEmail = async (
       question6Title: contractsToSend[5].question,
       question6Link: marketLink(contractsToSend[5]),
       question6ImgSrc: imageSourceUrl(contractsToSend[5]),
-    }
+    },
+    undefined,
+    testTags
   )
   return sent ? 'sent' : 'failed'
 }
