@@ -25,6 +25,7 @@ import { escapeHtmlAttribute } from 'common/util/html'
 import { formatNumericProbability } from 'common/pseudo-numeric'
 import { inferPriceDecimals } from 'common/perps/format'
 import { emailAddress } from './helpers/email-address'
+import { EmailOutcome } from './email-sends'
 import { sendTemplateEmail, sendTextEmail } from './send-email'
 import { contractUrl, getPrivateUser, getUser, log } from 'shared/utils'
 import { getContractOGProps } from 'common/contract-seo'
@@ -558,20 +559,20 @@ export const sendInterestingMarketsEmail = async (
   userName: string,
   privateUser: PrivateUser,
   contractsToSend: Contract[]
-) => {
-  if (isSportsBdlEnabled() && contractsToSend.length < 6) return false
+): Promise<EmailOutcome> => {
+  if (isSportsBdlEnabled() && contractsToSend.length < 6) return 'skipped'
   if (!privateUser || !privateUser.email) {
     log.error('No private user or email to send interesting markets email to', {
       userName,
     })
-    return
+    return 'skipped'
   }
 
   const { unsubscribeUrl, sendToEmail } = getEmailNotificationDestinations(
     privateUser,
     'trending_markets'
   )
-  if (!sendToEmail) return
+  if (!sendToEmail) return 'skipped'
 
   const firstName = userName.split(' ')[0]
   const marketLink = (contract: Contract) =>
@@ -608,7 +609,7 @@ export const sendInterestingMarketsEmail = async (
       question6ImgSrc: imageSourceUrl(contractsToSend[5]),
     }
   )
-  return isSportsBdlEnabled() ? Boolean(sent) : undefined
+  return sent ? 'sent' : 'failed'
 }
 
 export const sendBonusWithInterestingMarketsEmail = async (
