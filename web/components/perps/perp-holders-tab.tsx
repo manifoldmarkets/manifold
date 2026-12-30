@@ -51,7 +51,7 @@ export const PerpHoldersTab = (props: {
   // poll here too so mark price / PnL / positions track the market instead
   // of freezing at page-load values (they used to fetch exactly once).
   const { contract } = useLivePerpContract(props.contract)
-  const { positions: holders, unsound } = usePerpPositions(contract.id)
+  const { positions: holders, unsound, failed } = usePerpPositions(contract.id)
   const [sortKey, setSortKey] = usePersistentInMemoryState<SortKey>(
     'profit',
     `perp-holders-sort-${contract.id}`
@@ -64,6 +64,12 @@ export const PerpHoldersTab = (props: {
   // Hoisted out of HolderRow: one resize listener for the tab, not one per row.
   const isMobile = useIsMobile(800)
 
+  if (failed)
+    return (
+      <div className="text-ink-500 p-4 text-sm" role="status">
+        The positions didn't load. We'll keep trying.
+      </div>
+    )
   if (!holders) return <LoadingIndicator />
   if (holders.length === 0)
     return (

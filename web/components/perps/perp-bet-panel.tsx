@@ -532,7 +532,9 @@ export const PerpBetPanel = (props: {
   }
 
   const submitColor = direction === 'long' ? 'green' : 'red'
-  const submitLabel = isAdd
+  const submitLabel = !positions
+    ? 'Loading positions…'
+    : isAdd
     ? `Add to ${direction} · ${formatMoney(marginAmount)}`
     : isFlip
     ? `Flip to ${direction} · ${formatMoney(marginAmount)}`
