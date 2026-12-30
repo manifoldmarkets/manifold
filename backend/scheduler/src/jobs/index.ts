@@ -91,6 +91,7 @@ import { resolveF1SportsMarkets } from './sports-f1-resolve'
 import { updateSportsLeaderboards } from './update-sports-leaderboards'
 import { updateElectionLeaderboards } from './update-election-leaderboards'
 import { sendOpsDigest } from './send-ops-digest'
+import { sendEmailReport } from './send-email-report'
 import { isManaJob } from './mana-jobs'
 
 // Which subset of jobs this process runs. The 2s oracle tick (and the other
@@ -500,6 +501,11 @@ export function createJobs(jobSet: SchedulerJobSet) {
       'weekly-markets-emails',
       '0 */2 10-17 * * 1', // every 2 minutes from 10 AM to 5:58 PM LA on Mondays
       sendWeeklyMarketsEmails
+    ),
+    createJob(
+      'send-email-report',
+      '0 0 9 * * 1,2', // Mondays and Tuesdays at 9 AM LA
+      sendEmailReport
     ),
     createJob(
       'reset-weekly-email-flags',
