@@ -45,7 +45,7 @@ import { ModActionTag } from 'web/components/moderation/mod-action'
 import { TokenNumber } from 'web/components/widgets/token-number'
 
 export default function Payments() {
-  const { payments, load } = useAllManaPayments()
+  const { payments, failed, load } = useAllManaPayments()
   return (
     <Page trackPageView={'managrams page'}>
       <SEO
@@ -55,11 +55,12 @@ export default function Payments() {
       />
       <Col>
         <span className={'text-primary-700 py-4 text-2xl'}>Managrams</span>
-        {payments ? (
-          <PaymentsContent payments={payments} forUser={null} refresh={load} />
-        ) : (
-          <LoadingIndicator />
-        )}
+        <PaymentsContent
+          payments={payments}
+          failed={failed}
+          forUser={null}
+          refresh={load}
+        />
       </Col>
     </Page>
   )
@@ -67,28 +68,29 @@ export default function Payments() {
 export const UserPayments = (props: { userId: string }) => {
   const { userId } = props
   const user = useDisplayUserById(userId)
-  const { payments, load } = useManaPayments(userId)
+  const { payments, failed, load } = useManaPayments(userId)
   return (
-    <Col className="w-full">
-      {payments ? (
-        <PaymentsContent payments={payments} forUser={user} refresh={load} />
-      ) : (
-        <Col className="items-center justify-center py-12">
-          <LoadingIndicator />
-        </Col>
-      )}
-    </Col>
+    <PaymentsContent
+      payments={payments}
+      failed={failed}
+      forUser={user}
+      refresh={load}
+    />
   )
 }
 export const PaymentsContent = (props: {
-  payments: ManaPayTxn[]
+  // Undefined until they load; the buttons work without them.
+  payments: ManaPayTxn[] | undefined
+  failed: boolean
   forUser: DisplayUser | undefined | null
   refresh: () => void
 }) => {
-  const { payments, forUser, refresh } = props
+  const { payments, failed, forUser, refresh } = props
   const user = useUser()
   const users = useUsers(
-    uniq(payments.map((payment) => [payment.fromId, payment.toId]).flat())
+    uniq(
+      (payments ?? []).map((payment) => [payment.fromId, payment.toId]).flat()
+    )
   )
 
   const [showPayModal, setShowPayModal] = useState(false)
@@ -128,7 +130,23 @@ export const PaymentsContent = (props: {
       </Row>
 
       {/* Payments List */}
-      {payments.length === 0 ? (
+      {!payments ? (
+        <Col
+          className="text-ink-600 items-center gap-3 py-12"
+          role={failed ? 'alert' : undefined}
+        >
+          {failed ? (
+            <>
+              Couldn't load payments.
+              <Button size="sm" color="gray-outline" onClick={refresh}>
+                Try again
+              </Button>
+            </>
+          ) : (
+            <LoadingIndicator />
+          )}
+        </Col>
+      ) : payments.length === 0 ? (
         <EmptyPaymentsState />
       ) : (
         <PaymentCards
