@@ -269,6 +269,69 @@ afterEach(async () => {
   await act(async () => mounted.splice(0).forEach((root) => root.unmount()))
   document.body.innerHTML = ''
 })
+
+// The hook that keeps search and filters in the URL, on a page at /browse.
+async function urlStateFixture() {
+  const urls = []
+  const router = {
+    isReady: true,
+    pathname: '/browse',
+    query: {},
+    replace: async (url) => {
+      urls.push(url)
+      const { searchParams } = new URL(url, 'https://manifold.markets')
+      router.query = Object.fromEntries(searchParams)
+      return true
+    },
+  }
+  const { usePersistentQueriesState } = load(
+    'web/hooks/use-persistent-query-state.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'next/router': { useRouter: () => router },
+      'client-common/hooks/use-persistent-in-memory-state': {
+        usePersistentInMemoryState: React.useState,
+      },
+    }
+  )
+  const probe = await mount(() =>
+    usePersistentQueriesState({ q: '', s: 'score', f: 'open' }, 'test')
+  )
+  return {
+    urls,
+    change: (update) => act(async () => probe.value[1](update)),
+    wait: (ms) => act(() => new Promise((r) => setTimeout(r, ms))),
+    get state() {
+      return probe.value[0]
+    },
+  }
+}
+
+test('typing a search updates the URL once, after the last letter', async () => {
+  const f = await urlStateFixture()
+  for (const q of ['t', 'te', 'ten', 'tenn', 'tenni', 'tennis']) {
+    await f.change({ q })
+    assert.equal(f.state.q, q)
+  }
+  await f.wait(300)
+  assert.deepEqual(f.urls, ['/browse?q=tennis&s=score&f=open'])
+
+  await f.change({ q: '' })
+  await f.wait(300)
+  assert.deepEqual(f.urls.slice(1), ['/browse?s=score&f=open'])
+})
+
+test('a filter chosen right after a sort keeps the sort', async () => {
+  const f = await urlStateFixture()
+  await f.change({ q: 'tennis' })
+  await f.wait(300)
+  await f.change({ s: 'newest' })
+  await f.change({ f: 'closed' })
+  assert.deepEqual({ ...f.state }, { q: 'tennis', s: 'newest', f: 'closed' })
+  await f.wait(300)
+  assert.equal(f.urls.at(-1), '/browse?q=tennis&s=newest&f=closed')
+})
 const zod = require('zod')
 let bdlEnabled = true
 const rollout = { isSportsBdlEnabled: () => bdlEnabled }
