@@ -54,6 +54,10 @@ export type FormState = {
   // The market this one is about (common/market-links), and how.
   linkedToContractId?: string
   linkRelation?: MarketLinkRelation
+  // The params of the link that filled in this form, and whether its topics,
+  // which load later, are in.
+  fromLink?: string
+  hasTopicsFromLink?: boolean
 }
 
 export type ValidationErrors = {
