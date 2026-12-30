@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import {
   BoardColumns,
   highlightLayout,
+  spotlightNeighbors,
   TileKind,
   tileSpan,
 } from './board-layout'
@@ -44,4 +45,14 @@ test("a tile's span never depends on its neighbours", () => {
     assert.ok(spans.every((span) => span <= columns))
     assert.ok(spans.every((span) => columns % span === 0))
   }
+})
+
+test('spotlight previews wrap around and never duplicate an event', () => {
+  for (const count of [0, 1, 2]) {
+    assert.equal(spotlightNeighbors(count, 0), undefined)
+  }
+  assert.deepEqual(spotlightNeighbors(3, 0), { previous: 2, next: 1 })
+  assert.deepEqual(spotlightNeighbors(3, 1), { previous: 0, next: 2 })
+  assert.deepEqual(spotlightNeighbors(3, 2), { previous: 1, next: 0 })
+  assert.deepEqual(spotlightNeighbors(5, 0), { previous: 4, next: 1 })
 })

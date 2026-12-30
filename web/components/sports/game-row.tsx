@@ -1283,7 +1283,7 @@ function FinishedPrice(props: { prob: number; className?: string }) {
   )
 }
 
-function TeamBadge({
+export function TeamBadge({
   team,
   featured = false,
   small = false,
