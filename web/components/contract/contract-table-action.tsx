@@ -61,6 +61,7 @@ const VoteButton = (props: { contract: Contract }) => {
         </Button>
         {open && (
           <Modal
+            ariaLabel={`Vote on ${props.contract.question}`}
             open={open}
             setOpen={setOpen}
             size="md"
@@ -181,6 +182,7 @@ export function ResolveButton(props: { contract: Contract }) {
         </Button>
         {open && (
           <Modal
+            ariaLabel={`Resolve ${contract.question}`}
             open={open}
             setOpen={setOpen}
             className={MODAL_CLASS}

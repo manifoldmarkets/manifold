@@ -120,7 +120,7 @@ export function QuestsModal(props: {
 
   if (!questToCompletionStatus)
     return (
-      <Modal open={open} setOpen={setOpen} size={'lg'}>
+      <Modal ariaLabel="Your quests" open={open} setOpen={setOpen} size={'lg'}>
         <LoadingIndicator />
       </Modal>
     )

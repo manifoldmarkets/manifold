@@ -1732,7 +1732,7 @@ function MerchItemCard(props: {
         }
       >
         <Col className="bg-canvas-0 gap-4 rounded-md p-6">
-          <div className="text-lg font-semibold">Confirm Purchase</div>
+          <h2 className="text-lg font-semibold">Confirm Purchase</h2>
           <p className="text-ink-600">
             You're ordering: <strong>{item.name}</strong>
             {!singleVariant && <> (Size: {selectedSize})</>}
@@ -1842,7 +1842,7 @@ function MerchItemCard(props: {
         }
       >
         <Col className="bg-canvas-0 gap-4 rounded-md p-6">
-          <div className="text-lg font-semibold">Shipping Address</div>
+          <h2 className="text-lg font-semibold">Shipping Address</h2>
           <p className="text-ink-500 text-sm">
             Enter your shipping details. This info is sent directly to our
             fulfillment partner and not stored by Manifold.
@@ -2088,7 +2088,7 @@ function MerchItemCard(props: {
         }
       >
         <Col className="bg-canvas-0 gap-4 rounded-md p-6">
-          <div className="text-lg font-semibold">Confirm Your Order</div>
+          <h2 className="text-lg font-semibold">Confirm Your Order</h2>
           <Col className="bg-canvas-50 gap-3 rounded-lg p-4 text-sm">
             <Row className="justify-between">
               <span className="text-ink-500">Item:</span>
@@ -6165,7 +6165,7 @@ function ShopItemCard(props: {
 
       <Modal open={confirmation.open} setOpen={confirmation.close}>
         <Col className="bg-canvas-0 gap-4 rounded-md p-6">
-          <div className="text-lg font-semibold">Confirm Purchase</div>
+          <h2 className="text-lg font-semibold">Confirm Purchase</h2>
           <p className="text-ink-600">
             {confirmation.repriced ? (
               <>

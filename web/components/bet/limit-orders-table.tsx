@@ -557,7 +557,7 @@ const RefreshLimitOrderModal = (props: {
   )
 
   return (
-    <Modal open={true} setOpen={onClose}>
+    <Modal ariaLabel={contract.question} open={true} setOpen={onClose}>
       <div className={MODAL_CLASS}>
         <Row className="mb-2 items-baseline justify-between gap-2 text-lg">
           <div className="">{contract.question}</div>

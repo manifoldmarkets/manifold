@@ -23,7 +23,7 @@ export function DailyFreeLoanModal(props: {
 
   if (!freeLoanData) {
     return (
-      <Modal open={isOpen} setOpen={setOpen}>
+      <Modal ariaLabel="Daily Loan" open={isOpen} setOpen={setOpen}>
         <Col className="bg-canvas-0 items-center justify-center rounded-md p-8">
           <LoadingIndicator />
         </Col>

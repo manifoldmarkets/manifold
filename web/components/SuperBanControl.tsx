@@ -60,7 +60,12 @@ const SuperBanControl = (props: {
         Superban
       </Button>
 
-      <Modal open={showConfirmModal} setOpen={setConfirmModal} size="md">
+      <Modal
+        ariaLabel="Superban"
+        open={showConfirmModal}
+        setOpen={setConfirmModal}
+        size="md"
+      >
         <Col className={'bg-canvas-0 text-ink-1000 rounded-md p-4 '}>
           <div className="text-left">
             <p>
@@ -79,7 +84,12 @@ const SuperBanControl = (props: {
         </Col>
       </Modal>
 
-      <Modal open={showSummaryModal} setOpen={setSummaryModal} size="md">
+      <Modal
+        ariaLabel="Superban"
+        open={showSummaryModal}
+        setOpen={setSummaryModal}
+        size="md"
+      >
         <Col className={'bg-canvas-0 text-ink-1000 rounded-md p-4 '}>
           <div className="text-center">{summaryMessage}</div>
         </Col>

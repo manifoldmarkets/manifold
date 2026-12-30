@@ -11,7 +11,11 @@ export const FollowMarketModal = (props: {
 }) => {
   const { open, setOpen, title } = props
   return (
-    <Modal open={open} setOpen={setOpen}>
+    <Modal
+      ariaLabel={title ? title : 'Following questions'}
+      open={open}
+      setOpen={setOpen}
+    >
       <Col className="bg-canvas-0 items-center gap-4 rounded-md px-8 py-6">
         <BookmarkIcon className={clsx('h-20 w-20')} aria-hidden="true" />
         <span className="text-xl">{title ? title : 'Following questions'}</span>

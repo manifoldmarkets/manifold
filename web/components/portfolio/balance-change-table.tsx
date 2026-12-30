@@ -291,7 +291,11 @@ export const BalanceChangeTable = (props: { user: User }) => {
         getNext={() => setPage(page + 1)}
       />
 
-      <Modal open={showCashoutModal} setOpen={setShowCashoutModal}>
+      <Modal
+        ariaLabel="Redemptions"
+        open={showCashoutModal}
+        setOpen={setShowCashoutModal}
+      >
         <Col className={'bg-canvas-0 gap-4 rounded-md p-4'}>
           <table className="w-full">
             <thead>

@@ -26,7 +26,7 @@ export function ShareQRButton(props: {
       >
         QR
       </Button>
-      <Modal size="sm" open={open} setOpen={setOpen}>
+      <Modal ariaLabel="QR code" size="sm" open={open} setOpen={setOpen}>
         <div className="flex flex-col items-center">
           <QRCode
             url={shareUrl}

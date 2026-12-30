@@ -1692,6 +1692,7 @@ export function ContractInfoDialog(props: {
 
   return (
     <Modal
+      ariaLabel="Market info"
       open={open}
       setOpen={setOpen}
       className="bg-canvas-0 flex flex-col gap-4 rounded p-6"

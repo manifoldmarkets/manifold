@@ -164,7 +164,12 @@ export function LinkedMarketField(props: {
           Link to the market this is about
         </button>
       )}
-      <Modal open={picking} setOpen={setPicking} size="lg">
+      <Modal
+        ariaLabel="What market is this about?"
+        open={picking}
+        setOpen={setPicking}
+        size="lg"
+      >
         <Col className="bg-canvas-0 gap-2 rounded-md p-4">
           <span className="text-ink-900 text-base font-semibold">
             What market is this about?

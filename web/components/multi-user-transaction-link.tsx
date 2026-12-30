@@ -47,15 +47,16 @@ export function MultiUserTransactionLink(props: {
 }
 
 export function MultiUserTransactionModal(props: {
+  ariaLabel?: string
   userInfos: MultiUserLinkInfo[] | null
   modalLabel: string | ReactNode
   open: boolean
   setOpen: (open: boolean) => void
   short?: boolean
 }) {
-  const { userInfos, modalLabel, open, setOpen, short } = props
+  const { ariaLabel, userInfos, modalLabel, open, setOpen, short } = props
   return (
-    <Modal open={open} setOpen={setOpen} size={'sm'}>
+    <Modal ariaLabel={ariaLabel} open={open} setOpen={setOpen} size={'sm'}>
       <Col className="bg-canvas-0 text-ink-1000 relative items-start gap-4 rounded-md p-6">
         <span className={'sticky top-0'}>{modalLabel}</span>
         {userInfos == null ? (

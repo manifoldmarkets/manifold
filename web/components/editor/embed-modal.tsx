@@ -145,7 +145,7 @@ export function EmbedModal(props: {
   const embed = embedCode(input, currentOrigin)
 
   return (
-    <Modal open={open} setOpen={setOpen}>
+    <Modal ariaLabel="Add embed" open={open} setOpen={setOpen}>
       <Col className="bg-canvas-0 gap-2 rounded p-6">
         <label
           htmlFor="embed"

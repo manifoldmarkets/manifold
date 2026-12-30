@@ -161,7 +161,7 @@ export function PushNotificationsModal(props: {
     : 0
 
   return (
-    <Modal open={open} setOpen={setOpen}>
+    <Modal ariaLabel="Enable push notifications" open={open} setOpen={setOpen}>
       <Col className="bg-canvas-0 text-ink-1000 w-full justify-start gap-3 rounded-md px-8 py-6">
         <span className="text-primary-700 mb-2 text-2xl font-semibold">
           Enable push notifications
