@@ -249,10 +249,14 @@ export async function getPostAndContractComments(
     term ? `%${term}%` : null,
   ]
 
+  // Each half stops at the last row the page can need. With only the outer
+  // LIMIT, every comment the user ever wrote is read and joined first.
+  // The deleted check is one IS DISTINCT FROM because Postgres expects "is null
+  // or = 'false'" to match 1% of rows, and then it ignores the inner LIMIT.
   const query = `
       SELECT * FROM (
         -- Contract Comments
-        SELECT
+        (SELECT
             cc.data,
             cc.created_time,
             cc.comment_id,
@@ -264,15 +268,17 @@ export async function getPostAndContractComments(
             c.visibility = 'public'
             AND cc.user_id = $3                   -- userId (must be present here)
             AND ($4 IS NULL OR cc.created_time > $4) -- afterTime
-            AND (cc.data->>'deleted' IS NULL OR cc.data->>'deleted' = 'false')
+            AND cc.data->>'deleted' IS DISTINCT FROM 'true'
             AND ($5 IS NULL OR cc.data->>'text' ILIKE $5
                             OR (cc.data->'content')::text ILIKE $5
                             OR c.question ILIKE $5)
+        ORDER BY cc.created_time DESC
+        LIMIT $1 + $2)
 
         UNION ALL
 
         -- Old Post Comments
-        SELECT
+        (SELECT
             opc.data,
             opc.created_time,
             opc.comment_id,
@@ -287,6 +293,8 @@ export async function getPostAndContractComments(
             AND ($5 IS NULL OR opc.data->>'text' ILIKE $5
                             OR (opc.data->'content')::text ILIKE $5
                             OR op.data->>'title' ILIKE $5)
+        ORDER BY opc.created_time DESC
+        LIMIT $1 + $2)
       ) AS combined_comments
       ORDER BY created_time DESC
       LIMIT $1 -- limit
