@@ -220,6 +220,8 @@ function MyApp({ Component, pageProps }: AppProps<ManifoldPageProps>) {
                 </ResetOnAccountChange>
               </NativeMessageProvider>
             </Sweepstakes>
+            {/* After the page, so the page's own effects run first. */}
+            <GoogleOneTapSetup />
           </AuthProvider>
         </ThemeProvider>
       )}
