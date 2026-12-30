@@ -25,6 +25,7 @@ export type SliderColor = keyof typeof sliderColors | `#${string}`
 export type Mark = { value: number; label: string }
 
 export function Slider(props: {
+  betAmount?: boolean
   amount: number
   onChange: (newAmount: number) => void
   min?: number
@@ -62,6 +63,7 @@ export function Slider(props: {
 
   return (
     <RxSlider.Root
+      data-welcome-tip={props.betAmount ? 'bet' : undefined}
       aria-label={ariaLabel}
       aria-valuetext={ariaValueText}
       className={clsx(

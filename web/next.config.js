@@ -2,6 +2,7 @@ const API_DOCS_URL = 'https://docs.manifold.markets/api'
 
 /** @type {import('next').NextConfig} */
 module.exports = {
+  ...(process.env.MANIFOLD_EXPLAINERS === '1' && { devIndicators: false }),
   productionBrowserSourceMaps: true,
   reactStrictMode: true,
   // eslint config moved - run `next lint` separately in CI

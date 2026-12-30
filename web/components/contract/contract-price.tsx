@@ -45,6 +45,10 @@ export function BinaryResolutionOrChance(props: {
 
   return (
     <div
+      data-welcome-tip={!resolution ? 'chance' : undefined}
+      data-welcome-chance={
+        !resolution ? formatPercent(getDisplayProbability(contract)) : undefined
+      }
       className={clsx(
         'flex items-baseline gap-2 text-2xl sm:text-3xl',
         isCol ? 'flex-col' : 'flex-row',

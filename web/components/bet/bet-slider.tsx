@@ -96,6 +96,7 @@ export const BetSlider = (props: {
 
   return (
     <Slider
+      betAmount
       className={className}
       min={0}
       max={maxSliderIndex}

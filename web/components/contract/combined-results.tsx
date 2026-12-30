@@ -40,6 +40,7 @@ type CombinedResultsProps = {
   highlightContractIds?: string[]
   answersByContractId?: { [contractId: string]: Answer[] }
   hideAvatars?: boolean
+  showAnswerFormat?: boolean
   hideActions?: boolean
   hasBets?: boolean
   discoveryVariant?: DiscoveryExperimentVariant
@@ -110,6 +111,7 @@ export function CombinedResults(props: CombinedResultsProps) {
               highlighted={highlightContractIds?.includes(item.id)}
               answers={answersByContractId?.[item.id]}
               hideAvatar={hideAvatars}
+              showAnswerFormat={props.showAnswerFormat}
               columns={contractDisplayColumns} // Pass the defined columns
               showPosition={hasBets}
               onTrackClick={

@@ -1,0 +1,64 @@
+.progress {
+  transform-origin: left;
+  transform: scaleX(0);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .reveal {
+    animation: appear 200ms ease-out 40ms both;
+  }
+  .branch {
+    stroke-dasharray: 1;
+    animation: trace 320ms ease-out 150ms both;
+  }
+  .weather {
+    animation: appear 250ms ease-out 240ms both;
+  }
+  .progress {
+    animation: advance 3.4s linear 550ms both;
+  }
+  .result {
+    animation: appear 250ms ease-out both;
+  }
+  .result.initial {
+    animation-delay: 430ms;
+  }
+  .card {
+    animation: appear 310ms ease-out 300ms both;
+  }
+  .branch.later {
+    animation-delay: 1.6s;
+  }
+  .card.later {
+    animation-delay: 1.84s;
+  }
+}
+
+@keyframes trace {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes appear {
+  from {
+    transform: translateY(5px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes advance {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
