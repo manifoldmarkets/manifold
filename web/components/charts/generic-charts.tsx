@@ -1,3 +1,7 @@
+import {
+  useConditionOverlay,
+  useConditionOverlayResolution,
+} from '../contract/condition-overlay-context'
 import { useEvent } from 'client-common/hooks/use-event'
 import clsx from 'clsx'
 import { DistributionPoint, HistoryPoint, Point, ValueKind } from 'common/chart'
@@ -567,7 +571,15 @@ export const MultiValueHistoryChart = <P extends HistoryPoint>(props: {
         zoomParams={zoomParams}
         onMouseOver={onMouseOver}
         onMouseLeave={onMouseLeave}
-        Tooltip={Tooltip}
+        Tooltip={
+          Tooltip &&
+          ((params) => (
+            <>
+              {Tooltip(params)}
+              <ConditionalOverlayTooltip time={+xScale.invert(params.x)} />
+            </>
+          ))
+        }
         noGridlines
         className="group"
         pointerMode={pointerMode}
@@ -650,6 +662,11 @@ export const MultiValueHistoryChart = <P extends HistoryPoint>(props: {
             y1={ttParams.y}
           />
         )}
+        <ConditionalOverlayLine
+          xScale={xScale}
+          yScale={yScale}
+          hoverX={ttParams?.x}
+        />
       </SVGChart>
       {showZoomer && zoomParams && (
         <ZoomSlider zoomParams={zoomParams} className="relative top-4" />
@@ -899,7 +916,7 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
 
   return (
     <>
-      <SVGChart
+      <SVGChart<Date, TooltipProps<P>>
         w={w}
         h={h}
         xAxis={xAxis}
@@ -908,7 +925,15 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
         zoomParams={zoomParams}
         onMouseOver={onMouseOver}
         onMouseLeave={onMouseLeave}
-        Tooltip={Tooltip}
+        Tooltip={
+          Tooltip &&
+          ((params) => (
+            <>
+              {Tooltip(params)}
+              <ConditionalOverlayTooltip time={+xScale.invert(params.x)} />
+            </>
+          ))
+        }
         onClick={onClick}
         xScale={xScale}
         y0={py0}
@@ -955,6 +980,11 @@ export const SingleValueHistoryChart = <P extends HistoryPoint>(props: {
         {mouse && (
           <SliceMarker color="#5BCEFF" x={mouse.x} y0={py0} y1={mouse.y} />
         )}
+        <ConditionalOverlayLine
+          xScale={xScale}
+          yScale={yScale}
+          hoverX={mouse?.x}
+        />
       </SVGChart>
       {showZoomer && zoomParams && (
         <ZoomSlider
@@ -1137,7 +1167,7 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
 
   return (
     <>
-      <SVGChart
+      <SVGChart<Date, TooltipProps<P>>
         w={w}
         h={h}
         xAxis={xAxis}
@@ -1146,7 +1176,15 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
         zoomParams={zoomParams}
         onMouseOver={onMouseOver}
         onMouseLeave={onMouseLeave}
-        Tooltip={Tooltip}
+        Tooltip={
+          Tooltip &&
+          ((params) => (
+            <>
+              {Tooltip(params)}
+              <ConditionalOverlayTooltip time={+xScale.invert(params.x)} />
+            </>
+          ))
+        }
         xScale={xScale}
         y0={py0}
         yAtTime={(x: number) => getMarkerPosition(x, undefined, true)?.y ?? 0}
@@ -1197,6 +1235,11 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
             />
           </g>
         )}
+        <ConditionalOverlayLine
+          xScale={xScale}
+          yScale={yScale}
+          hoverX={mouse?.x}
+        />
       </SVGChart>
 
       {showZoomer && zoomParams && (
@@ -1207,5 +1250,114 @@ export const SingleValueStackedHistoryChart = <P extends HistoryPoint>(props: {
         />
       )}
     </>
+  )
+}
+
+function getConditionalOverlayProbability(
+  points: HistoryPoint[] | undefined,
+  time: number
+) {
+  if (
+    !points?.length ||
+    time < points[0].x ||
+    time > points[points.length - 1].x
+  )
+    return undefined
+
+  // The overlay is a step chart, so each probability holds until the next bet.
+  const index = bisector((point: HistoryPoint) => point.x).right(points, time)
+  return points[index - 1].y
+}
+
+function ConditionalOverlayTooltip(props: { time: number }) {
+  const probability = getConditionalOverlayProbability(
+    useConditionOverlay(),
+    props.time
+  )
+  if (probability === undefined) return null
+  return (
+    <div className="text-ink-500 mt-1 text-xs">
+      Conditional market: {formatPct(probability)}
+    </div>
+  )
+}
+
+function ConditionalOverlayLine(props: {
+  xScale: ScaleTime<number, number>
+  yScale: ScaleContinuousNumeric<number, number>
+  hoverX?: number
+}) {
+  const { xScale, yScale, hoverX } = props
+  const points = useConditionOverlay()
+  const resolution = useConditionOverlayResolution()
+  if (!points?.length) return null
+
+  const [start, end] = props.xScale.domain().map((date) => date.getTime())
+  const visiblePoints = points.filter((p) => p.x >= start && p.x <= end)
+  const previous = last(points.filter((p) => p.x < start))
+  const sourceEnd = points[points.length - 1].x
+  if (previous && sourceEnd >= start && visiblePoints[0]?.x !== start) {
+    visiblePoints.unshift({ ...previous, x: start })
+  }
+  const lastVisible = last(visiblePoints)
+  if (lastVisible && lastVisible.x < end && sourceEnd > end) {
+    visiblePoints.push({ ...lastVisible, x: end })
+  }
+
+  const resolutionProbability =
+    resolution &&
+    getConditionalOverlayProbability(visiblePoints, resolution.time)
+  const resolutionX = resolution && xScale(resolution.time)
+  const resolutionY =
+    resolutionProbability === undefined
+      ? undefined
+      : yScale(resolutionProbability)
+  const hoverProbability =
+    hoverX === undefined
+      ? undefined
+      : getConditionalOverlayProbability(visiblePoints, +xScale.invert(hoverX))
+
+  return (
+    <g className="pointer-events-none">
+      <LinePath
+        data={visiblePoints}
+        px={(p) => xScale(p.x)}
+        py={(p) => yScale(p.y)}
+        curve={curveStepAfter}
+        className="stroke-primary-500"
+        strokeWidth={2}
+        strokeDasharray="5 4"
+      />
+      {resolution && resolutionX !== undefined && resolutionY !== undefined && (
+        <g>
+          <circle
+            cx={resolutionX}
+            cy={resolutionY}
+            r={4}
+            className="fill-primary-500 stroke-canvas-0"
+            strokeWidth={1}
+          />
+          <text
+            x={resolutionX + (resolutionX < 90 ? 7 : -7)}
+            y={resolutionY + (resolutionY < 20 ? 14 : -8)}
+            textAnchor={resolutionX < 90 ? 'start' : 'end'}
+            className="fill-primary-600 text-xs font-semibold"
+          >
+            Resolved
+            {resolution.label.length <= 12 ? ` ${resolution.label}` : ''}
+          </text>
+        </g>
+      )}
+      {hoverX !== undefined && hoverProbability !== undefined && (
+        <circle
+          cx={hoverX}
+          cy={yScale(hoverProbability)}
+          r={3}
+          className="fill-primary-500"
+          stroke="white"
+          strokeWidth={1}
+        />
+      )}
+    </g>
   )
 }

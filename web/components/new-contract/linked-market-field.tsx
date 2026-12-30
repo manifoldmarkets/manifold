@@ -85,7 +85,7 @@ export function LinkedMarketField(props: {
   return (
     <>
       {contractId ? (
-        <Col className="border-ink-200 bg-canvas-0 gap-2 rounded-lg border px-3 py-2.5">
+        <Col className="border-ink-200 bg-canvas-0 w-full gap-2 rounded-lg border px-3 py-2.5">
           <Row className="items-start gap-2">
             <LinkIcon className="text-ink-400 mt-0.5 h-4 w-4 shrink-0" />
             <Col className="min-w-0 flex-1 gap-0.5">

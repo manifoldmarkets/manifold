@@ -1,3 +1,6 @@
+jest.mock('./conditional-markets', () => ({
+  getConditionalChildren: jest.fn().mockResolvedValue([]),
+}))
 // Exercise the real helper's transaction/side-effect boundaries with an offline
 // database adapter. Payout inputs are empty; no live database or network is used.
 jest.mock('./supabase/init', () => ({
@@ -6,6 +9,8 @@ jest.mock('./supabase/init', () => ({
 }))
 jest.mock('./utils', () => ({
   getContractAndMetricsAndLiquidities: jest.fn(),
+  getContract: jest.fn(),
+  getUser: jest.fn(),
   isProd: () => true,
   log: jest.fn(),
   revalidateStaticProps: jest.fn(),
@@ -43,6 +48,7 @@ jest.mock('./websockets/helpers', () => ({
 }))
 
 import { APIError } from 'common/api/utils'
+import { getConditionalChildren } from './conditional-markets'
 import { MarketContract } from 'common/contract'
 import { User } from 'common/user'
 import {
@@ -51,6 +57,8 @@ import {
 } from './supabase/init'
 import {
   getContractAndMetricsAndLiquidities,
+  getContract,
+  getUser,
   revalidateStaticProps,
 } from './utils'
 import { broadcastUpdatedContract } from './websockets/helpers'
@@ -380,4 +388,55 @@ describe('one final balance per user (rounds 3 to 5)', () => {
       ])
     ).toEqual([row('a', 3, { spice_balance: 7 }), row('b', 2)])
   })
+})
+
+it('voids a failed conditional market in the same transaction', async () => {
+  const child = {
+    ...contract,
+    id: 'child',
+    condition: { contractId: contract.id, outcome: 'YES' },
+  }
+  jest.mocked(getConditionalChildren).mockResolvedValueOnce([child])
+  jest.mocked(getUser).mockResolvedValueOnce(user)
+  jest
+    .mocked(getContractAndMetricsAndLiquidities)
+    .mockResolvedValueOnce({ contract, liquidities: [], contractMetrics: [] })
+  jest
+    .mocked(getContractAndMetricsAndLiquidities)
+    .mockResolvedValueOnce({
+      contract: child,
+      liquidities: [],
+      contractMetrics: [],
+    })
+  await resolveMarketHelper(contract, user, user, { outcome: 'NO' })
+  expect(tx).toHaveBeenCalledTimes(1)
+  expect(multi).toHaveBeenCalledTimes(2)
+  expect(broadcastUpdatedContract).toHaveBeenCalledWith(
+    'public',
+    expect.objectContaining({
+      id: 'child',
+      resolution: 'CANCEL',
+      conditionCancelled: true,
+    })
+  )
+})
+
+it('blocks ordinary resolution before its source has fulfilled the condition', async () => {
+  const child = {
+    ...contract,
+    id: 'child',
+    condition: { contractId: contract.id, outcome: 'YES' },
+  }
+  jest.mocked(getContract).mockResolvedValueOnce(contract)
+  jest
+    .mocked(getContractAndMetricsAndLiquidities)
+    .mockResolvedValueOnce({
+      contract: child,
+      liquidities: [],
+      contractMetrics: [],
+    })
+  await expect(
+    resolveMarketHelper(child, user, user, { outcome: 'YES' })
+  ).rejects.toThrow('source market must resolve')
+  expect(multi).not.toHaveBeenCalled()
 })

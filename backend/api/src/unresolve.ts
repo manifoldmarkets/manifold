@@ -1,4 +1,5 @@
 import { APIError, APIHandler } from 'api/helpers/endpoint'
+import { getConditionalChildren } from 'shared/conditional-markets'
 import { requireSignedInSessionUnlessOwnManaMarket } from 'api/helpers/cash-market-session'
 import { onlyUsersWhoCanPerformAction } from 'api/helpers/rate-limit'
 import { HOUSE_LIQUIDITY_PROVIDER_ID } from 'common/antes'
@@ -37,7 +38,11 @@ import { SupabaseTransaction } from 'shared/supabase/init'
 import { UserUpdate, bulkIncrementBalancesQuery } from 'shared/supabase/users'
 import { FieldVal } from 'shared/supabase/utils'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
-import { TxnData, insertTxns } from 'shared/txn/run-txn'
+import {
+  TxnData,
+  insertTxns,
+  runTxnOutsideBetQueueIgnoringBalance,
+} from 'shared/txn/run-txn'
 import { getContract, isProd, log } from 'shared/utils'
 import {
   broadcastUpdatedAnswers,
@@ -362,6 +367,15 @@ export const unresolveMain: APIHandler<'unresolve'> = async (props, auth) => {
       unrestoredSubsidyHint
     )
 
+  for (const child of result.conditionalUpdates) {
+    if (child.answerUpdates.length)
+      broadcastUpdatedAnswers(child.id, child.answerUpdates)
+    if (child.contractWebsocketUpdates)
+      broadcastUpdatedContract(child.visibility, {
+        id: child.id,
+        ...child.contractWebsocketUpdates,
+      })
+  }
   if (result.answerUpdates.length > 0) {
     broadcastUpdatedAnswers(contractId, result.answerUpdates)
   }
@@ -376,7 +390,12 @@ export const unresolveMain: APIHandler<'unresolve'> = async (props, auth) => {
     contractId,
   })
 
-  return result
+  return {
+    success: result.success,
+    answerUpdates: result.answerUpdates,
+    contractWebsocketUpdates: result.contractWebsocketUpdates,
+    visibility: result.visibility,
+  }
 }
 
 export const unresolveInTransaction = async (
@@ -415,6 +434,12 @@ export const unresolveInTransaction = async (
   if (contract.deleted)
     throw new APIError(403, 'Deleted markets cannot be unresolved')
 
+  if (contract.conditionCancelled)
+    throw new APIError(
+      403,
+      'Unresolve the source market to undo this automatic cancellation.'
+    )
+
   const resolutionTime = await verifyUserCanUnresolve(
     tx,
     contract,
@@ -423,6 +448,13 @@ export const unresolveInTransaction = async (
     answerId
   )
 
+  const conditionalUpdates = await undoConditionalChildren(
+    tx,
+    contractId,
+    answerId,
+    userId,
+    staffPowers
+  )
   const undoResult = await undoResolution(
     tx,
     contract,
@@ -434,11 +466,85 @@ export const unresolveInTransaction = async (
 
   return {
     success: true as const,
+    conditionalUpdates,
     answerUpdates: undoResult.answerUpdates,
     contractWebsocketUpdates: undoResult.contractWebsocketUpdates,
     visibility: contract.visibility,
     unrestoredSubsidyHint: undoResult.unrestoredSubsidyHint,
   }
+}
+
+type ConditionalUndoUpdate = Awaited<ReturnType<typeof undoResolution>> & {
+  id: string
+  visibility: Contract['visibility']
+}
+async function undoConditionalChildren(
+  tx: SupabaseTransaction,
+  sourceId: string,
+  answerId: string | undefined,
+  userId: string,
+  staffPowers: boolean
+): Promise<ConditionalUndoUpdate[]> {
+  const updates: ConditionalUndoUpdate[] = []
+  for (const child of await getConditionalChildren(tx, sourceId)) {
+    if (
+      !child?.condition ||
+      child.condition.answerId !== answerId ||
+      !child.isResolved ||
+      !child.resolutionTime ||
+      (child.resolution === 'CANCEL' && !child.conditionCancelled)
+    )
+      continue
+    updates.push(
+      ...(await undoConditionalChildren(
+        tx,
+        child.id,
+        undefined,
+        userId,
+        staffPowers
+      ))
+    )
+    if (child.conditionCancelled) {
+      const debits = await tx.manyOrNone<{
+        id: string
+        bank: string
+        amount: number
+      }>(
+        `select id, to_id as bank, amount::double precision as amount from txns
+         where category = 'CANCEL_UNIQUE_BETTOR_BONUS' and from_id = $1
+         and data->'data'->>'contractId' = $2
+         and data->'data'->>'resolutionTime' = $3
+         and not exists (select 1 from txns r where r.category = 'RESTORE_UNIQUE_BETTOR_BONUS'
+           and r.data->'data'->>'revertsTxnId' = txns.id)`,
+        [child.creatorId, child.id, String(child.resolutionTime)]
+      )
+      for (const debit of debits)
+        await runTxnOutsideBetQueueIgnoringBalance(
+          tx,
+          {
+            fromId: debit.bank,
+            fromType: 'BANK',
+            toId: child.creatorId,
+            toType: 'USER',
+            category: 'RESTORE_UNIQUE_BETTOR_BONUS',
+            token: 'M$',
+            amount: debit.amount,
+            data: { contractId: child.id, revertsTxnId: debit.id },
+          },
+          false,
+          () => {}
+        )
+    }
+    const result = await undoResolution(
+      tx,
+      child,
+      userId,
+      staffPowers,
+      child.resolutionTime
+    )
+    updates.push({ ...result, id: child.id, visibility: child.visibility })
+  }
+  return updates
 }
 
 const verifyUserCanUnresolve = async (
@@ -736,7 +842,15 @@ const undoResolution = async (
       resolution: FieldVal.delete(),
       resolutions: FieldVal.delete(),
       resolutionProbability: FieldVal.delete(),
-      closeTime: Date.now(),
+      closeTime: contract.conditionCancelled
+        ? contract.conditionCloseTime ?? Date.now()
+        : Date.now(),
+      ...(contract.conditionCancelled
+        ? {
+            conditionCancelled: FieldVal.delete(),
+            conditionCloseTime: FieldVal.delete(),
+          }
+        : {}),
       prob:
         contract.mechanism === 'cpmm-1'
           ? getCpmmProbability(contract.pool, contract.p)

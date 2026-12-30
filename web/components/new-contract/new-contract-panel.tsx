@@ -17,6 +17,8 @@ import { compareTwoStrings } from 'string-similarity'
 import { setStoredContent } from 'web/components/editor/utils'
 import { useTextEditor } from 'web/components/widgets/editor'
 import { useListGroupsBySlug } from 'web/hooks/use-group-supabase'
+import { useAPIGetter } from 'web/hooks/use-api-getter'
+import { getLocalTimezoneShort } from 'client-common/lib/time'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import {
   api,
@@ -44,6 +46,7 @@ import ShortToggle from '../widgets/short-toggle'
 import { ActionBar } from './action-bar'
 import { CloseTimeSection } from './close-time-section'
 import { ContextualEditorPanel, FormState } from './contextual-editor-panel'
+import { ConditionalMarketField } from './conditional-market-field'
 import { LinkedMarketField } from './linked-market-field'
 import { MarketPreview, PreviewContractData } from './market-preview'
 import { ProminentTypeSelector } from './prominent-type-selector'
@@ -139,6 +142,17 @@ export function NewContractPanel(props: {
   const [formState, setFormState] = usePersistentLocalState<FormState>(
     getDefaultFormState(),
     'new-contract-form'
+  )
+
+  const { data: conditionalParents } = useAPIGetter(
+    'markets-by-ids',
+    { ids: formState.condition ? [formState.condition.contractId] : [] },
+    undefined,
+    `create-condition-${formState.condition?.contractId ?? 'none'}`,
+    !!formState.condition
+  )
+  const conditionalParent = conditionalParents?.find(
+    (market) => market.id === formState.condition?.contractId
   )
 
   // Fetch groups from slugs when duplicating a market
@@ -263,7 +277,15 @@ export function NewContractPanel(props: {
 
   // Update form state
   const updateField = (field: string, value: any) => {
-    setFormState((prev) => ({ ...prev, [field]: value }))
+    setFormState((prev) => ({
+      ...prev,
+      [field]: value,
+      ...(field === 'shouldAnswersSumToOne' &&
+      !value &&
+      prev.outcomeType === 'MULTIPLE_CHOICE'
+        ? { condition: undefined }
+        : {}),
+    }))
   }
 
   // Update field and clear its error when user starts fixing it
@@ -405,6 +427,7 @@ export function NewContractPanel(props: {
         neverCloses: formState.neverCloses,
         hasManuallyEditedCloseDate,
         inheritedCloseTimeFrom: formState.inheritedCloseTimeFrom,
+        condition: formState.condition,
         linkedToContractId: formState.linkedToContractId,
         linkRelation: formState.linkRelation,
         visibility: formState.visibility,
@@ -808,6 +831,11 @@ export function NewContractPanel(props: {
     setFormState((prev) => ({
       ...prev,
       outcomeType: newType,
+      condition:
+        newType === 'BINARY' ||
+        (newType === 'MULTIPLE_CHOICE' && defaultShouldAnswersSumToOne)
+          ? prev.condition
+          : undefined,
       // The explicit Never option is only available for polls.
       neverCloses: newType === 'POLL' && prev.neverCloses,
       shouldAnswersSumToOne: defaultShouldAnswersSumToOne,
@@ -957,6 +985,8 @@ export function NewContractPanel(props: {
         payload.linkRelation = formState.linkRelation ?? 'related'
       }
 
+      if (formState.condition) payload.condition = formState.condition
+
       // Add type-specific fields
       if (formState.outcomeType === 'BINARY') {
         payload.initialProb = formState.probability || 50
@@ -1027,7 +1057,12 @@ export function NewContractPanel(props: {
       })
 
       // Call API to create market
-      const result = await api('market', payload)
+      // A distinct route prevents older API deployments from silently stripping
+      // the condition and creating an ordinary market.
+      const result = await api(
+        formState.condition ? 'conditional-market' : 'market',
+        payload
+      )
 
       // Clear form state and editor autosave
       localStorage.removeItem('new-contract-form')
@@ -1063,7 +1098,13 @@ export function NewContractPanel(props: {
       }
     } catch (error: any) {
       console.error('Error creating market:', error)
-      toast.error(error.message || 'Failed to create market')
+      toast.error(
+        formState.condition &&
+          (error.code === 404 ||
+            /requested route.*conditional-market/i.test(error.message))
+          ? 'Conditional market creation is unavailable on this backend. Your market was not created.'
+          : error.message || 'Failed to create market'
+      )
       setIsSubmitting(false)
     }
   }
@@ -1182,22 +1223,33 @@ export function NewContractPanel(props: {
           </Col>
         )}
 
-        {/* The market this one is about */}
-        <LinkedMarketField
-          contractId={formState.linkedToContractId}
-          relation={formState.linkRelation}
-          closeTimeState={formState}
-          onChange={(link) => {
-            setFormState((prev) => selectLinkedMarket(prev, link))
-          }}
-          onParentLoaded={(parent) => {
-            // Preview the default; the API copies it once under the parent lock.
-            if (applyLinkedMarketCloseTime(formState, parent) === formState)
-              return
-            setFormState((prev) => applyLinkedMarketCloseTime(prev, parent))
-            setHasLowConfidenceCloseDate(false)
-          }}
-        />
+        {/* Market links and conditions */}
+        <Row className="flex-wrap items-start gap-2">
+          <LinkedMarketField
+            contractId={formState.linkedToContractId}
+            relation={formState.linkRelation}
+            closeTimeState={formState}
+            onChange={(link) => {
+              setFormState((prev) => selectLinkedMarket(prev, link))
+            }}
+            onParentLoaded={(parent) => {
+              // Preview the default; the API copies it once under the parent lock.
+              if (applyLinkedMarketCloseTime(formState, parent) === formState)
+                return
+              setFormState((prev) => applyLinkedMarketCloseTime(prev, parent))
+              setHasLowConfidenceCloseDate(false)
+            }}
+          />
+
+          {(formState.outcomeType === 'BINARY' ||
+            (formState.outcomeType === 'MULTIPLE_CHOICE' &&
+              formState.shouldAnswersSumToOne)) && (
+            <ConditionalMarketField
+              condition={formState.condition}
+              onChange={(condition) => updateField('condition', condition)}
+            />
+          )}
+        </Row>
 
         {/* Preview */}
         <div className="relative">
@@ -1613,6 +1665,27 @@ export function NewContractPanel(props: {
           <h2 className="text-primary-700 text-xl font-semibold">
             Set Close Date
           </h2>
+          {formState.condition && (
+            <div className="text-ink-600 bg-canvas-50 rounded-md px-3 py-2 text-sm">
+              {conditionalParent ? (
+                conditionalParent.closeTime ? (
+                  <>
+                    Conditional parent closes{' '}
+                    <span className="text-ink-900 font-semibold">
+                      {dayjs(conditionalParent.closeTime).format(
+                        'MMM D, YYYY [at] h:mm A'
+                      )}{' '}
+                      {getLocalTimezoneShort()}
+                    </span>
+                  </>
+                ) : (
+                  'The conditional parent has no close date.'
+                )
+              ) : (
+                'Loading the conditional parent’s close date…'
+              )}
+            </div>
+          )}
           <CloseTimeSection
             inheritedCloseTimePending={isLinkedCloseTimePending(formState)}
             closeDate={formState.closeDate}
