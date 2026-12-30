@@ -58,7 +58,10 @@ import type {
   SupabaseDirectClient,
   SupabaseTransaction,
 } from 'shared/supabase/init'
-import { resolveMarketHelper } from 'shared/resolve-market-helpers'
+import {
+  ResolutionParams,
+  resolveMarketHelper,
+} from 'shared/resolve-market-helpers'
 import { sportsCreator } from 'shared/odds-markets'
 import { getCompetitionSwitches } from 'shared/supabase/sports-competition-switches'
 import {
@@ -392,6 +395,106 @@ describe('resolveF1Markets', () => {
       { outcome: 'YES', answerId: 'p33' },
       { outcome: 'NO', answerId: 'p44' },
     ])
+  })
+
+  describe('a payout that loses a serialization race or deadlock', () => {
+    const lost = (code: string) =>
+      Object.assign(new Error('could not serialize access'), { code })
+    const paidArgs = () =>
+      jest.mocked(resolveMarketHelper).mock.calls.map(([, , , args]) => args)
+    // Resolves the market or answer, unless `fail` has an error for it.
+    const paying = (fail: (args: ResolutionParams) => unknown) => {
+      const paid: string[] = []
+      jest
+        .mocked(resolveMarketHelper)
+        .mockImplementation(async (contract, _r, _c, args, observe) => {
+          observe?.('started')
+          const error = fail(args)
+          if (error) throw error
+          paid.push(args.answerId ?? contract.id)
+          observe?.('committed')
+          return { contract }
+        })
+      return paid
+    }
+    beforeEach(() => {
+      // The shortest wait between tries: 100 ms.
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+    })
+
+    it.each(['40001', '40P01'])(
+      'runs again in the same run: %s twice, then paid with no ERROR',
+      async (code) => {
+        const errors = [lost(code), lost(code)]
+        const paid = paying(() => errors.shift())
+        const db = database([winner], { winner: winnerAnswers })
+        const r = await resolveF1Markets(db.pg)
+        expect(r).toMatchObject({ resolved: 1, errors: 0 })
+        expect(paid).toEqual(['winner'])
+        expect(paidArgs()).toEqual(
+          Array(3).fill({ outcome: 'a22', resolutions: { a22: 100 } })
+        )
+        expect(log.error).not.toHaveBeenCalled()
+        expect(jest.mocked(log.warn).mock.calls).toEqual([
+          [
+            expect.stringMatching(
+              /winner: serialization failure\. Trying again \(try 2 of 3\)/
+            ),
+            { digest: true },
+          ],
+          [
+            expect.stringMatching(/Trying again \(try 3 of 3\)/),
+            { digest: true },
+          ],
+        ])
+      }
+    )
+
+    it('runs only the podium answer that lost again, not the ones already paid', async () => {
+      const errors = [lost('40001')]
+      const paid = paying((args) =>
+        args.answerId === 'p22' ? errors.shift() : undefined
+      )
+      const db = database([podium], { podium: answerRows(podiumIds) })
+      expect((await resolveF1Markets(db.pg)).resolved).toBe(1)
+      expect(paid).toEqual(podiumIds)
+      expect(paidArgs().map((args) => args.answerId)).toEqual([
+        'p11',
+        'p22',
+        'p22',
+        'p33',
+        'p44',
+      ])
+    })
+
+    it('reports a payout that loses three times, and leaves it to the next run', async () => {
+      const paid = paying(() => lost('40001'))
+      const db = database([winner], { winner: winnerAnswers })
+      expect(await resolveF1Markets(db.pg)).toMatchObject({
+        resolved: 0,
+        errors: 1,
+      })
+      expect(resolveMarketHelper).toHaveBeenCalledTimes(3)
+      expect(paid).toEqual([])
+      expect(jest.mocked(log.error).mock.calls).toEqual([
+        ['[sports-f1-resolve] winner failed: could not serialize access'],
+      ])
+    })
+
+    it('never runs again once the payout committed', async () => {
+      jest
+        .mocked(resolveMarketHelper)
+        .mockImplementation(async (_market, _r, _c, _args, observe) => {
+          observe?.('started')
+          observe?.('committed')
+          throw lost('40P01')
+        })
+      const db = database([podium], { podium: answerRows(podiumIds) })
+      expect((await resolveF1Markets(db.pg)).errors).toBe(1)
+      expect(paidArgs()).toEqual([{ outcome: 'YES', answerId: 'p11' }])
+      expect(log.warn).not.toHaveBeenCalled()
+      expect(log.error).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('stops a podium with an answer resolved the other way, and says so once', async () => {
@@ -951,6 +1054,22 @@ describe('resolveF1TitleMarkets', () => {
     const call = jest.mocked(resolveMarketHelper).mock.calls[0]
     expect(call[3]).toEqual({ outcome: 't1', resolutions: { t1: 100 } })
     expect(call[1]).toBe(creator)
+  })
+
+  it('runs a title payout that loses a serialization race again', async () => {
+    jest.mocked(Date.now).mockReturnValue(DUE)
+    jest.spyOn(Math, 'random').mockReturnValue(0)
+    jest
+      .mocked(resolveMarketHelper)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('could not serialize'), { code: '40001' })
+      )
+    const db = titleDb([title('wdc', FINAL_CLOSE)], { wdc: driversAnswers() })
+    expect(await resolveF1TitleMarkets(db.pg)).toMatchObject({
+      resolved: 1,
+      errors: 0,
+    })
+    expect(resolveMarketHelper).toHaveBeenCalledTimes(2)
   })
 
   it("pays a constructors' title from the team standings", async () => {

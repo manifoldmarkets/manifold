@@ -1,4 +1,5 @@
 import {
+  assertCanAffordBet,
   fetchContractBetDataAndValidate,
   getMakerIdsFromBetResult,
   getRoundedLimitProb,
@@ -86,7 +87,12 @@ export const placeBet: APIHandler<'bet'> = async (props, auth) => {
 
   // Worst thing that could happen from wrong deps is contention
   const fullDeps = [auth.uid, contractId, ...(deps ?? [])]
-  return await betsQueue.enqueueFn(() => {
+  return await betsQueue.enqueueFn(async () => {
+    await assertCanAffordBet(
+      createSupabaseDirectClient(),
+      auth.uid,
+      props.amount
+    )
     return placeBetMain(props, auth.uid, isApi)
   }, fullDeps)
 }
@@ -99,13 +105,10 @@ const queueDependenciesThenBet = async (
   const { dryRun, contractId } = props
   const minimalDeps = [auth.uid, contractId]
   return await ordersQueue.enqueueFn(async () => {
+    const pg = createSupabaseDirectClient()
+    await assertCanAffordBet(pg, auth.uid, props.amount)
     const { contract, answers, unfilledBets, balanceByUserId } =
-      await fetchContractBetDataAndValidate(
-        createSupabaseDirectClient(),
-        props,
-        auth.uid,
-        isApi
-      )
+      await fetchContractBetDataAndValidate(pg, props, auth.uid, isApi)
     // Simulate bet to see whose limit orders you match.
     const simulatedResult = calculateBetResult(
       props,
