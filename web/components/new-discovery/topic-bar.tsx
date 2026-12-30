@@ -1,11 +1,12 @@
 import {
   ExternalLinkIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   XIcon,
 } from '@heroicons/react/outline'
 import clsx from 'clsx'
-import { ReactNode, useEffect, useRef } from 'react'
+import { ReactNode, useEffect, useRef, useState } from 'react'
 import type { Source } from './public-feed'
 export const hubs = [
   { name: 'Sports', path: '/sports', label: 'Live scores' },
@@ -60,6 +61,52 @@ export function TopicBar({
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const rail = useRef<HTMLDivElement>(null)
+  const all = useRef<HTMLButtonElement>(null)
+  const previous = useRef<HTMLButtonElement>(null)
+  const [canGoBack, setCanGoBack] = useState(false)
+  const [atEnd, setAtEnd] = useState(false)
+  useEffect(() => {
+    const row = rail.current
+    if (!row) return
+    const measure = () => {
+      const start = row.scrollLeft <= 1
+      if (start && previous.current === document.activeElement)
+        all.current?.focus({ preventScroll: true })
+      setCanGoBack(!start)
+      setAtEnd(row.scrollLeft + row.clientWidth >= row.scrollWidth - 1)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(row)
+    row.addEventListener('scroll', measure, { passive: true })
+    measure()
+    return () => {
+      row.removeEventListener('scroll', measure)
+      observer.disconnect()
+    }
+  }, [topic, names])
+  const scroll = (direction: -1 | 1) => {
+    const row = rail.current
+    if (!row) return
+    // Use a whole topic as the left edge after an arrow press. Native
+    // scrolling stays free, including when using a trackpad or swiping.
+    const width =
+      row.clientWidth +
+      (previous.current ? previous.current.offsetWidth + 4 : 0)
+    const target = row.scrollLeft + direction * width * 0.7
+    const offsets = Array.from(row.children)
+      .filter((el): el is HTMLElement => el instanceof HTMLElement)
+      .map((el) => el.offsetLeft)
+      .filter((x) => direction * (x - row.scrollLeft) > 1)
+    const left = offsets.sort(
+      (a, b) => Math.abs(target - a) - Math.abs(target - b)
+    )[0]
+    row.scrollTo({
+      left: left ?? target,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 'auto'
+        : 'smooth',
+    })
+  }
   const compact = !!source
   const list = ['', ...(names ?? [])]
   const hub = (name: string) => !!source && hubs.some((h) => h.name === name)
@@ -94,6 +141,7 @@ export function TopicBar({
     >
       {source && (
         <button
+          ref={all}
           aria-pressed={!topic && !home}
           className={clsx(
             'h-9 shrink-0 rounded-full px-2.5 text-[13px] font-semibold',
@@ -107,6 +155,17 @@ export function TopicBar({
           }}
         >
           All
+        </button>
+      )}
+      {canGoBack && (
+        <button
+          ref={previous}
+          type="button"
+          aria-label="Scroll topics left"
+          className="border-ink-200 text-ink-800 hover:bg-canvas-50 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border"
+          onClick={() => scroll(-1)}
+        >
+          <ChevronLeftIcon className="h-4 w-4" aria-hidden />
         </button>
       )}
       <div
@@ -137,19 +196,14 @@ export function TopicBar({
         ))}
       </div>
       <button
+        type="button"
         aria-label="Scroll topics right"
+        disabled={atEnd}
         className={clsx(
-          'text-ink-700 hover:bg-canvas-50 hidden shrink-0 items-center justify-center rounded-full sm:flex',
+          'text-ink-800 hover:bg-canvas-50 border-ink-200 hidden shrink-0 items-center justify-center rounded-full border disabled:invisible min-[375px]:flex',
           compact ? 'h-8 w-8' : 'h-11 w-11'
         )}
-        onClick={() => {
-          const row = rail.current
-          if (row)
-            row.scrollLeft =
-              row.scrollLeft + row.clientWidth >= row.scrollWidth - 1
-                ? 0
-                : row.scrollLeft + row.clientWidth * 0.7
-        }}
+        onClick={() => scroll(1)}
       >
         <ChevronRightIcon className="h-4 w-4" aria-hidden />
       </button>
