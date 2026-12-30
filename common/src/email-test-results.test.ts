@@ -1,5 +1,6 @@
 import {
   EmailVersionResult,
+  findEmailTestHarm,
   getRateDifferenceZ,
   judgeEmailTest,
   normalTail,
@@ -102,4 +103,66 @@ it('rarely calls a winner between identical emails', () => {
     )
       wins++
   expect(wins).toBeLessThanOrEqual(12)
+})
+
+describe('stopping early', () => {
+  const harm = (
+    counts: Partial<EmailVersionResult>,
+    current: Partial<EmailVersionResult> = {}
+  ) =>
+    findEmailTestHarm([
+      {
+        version: 'current',
+        picked: 500,
+        failed: 0,
+        unsubscribed: 1,
+        ...current,
+      },
+      { version: 'new', picked: 500, failed: 0, unsubscribed: 1, ...counts },
+    ])
+
+  it('stops a version that fails, or that many unsubscribe from', () => {
+    expect(harm({ failed: 500 })).toBe(
+      '"new" failed to send to 500 of 500 people, against 0 of 500 for the current email'
+    )
+    expect(harm({ unsubscribed: 25 })).toContain('was unsubscribed from by 25')
+  })
+
+  it('goes on when both do as badly, or when there is too little to tell', () => {
+    expect(harm({ failed: 400 }, { failed: 400 })).toBeUndefined()
+    expect(harm({ unsubscribed: 19 })).toBeUndefined()
+    expect(harm({}, { failed: 500, unsubscribed: 50 })).toBeUndefined()
+  })
+
+  // 500 Mondays with 145 batches of 500 each, and an unsubscribe rate of 0.2%.
+  it('rarely stops a harmless version, however often it looks', () => {
+    let seed = 7
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    // Poisson with mean 1: unsubscribes in a batch of 500.
+    const unsubscribes = () => {
+      let n = 0
+      for (let p = random(); p > Math.exp(-1); p *= random()) n++
+      return n
+    }
+    let stopped = 0
+    for (let monday = 0; monday < 500; monday++) {
+      let current = 0
+      let next = 0
+      for (let batch = 1; batch <= 145; batch++) {
+        current += unsubscribes()
+        next += unsubscribes()
+        const picked = batch * 500
+        if (
+          harm(
+            { picked, unsubscribed: next },
+            { picked, unsubscribed: current }
+          )
+        ) {
+          stopped++
+          break
+        }
+      }
+    }
+    expect(stopped).toBeLessThanOrEqual(10)
+  })
 })

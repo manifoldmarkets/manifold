@@ -91,3 +91,36 @@ export const judgeEmailTest = (results: EmailVersionResult[]) => {
     .sort((a, b) => rate(b.version) - rate(a.version))
   return { winner: best?.version ?? CURRENT_EMAIL_VERSION, verdicts }
 }
+
+// Checked before every batch, over 200 times on a Monday, so it takes much
+// stronger evidence than the final result does. See the test for how rarely
+// this stops a harmless version.
+const HARM_Z = 3.5
+const HARM_MIN_COUNT = 20
+
+export type EmailVersionHarm = Pick<
+  EmailVersionResult,
+  'version' | 'picked' | 'failed' | 'unsubscribed'
+>
+
+/** Why to stop a running test now, or undefined to let it go on. */
+export const findEmailTestHarm = (results: EmailVersionHarm[]) => {
+  const current = results.find((r) => r.version === CURRENT_EMAIL_VERSION)
+  if (!current) return undefined
+  for (const r of results) {
+    if (r === current) continue
+    for (const key of ['failed', 'unsubscribed'] as const) {
+      const z = getRateDifferenceZ(
+        { count: r[key], people: r.picked },
+        { count: current[key], people: current.picked }
+      )
+      if (r[key] >= HARM_MIN_COUNT && z >= HARM_Z)
+        return `"${r.version}" ${
+          key === 'failed' ? 'failed to send to' : 'was unsubscribed from by'
+        } ${r[key]} of ${r.picked} people, against ${current[key]} of ${
+          current.picked
+        } for the current email`
+    }
+  }
+  return undefined
+}
