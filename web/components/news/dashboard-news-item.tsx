@@ -13,13 +13,42 @@ export const MaybeDashboardNewsItem = (props: {
 }) => {
   const preview = useLinkPreview(props.url, props.preview)
 
-  if (!preview) {
+  if (preview === undefined) {
     return <DashboardNewsItemPlaceholder pulse />
+  }
+  const className = clsx('shadow-md dark:shadow-none', props.className)
+  if (!preview) {
+    return <LinkWithoutPreview url={props.url} className={className} />
+  }
+  return <DashboardNewsItem {...preview} className={className} />
+}
+
+export const parseWebLink = (text: string) => {
+  try {
+    const url = new URL(text)
+    return /^https?:$/.test(url.protocol) ? url : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** For the many sites that don't let us read a title or picture. */
+export const LinkWithoutPreview = (props: {
+  url: string
+  className?: string
+}) => {
+  const link = parseWebLink(props.url)
+  if (!link) {
+    return (
+      <div className="text-error p-8 text-center">Error fetching preview</div>
+    )
   }
   return (
     <DashboardNewsItem
-      {...preview}
-      className={clsx('shadow-md dark:shadow-none', props.className)}
+      url={link.href}
+      title={link.href}
+      siteName={link.hostname}
+      className={props.className}
     />
   )
 }
@@ -80,7 +109,9 @@ export const DashboardNewsItem = (props: {
             </span>
           )}
         </Row>
-        <div className="line-clamp-2 text-lg">{title}</div>
+        <div className="line-clamp-2 text-lg [overflow-wrap:anywhere]">
+          {title}
+        </div>
         <div className="line-clamp-3 text-sm">{description}</div>
       </Col>
     </a>
