@@ -646,7 +646,9 @@ function DotMenu(props: {
         <EditCommentModal
           user={user}
           comment={comment}
-          setContent={(content) => updateComment({ content })}
+          setContent={(content) =>
+            updateComment({ content, editedTime: Date.now() })
+          }
           contract={playContract}
           open={editingComment}
           setOpen={setEditingComment}

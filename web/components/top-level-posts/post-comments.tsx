@@ -221,7 +221,11 @@ export function PostCommentItem(props: {
   const isParent = !indent
 
   const setContent = (content: JSONContent) => {
-    setCommentState((prevState) => ({ ...prevState, content }))
+    setCommentState((prevState) => ({
+      ...prevState,
+      content,
+      editedTime: Date.now(),
+    }))
   }
 
   const isCreator = user?.id === userId
@@ -314,14 +318,14 @@ export function PostCommentItem(props: {
                 />
               </UserHovercard>
             </Row>
-            {comment.editedTime && (
+            {commentState.editedTime && (
               <span className="ml-1   text-sm"> (edited)</span>
             )}
             <CopyLinkDateTimeComponent
               prefix={'post'}
               slug={post.slug}
               size={'sm'}
-              createdTime={comment.editedTime ?? createdTime}
+              createdTime={commentState.editedTime ?? createdTime}
               elementId={comment.id}
             />
 
