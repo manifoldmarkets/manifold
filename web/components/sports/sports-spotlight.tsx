@@ -91,12 +91,13 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
   const phone = useIsPhone()
   const [phoneHeight, setPhoneHeight] = useState<number>()
 
-  // An element removed while focused takes the focus with it, without a blur.
+  // A fixture change or a resize can remove a focused control without a blur.
+  // Keep the hold if focus survived on a tab, game or its dialog.
   const itemsKey = items.map((item) => item.id).join(',')
   useEffect(() => {
     const current = document.activeElement
     if (focused && (!current || current === document.body)) setFocused(false)
-  }, [itemsKey, activeId])
+  }, [itemsKey, activeId, showPicker])
 
   const pick = (index: number) => {
     const item = items[index]
