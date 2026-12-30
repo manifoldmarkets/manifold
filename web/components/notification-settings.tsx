@@ -236,10 +236,17 @@ export function NotificationSettings(props: {
           ) : (
             <span>Watched Markets</span>
           )}
-          <InformationCircleIcon
-            className="text-ink-500 -mb-1 h-5 w-5 cursor-pointer"
+          <button
+            type="button"
+            aria-label="About watched markets"
+            className="self-start"
             onClick={() => setShowWatchModal(true)}
-          />
+          >
+            <InformationCircleIcon
+              className="text-ink-500 h-5 w-5"
+              aria-hidden="true"
+            />
+          </button>
         </Row>
         <NotificationSection
           icon={<ChatIcon className={'h-6 w-6'} />}
@@ -341,6 +348,7 @@ function AppReviewPromptToggle(props: { privateUser: PrivateUser }) {
           on={!optedOut}
           setOn={(on) => handleChange(!on)}
           disabled={saving}
+          ariaLabel="Ask me to rate the app on the store occasionally"
         />
         <span className="text-ink-700">
           Ask me to rate the app on the store occasionally
@@ -386,7 +394,7 @@ function NotificationSettingLine(props: {
         highlight ? 'bg-primary-100 rounded-md p-1' : ''
       )}
     >
-      <Col className="ml-3 gap-2 text-sm">
+      <Col className="ml-3 gap-2 text-sm" role="group" aria-label={description}>
         <Row className="text-ink-700 gap-2 font-medium">
           <span>{description}</span>
         </Row>
@@ -482,8 +490,10 @@ export const NotificationSection = (props: {
 
   return (
     <Col className={clsx('ml-2 gap-2')}>
-      <Row
-        className={'text-ink-600 mt-1 cursor-pointer items-center gap-2'}
+      <button
+        type="button"
+        aria-expanded={!!expanded}
+        className="text-ink-600 mt-1 flex flex-row items-center gap-2"
         onClick={() => setExpanded(!expanded)}
       >
         {icon}
@@ -498,7 +508,7 @@ export const NotificationSection = (props: {
             Show
           </ChevronDownIcon>
         )}
-      </Row>
+      </button>
       <Col className={clsx(expanded ? 'block' : 'hidden', 'gap-2 p-2')}>
         {subscriptionTypes.map((subType) => (
           <NotificationSettingLine
