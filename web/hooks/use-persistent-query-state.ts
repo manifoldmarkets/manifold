@@ -1,6 +1,6 @@
 import { useRouter } from 'next/router'
 import { useEffect, useState } from 'react'
-import { pickBy, debounce, mapValues } from 'lodash'
+import { pickBy, debounce } from 'lodash'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 
 type UrlParams = Record<string, string | undefined>
@@ -21,12 +21,9 @@ export const usePersistentQueriesState = <T extends UrlParams>(
   // On page load, initialize the state to the current query params once.
   useEffect(() => {
     if (router.isReady) {
-      setState({
-        ...defaultValue,
-        ...mapValues(router.query, (v) =>
-          typeof v === 'string' ? decodeURIComponent(v) : v
-        ),
-      })
+      // router.query is already decoded. Decoding it again throws on a search
+      // like "50%".
+      setState({ ...defaultValue, ...router.query })
       setReady(true)
     }
   }, [router.isReady])
