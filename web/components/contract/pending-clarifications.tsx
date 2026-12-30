@@ -18,9 +18,16 @@ export function PendingClarifications(props: {
 }) {
   const { contractId, isCreator } = props
 
-  const { data, refresh } = useAPIGetter('get-pending-clarifications', {
-    contractId,
-  })
+  // Only the creator is shown these, or may apply them.
+  const { data, refresh } = useAPIGetter(
+    'get-pending-clarifications',
+    { contractId },
+    undefined,
+    // Without its own key, the last market's clarifications would show here
+    // until this market's load.
+    `get-pending-clarifications-${contractId}`,
+    isCreator
+  )
 
   // Store new clarifications from websocket
   const [newClarifications, setNewClarifications] = usePersistentInMemoryState<
