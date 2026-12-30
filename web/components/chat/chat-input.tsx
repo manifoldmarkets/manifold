@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import clsx from 'clsx'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
+import { linkifyEnd } from 'web/components/editor/utils'
 import { TextEditor, useTextEditor } from 'web/components/widgets/editor'
 import { MAX_COMMENT_LENGTH } from 'common/comment'
 import { safeLocalStorage } from 'web/lib/util/local'
@@ -37,13 +38,7 @@ export const ChatInput = (props: {
   const submitComment = useEvent(async () => {
     if (!editor || editor.isEmpty || isSubmitting) return
     setIsSubmitting(true)
-    editor.commands.focus('end')
-    // if last item is text, try to linkify it by adding and deleting a space
-    if (editor.state.selection.empty) {
-      editor.commands.insertContent(' ')
-      const endPos = editor.state.selection.from
-      editor.commands.deleteRange({ from: endPos - 1, to: endPos })
-    }
+    linkifyEnd(editor)
     await call(getApiUrl('createchatmessage'), 'POST', {
       content: editor.getJSON(),
       channelId: '0',

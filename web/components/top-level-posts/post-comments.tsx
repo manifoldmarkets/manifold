@@ -24,6 +24,7 @@ import {
   CommentInputTextArea,
 } from 'web/components/comments/comment-input'
 import { ReactButton } from 'web/components/contract/react-button'
+import { linkifyEnd } from 'web/components/editor/utils'
 import { CopyLinkDateTimeComponent } from 'web/components/feed/copy-link-date-time'
 import { Col } from 'web/components/layout/col'
 import { Modal } from 'web/components/layout/modal'
@@ -460,12 +461,7 @@ function EditPostCommentModal(props: {
   const submitComment = async () => {
     if (!editor || editor.isEmpty || isSubmitting || !user) return
     setIsSubmitting(true)
-    editor.commands.focus('end')
-    if (editor.state.selection.empty) {
-      editor.commands.insertContent(' ')
-      const endPos = editor.state.selection.from
-      editor.commands.deleteRange({ from: endPos - 1, to: endPos })
-    }
+    linkifyEnd(editor)
 
     const newContent = editor.getJSON()
 
