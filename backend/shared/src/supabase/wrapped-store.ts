@@ -109,14 +109,17 @@ export async function getStoredWrapped(
         status: 'failed',
         error: new Error('Wrapped retry cooling down'),
       }
-    if (!entry?.stats && !(await takeSlot(tx))) return { status: 'pending' }
+    // An order counts by the day it was placed, but can fill much later, and a
+    // refresh never looks back at it. So the last count of a year starts over.
+    const full = !entry?.stats || cutoff >= wrappedYearStart(year + 1)
+    if (full && !(await takeSlot(tx))) return { status: 'pending' }
 
     // A savepoint lets us record a cooldown even after a statement timeout.
     // Publish the snapshot, internal state and watermark atomically.
     try {
       const stats = await tx.tx(async (inner) => {
         const prior =
-          entry?.stats && entry.through
+          !full && entry?.stats && entry.through
             ? {
                 stats: {
                   ...entry.stats,

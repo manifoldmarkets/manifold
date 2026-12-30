@@ -41,6 +41,16 @@ if (!LOCAL_ONLY) {
 
 const DB_RESPONSE_TIMEOUT = 30_000
 
+// How long an idle HTTP connection is kept open for the next request. Google's
+// load balancer keeps its connections to a backend for a fixed 600 seconds, so
+// ours must last longer. If we close one first (Node's default is 5 seconds),
+// a request sent on it at that moment is lost and the balancer answers with an
+// error of its own.
+//   "Timeouts" in https://cloud.google.com/load-balancing/docs/https
+// headersTimeout can stay as it is: on Node 20 it times a request that is
+// arriving, not an idle connection.
+const KEEP_ALIVE_TIMEOUT_MS = 620_000
+
 const startupProcess = async () => {
   if (LOCAL_ONLY) {
     log('LOCAL_ONLY mode: skipping Secret Manager, using env vars directly.')
@@ -75,6 +85,7 @@ const startupProcess = async () => {
   const httpServer = app.listen(PORT, () => {
     log.info(`Serving API on port ${PORT}.`)
   })
+  httpServer.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS
 
   if (!process.env.READ_ONLY) {
     webSocketListen(httpServer, '/ws', authenticateWebsocket)

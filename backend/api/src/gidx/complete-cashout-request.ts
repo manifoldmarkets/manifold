@@ -81,6 +81,15 @@ const debitCoins = async (
     type: 'manual',
     payoutInDollars: PaymentAmount.dollars,
   } as const
+  // To follow up a stuck request. Never the payment method: it holds the user's
+  // bank details.
+  const requestToLog = {
+    userId,
+    MerchantSessionID,
+    MerchantTransactionID,
+    PaymentAmount,
+    state: 'not debited',
+  }
   const pg = createSupabaseDirectClient()
   const manaCashoutTxn: Omit<CashOutPendingTxn, 'id' | 'createdTime'> = {
     fromId: userId,
@@ -104,7 +113,7 @@ const debitCoins = async (
       redeemablePrizeCash = user.cashBalance
       cash = user.cashBalance
     } catch (e) {
-      log.error('Indeterminate state, may need to refund', { response: props })
+      log.error('Indeterminate state, may need to refund', requestToLog)
       throw e
     }
 
@@ -112,7 +121,7 @@ const debitCoins = async (
       throw new APIError(
         500,
         'Insufficient redeemable sweepcash. Indeterminate state, may need to refund',
-        { response: props }
+        { ...requestToLog, cashBalance: redeemablePrizeCash }
       )
     }
     const txn = await runTxnInBetQueue(tx, manaCashoutTxn)

@@ -73,6 +73,7 @@ export default function CalibrationPage(props: { user: User | null }) {
       <SEO
         title={`${user.name}'s Trading Performance`}
         description="Trading performance, calibration, and analytics"
+        url={`/${user.username}/calibration`}
       />
       <Col className="mx-auto w-full max-w-4xl px-4 py-6">
         <UserCalibrationContent user={user} />
