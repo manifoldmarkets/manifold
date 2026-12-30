@@ -146,6 +146,13 @@ export const signed = (e: Adjustment) => e.side * e.shares
 // The label names the outcome traded. The color follows the effect on YES.
 export const tradeRaisesYes = (e: Pick<Trade, 'side' | 'amount'>) =>
   e.side > 0 !== e.amount < 0
+// Keep YES/NO as stable holder lane ids. Only the visible side names vary.
+export function sideLabel(market: Pick<Market, 'outcomeType'>, yes: boolean) {
+  if (market.outcomeType === 'STONK') return yes ? 'LONG' : 'SHORT'
+  if (market.outcomeType === 'PSEUDO_NUMERIC') return yes ? 'HIGHER' : 'LOWER'
+  return yes ? 'YES' : 'NO'
+}
+
 export const hasPercent = (m: Pick<Market, 'outcomeType'>) =>
   m.outcomeType !== 'STONK' && m.outcomeType !== 'PSEUDO_NUMERIC'
 export function assertMarket(m: Market) {

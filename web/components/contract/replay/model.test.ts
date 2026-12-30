@@ -61,6 +61,7 @@ import {
   makePlan,
   closingFacts,
   priceLabel,
+  sideLabel,
   tape,
   totalTraders,
   turningPoint,
@@ -3139,4 +3140,19 @@ test('dense repeat crossings keep the final transfer and its holder animation on
   assert.equal(at.cursor, p.positionMoments.at(-1))
   assert.equal(at.cursor, p.board!.find((b) => b.time === 5800)!.at)
   assert.equal(p.holders!.people[0].moves.at(-1)?.at, at.cursor)
+})
+
+test('crowd titles and Spotlight share the same market-specific side labels', () => {
+  for (const [outcomeType, positive, negative] of [
+    ['STONK', 'LONG', 'SHORT'],
+    ['PSEUDO_NUMERIC', 'HIGHER', 'LOWER'],
+    ['BINARY', 'YES', 'NO'],
+    ['MULTIPLE_CHOICE', 'YES', 'NO'],
+  ] as const) {
+    const market = { ...m, outcomeType }
+    assert.equal(sideLabel(market, true), positive)
+    assert.equal(sideLabel(market, false), negative)
+    assert.ok(positionLabel(market, 183).includes(' ' + positive + ' '))
+    assert.ok(positionLabel(market, -183).includes(' ' + negative + ' '))
+  }
 })

@@ -3,6 +3,7 @@ import {
   lerp,
   num,
   priceLabel,
+  sideLabel,
   closingFacts,
   readableOdds,
   tradeRaisesYes,
@@ -1406,7 +1407,7 @@ export class Picture extends ReplayArt {
     const n = counts[upper(this.p.positionMoments, t) - 1] ?? { yes: 0, no: 0 }
     const baseline = bottom + 62
     this.text(
-      (stock ? 'LONG' : numeric ? 'HIGHER' : 'YES') + '  ' + num(n.yes),
+      sideLabel(m, true) + '  ' + num(n.yes),
       65,
       baseline,
       39,
@@ -1417,7 +1418,7 @@ export class Picture extends ReplayArt {
     )
     this.cap('Holders', 540, baseline - 4, 22, slate, 'center', 186)
     this.text(
-      (stock ? 'SHORT' : numeric ? 'LOWER' : 'NO') + '  ' + num(n.no),
+      sideLabel(m, false) + '  ' + num(n.no),
       1014,
       baseline,
       39,
@@ -1557,7 +1558,7 @@ export class Picture extends ReplayArt {
       no: 0,
     }
     this.text(
-      (stock ? 'LONG' : numeric ? 'HIGHER' : 'YES') + '  ' + num(counts.yes),
+      sideLabel(m, true) + '  ' + num(counts.yes),
       277,
       559 + (cut ? 6 : 0) + fy * 0.35,
       45,
@@ -1567,7 +1568,7 @@ export class Picture extends ReplayArt {
       437
     )
     this.text(
-      (stock ? 'SHORT' : numeric ? 'LOWER' : 'NO') + '  ' + num(counts.no),
+      sideLabel(m, false) + '  ' + num(counts.no),
       803,
       559 + (cut ? 6 : 0) + fy * 0.35,
       45,

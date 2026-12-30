@@ -12,6 +12,7 @@ import {
   clamp,
   lerp,
   priceLabel,
+  sideLabel,
   upper,
   tradeRaisesYes,
 } from './model'
@@ -40,7 +41,7 @@ export function positionLabel(market: Market, net: number) {
     : size < 1
     ? '<1'
     : num(size)
-  const side = stock ? (net > 0 ? 'LONG' : 'SHORT') : net > 0 ? 'YES' : 'NO'
+  const side = sideLabel(market, net > 0)
   return exposure + ' ' + side + (size === 1 ? ' share' : ' shares')
 }
 
@@ -164,8 +165,16 @@ export class StoryPicture {
           color: colors.series[j],
         }))
       : [
-          { id: prefix + 'YES', name: 'YES', color: colors.yes },
-          { id: prefix + 'NO', name: 'NO', color: colors.no },
+          {
+            id: prefix + 'YES',
+            name: sideLabel(p.tape.market, true),
+            color: colors.yes,
+          },
+          {
+            id: prefix + 'NO',
+            name: sideLabel(p.tape.market, false),
+            color: colors.no,
+          },
         ]
     const lanes = new Map<
       string,
@@ -649,13 +658,7 @@ export class StoryPicture {
           : priceLabel(m, readout)
       const action = trade
         ? (trade.amount < 0 ? 'Last trade · sold ' : 'Last trade · bought ') +
-          (m.outcomeType === 'STONK'
-            ? trade.side > 0
-              ? 'LONG'
-              : 'SHORT'
-            : trade.side > 0
-            ? 'YES'
-            : 'NO') +
+          sideLabel(m, trade.side > 0) +
           ' · ' +
           mana(trade.amount)
         : 'Waiting for first trade'
