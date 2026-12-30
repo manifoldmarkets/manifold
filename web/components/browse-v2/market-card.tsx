@@ -468,7 +468,7 @@ function YesNoButtons(props: { contract: BinaryContract; compact?: boolean }) {
         onClick={open('YES')}
         aria-label={`${capitalize(TRADE_TERM)} YES on ${contract.question}`}
         className={clsx(
-          'rounded-md bg-teal-600/10 text-sm font-semibold text-teal-700 transition-colors hover:bg-teal-600 hover:text-white dark:text-teal-400',
+          'hover:text-ink-0 rounded-md bg-teal-600/10 text-sm font-semibold text-teal-700 transition-colors hover:bg-teal-600',
           size
         )}
       >
@@ -479,7 +479,7 @@ function YesNoButtons(props: { contract: BinaryContract; compact?: boolean }) {
         onClick={open('NO')}
         aria-label={`${capitalize(TRADE_TERM)} NO on ${contract.question}`}
         className={clsx(
-          'bg-scarlet-500/10 text-scarlet-600 hover:bg-scarlet-500 dark:text-scarlet-400 rounded-md text-sm font-semibold transition-colors hover:text-white',
+          'bg-scarlet-500/10 text-scarlet-600 hover:bg-scarlet-500 hover:text-ink-0 rounded-md text-sm font-semibold transition-colors',
           size
         )}
       >
@@ -537,7 +537,7 @@ export function TradeButton(props: { contract: Contract; compact?: boolean }) {
           setOpen(true)
         }}
         className={clsx(
-          'bg-primary-600/10 text-primary-700 hover:bg-primary-600 dark:text-primary-300 rounded-md text-sm font-semibold transition-colors hover:text-white',
+          'bg-primary-600/10 text-primary-700 hover:bg-primary-600 hover:text-ink-0 rounded-md text-sm font-semibold transition-colors',
           compact ? 'px-2.5 py-1 sm:py-0.5' : 'px-3 py-1'
         )}
       >
