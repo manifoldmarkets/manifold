@@ -6,12 +6,15 @@ import {
   ArrowSmUpIcon,
   ChevronDownIcon,
 } from '@heroicons/react/solid'
+import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { useContractBets } from 'client-common/hooks/use-bets'
 import { useEvent } from 'client-common/hooks/use-event'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import clsx from 'clsx'
+import { ServerMessage } from 'common/api/websockets'
 import { LimitBet } from 'common/bet'
 import { getContractBetNullMetrics, getProbability } from 'common/calculate'
+import { calculateUpdatedMetricsForContracts } from 'common/calculate-metrics'
 import {
   Contract,
   contractPath,
@@ -36,7 +39,7 @@ import { floatingEqual } from 'common/util/math'
 import { searchInAny } from 'common/util/parse'
 import { Dictionary, mapValues, partition, sortBy, sum } from 'lodash'
 import Link from 'next/link'
-import { useEffect, useMemo, useState } from 'react'
+import { Dispatch, SetStateAction, useEffect, useMemo, useState } from 'react'
 import { ContractBetsTable } from 'web/components/bet/contract-bets-table'
 import { OrderTable } from 'web/components/bet/order-book'
 import { BetsSummary } from 'web/components/bet/user-bet-summary'
@@ -97,6 +100,8 @@ const getSortProb = (c: MarketContract) => {
   return Number.isFinite(prob) ? prob : undefined
 }
 
+type LiveRows = Dictionary<{ contract: MarketContract; metric: ContractMetric }>
+
 export function UserBetsTable(props: { user: User }) {
   const { user } = props
 
@@ -112,6 +117,10 @@ export function UserBetsTable(props: { user: User }) {
   const [contracts, setContracts] = usePersistentInMemoryState<
     MarketContract[] | undefined
   >(undefined, `user-contract-metrics-contracts-${user.id}`)
+
+  // Rows that changed after the list was read. Sorting and filtering go by the
+  // list as it was read, so a row doesn't vanish while you are in it.
+  const [liveRows, setLiveRows] = useState<LiveRows>({})
 
   // Track visible columns with local storage persistence
   const [visibleColumns, setVisibleColumns] = usePersistentLocalState<
@@ -148,6 +157,7 @@ export function UserBetsTable(props: { user: User }) {
         mapValues(metricsByContract, (metrics) => metrics[0])
       )
       setContracts(contracts)
+      setLiveRows({})
     })
     return () => {
       cancelled = true
@@ -508,6 +518,8 @@ export function UserBetsTable(props: { user: User }) {
           setSortOption={setSortOption}
           visibleColumns={visibleColumns}
           setVisibleColumns={setVisibleColumns}
+          liveRows={liveRows}
+          setLiveRows={setLiveRows}
         />
       )}
     </Col>
@@ -561,9 +573,13 @@ function BetsTable(props: {
   setSortOption: (sort: { field: BetSort; direction: 'asc' | 'desc' }) => void
   visibleColumns: BetSort[]
   setVisibleColumns: (columns: BetSort[]) => void
+  liveRows: LiveRows
+  setLiveRows: Dispatch<SetStateAction<LiveRows>>
 }) {
   const {
     metricsByContractId,
+    liveRows,
+    setLiveRows,
     user,
     signedInUser,
     sortOption,
@@ -576,6 +592,37 @@ function BetsTable(props: {
   const isDesktop = !useIsMobile()
   const [expandedIds, setExpandedIds] = useState<string[]>([])
   const [displayCount, setDisplayCount] = useState(20) // Start with fewer items
+
+  // Keeps your opened rows up to date, so that a sale made here shows.
+  const updateRow = useEvent(({ data }: ServerMessage<'broadcast'>) => {
+    const newContract = data.contract as Partial<MarketContract> | undefined
+    const newMetric = (data.metrics as ContractMetric[] | undefined)?.[0]
+    const id = newContract?.id ?? newMetric?.contractId
+    const listed = allContracts.find((c) => c.id === id)
+    if (!listed) return
+    setLiveRows((rows) => {
+      const row = rows[listed.id] ?? {
+        contract: listed,
+        metric: metricsByContractId[listed.id],
+      }
+      const contract = { ...row.contract, ...newContract } as MarketContract
+      const { metricsByContract } = calculateUpdatedMetricsForContracts([
+        { contract, metrics: [{ ...row.metric, ...newMetric }] },
+      ])
+      const metric = metricsByContract[listed.id][0] as ContractMetric
+      return { ...rows, [listed.id]: { contract, metric } }
+    })
+  })
+  useApiSubscription({
+    enabled: areYourBets,
+    topics: allContracts
+      .filter((c) => c.mechanism === 'cpmm-1' && expandedIds.includes(c.id))
+      .flatMap((c) => [
+        `contract/${c.id}`,
+        `contract/${c.id}/user-metrics/${user.id}`,
+      ]),
+    onBroadcast: updateRow,
+  })
 
   const handleHeaderClick = (field: BetSort) => {
     let direction: 'asc' | 'desc' = 'desc'
@@ -740,8 +787,11 @@ function BetsTable(props: {
           />
           {/* Table data rows */}
           <div className="min-w-full">
-            {visibleContracts.map((contract) => {
-              const metric = metricsByContractId[contract.id]
+            {visibleContracts.map((listedContract) => {
+              const { contract, metric } = liveRows[listedContract.id] ?? {
+                contract: listedContract,
+                metric: metricsByContractId[listedContract.id],
+              }
               const closeDate = contract.resolutionTime ?? contract.closeTime
               const resolvedAnswer = isMultiCpmm(contract)
                 ? contract.answers.find(
@@ -751,8 +801,7 @@ function BetsTable(props: {
                   )
                 : undefined
 
-              const maxOutcome =
-                metricsByContractId[contract.id].maxSharesOutcome
+              const maxOutcome = metric.maxSharesOutcome
 
               return (
                 <div
