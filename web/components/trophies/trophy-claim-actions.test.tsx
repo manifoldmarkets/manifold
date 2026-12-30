@@ -8,6 +8,7 @@ import {
   EMPTY_STARTER_STATS,
   ONBOARDING_MILESTONES,
   computeTrophyProgress,
+  getClaimableMilestones,
   getClaimedMilestoneIds,
   getTrophyDefinition,
   getTrophyDefinitionsFor,
@@ -17,6 +18,9 @@ import {
   TrophyPrizeAccount,
 } from 'common/trophies'
 import { formatMoney } from 'common/util/format'
+import * as userAchievements from 'web/hooks/use-user-achievements'
+import * as userTrophies from 'web/hooks/use-user-trophies'
+import { claimTrophies, getTrophyClaimTargets } from './claim-trophies'
 import type { TrophyDialog } from './trophy-claim-modal'
 
 // The app shell imports the site logo through Next's asset loader.
@@ -31,6 +35,9 @@ const { ShowcaseBadge, getTrophyShowcaseBadge } =
 const { TrophyOnboardingSection } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./trophy-onboarding-section') as typeof import('./trophy-onboarding-section')
+const { TrophiesTab } =
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('./trophies-tab') as typeof import('./trophies-tab')
 const { NativeContext } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('web/components/native-message-provider') as typeof import('web/components/native-message-provider')
@@ -244,6 +251,120 @@ test('full standing keeps the green reward chip', () => {
   assert.doesNotMatch(html, /No reward|Trophy rewards are paused/)
 })
 
+test('the ready count links to the next Claim across trophies and tiers', (t) => {
+  const trophies: userTrophies.UserTrophies = {
+    claims: [],
+    starter: EMPTY_STARTER_STATS,
+    ranks: [],
+    ranksComputedTime: null,
+    storedPeakNetWorth: null,
+    pins: null,
+    league: null,
+    season: 1,
+    rewarded: [],
+    paidPrizes: [],
+  }
+  t.mock.method(userTrophies, 'useUserTrophies', () => ({ trophies }))
+  t.mock.method(userAchievements, 'useUserAchievements', () => ({
+    achievements: { totalTradesCount: 25, streakFreezesUsed: 1 },
+  }))
+  const render = (isOwnProfile = true) =>
+    renderToStaticMarkup(
+      <TrophiesTab userId="owner" isOwnProfile={isOwnProfile} />
+    )
+  const checkClaim = (count: number, name: string) => {
+    const html = render()
+    const target = html.match(
+      /<a href="#([^"]+)"[^>]*>(\d+) ready to claim<\/a>/
+    )
+    assert.ok(target)
+    assert.equal(Number(target[2]), count)
+    const buttons = html.match(/<button[^>]*>/g) ?? []
+    const linked = buttons.filter((b) => b.includes(`id="${target[1]}"`))
+    assert.equal(linked.length, 1)
+    assert.ok(linked[0].includes(`aria-label="Claim ${name}"`))
+    assert.doesNotMatch(linked[0], / disabled=""/)
+    return html
+  }
+
+  assert.match(checkClaim(4, 'Newcomer'), />Claim all \(4\)<\/button>/)
+  trophies.claims.push({
+    trophyId: 'account-age',
+    milestoneId: 'newcomer',
+    claimedTime: 1,
+  })
+  // Ready tiers take priority over unfinished onboarding.
+  assert.match(checkClaim(3, 'Dabbler'), /Claims 2 tiers/)
+  trophies.starter = null
+  assert.doesNotMatch(
+    render(false),
+    /ready to claim|aria-label="Claim |Claim all/
+  )
+  checkClaim(3, 'Dabbler')
+  for (const milestoneId of ['rookie', 'dabbler']) {
+    trophies.claims.push({
+      trophyId: 'total-trades',
+      milestoneId,
+      claimedTime: 2,
+    })
+  }
+  assert.doesNotMatch(checkClaim(1, 'Close Call'), /Claims \d+ tiers|Claim all/)
+  trophies.claims.push({
+    trophyId: 'streak-saves',
+    milestoneId: 'close-call',
+    claimedTime: 3,
+  })
+  assert.doesNotMatch(render(), /ready to claim|aria-label="Claim |Claim all/)
+})
+
+test('Claim all sends only the highest ready tier per trophy and keeps successful payouts after a failure', async () => {
+  const ready = getClaimableMilestones(
+    { totalTradesCount: 25, streakFreezesUsed: 1, starterTrades: 1 },
+    [{ trophyId: 'account-age', milestoneId: 'newcomer', claimedTime: 1 }]
+  )
+  const targets = getTrophyClaimTargets(ready).map(
+    ({ definition, milestone }) => ({
+      trophyId: definition.id,
+      milestoneId: milestone.id,
+    })
+  )
+  const calls: string[] = []
+  const membership = {
+    tier: 'plus',
+    days: 1,
+    grantedDays: 1,
+    outcome: 'banked',
+  } as const
+  const claims: TrophyClaim[] = []
+  const result = await claimTrophies(targets, async (target) => {
+    calls.push(target.milestoneId)
+    if (target.trophyId === 'total-trades') throw new Error('Not reached')
+    const newlyClaimed = [{ ...target, claimedTime: 1 }]
+    claims.push(...newlyClaimed)
+    return {
+      newlyClaimed,
+      claims: [...claims],
+      rewarded: [...claims],
+      prize:
+        target.trophyId === 'starter-trades'
+          ? { mana: 50, freezes: 0, membership: [] }
+          : { mana: 0, freezes: 1, membership: [membership] },
+      rewardAmount: 50,
+    }
+  })
+  assert.deepEqual(calls, ['first-trade', 'dabbler', 'close-call'])
+  assert.deepEqual(result.failures, [
+    { target: targets[1], message: 'Not reached' },
+  ])
+  assert.deepEqual(result.last?.claims, claims)
+  assert.deepEqual(result.newlyClaimed, claims)
+  assert.deepEqual(result.prize, {
+    mana: 50,
+    freezes: 1,
+    membership: [membership],
+  })
+})
+
 test('Ready to claim and Next trophy explain paused rewards and still allow claims', () => {
   const web = { isNative: false, isIOS: false, platform: '', version: '' }
   const owner = { ...loaded, standing: getTrophyPrizeStanding('reduced') }
@@ -372,8 +493,14 @@ for (const [state, prizeAccount, message] of [
         prizeAccount={prizeAccount}
         claimingId={null}
         onClaim={() => undefined}
+        onClaimAll={() => undefined}
       />
     )
+    const claimAll = starter.match(
+      /<button[^>]*>Claim all \(4\)<\/button>/
+    )?.[0]
+    assert.ok(claimAll)
+    assert.equal(claimAll.includes(' disabled=""'), state !== 'ready')
     const starterRow = (name: string) => {
       const row = starter
         .split('</li>')

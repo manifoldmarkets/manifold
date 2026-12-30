@@ -7,6 +7,7 @@ import {
   isStarterLesson,
   StarterStats,
   TrophyClaim,
+  TrophyMilestonePair,
   TrophyMilestoneRef,
   TrophyPrizeAccount,
   getClaimableOnboardingMilestones,
@@ -17,6 +18,7 @@ import {
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { Button, buttonClass } from 'web/components/buttons/button'
 import { track } from 'web/lib/service/analytics'
+import { getTrophyClaimTargets } from './claim-trophies'
 import { FollowTopicsModal } from './follow-topics-modal'
 import { TrophyBadgeImage } from './trophy-badge-image'
 import { TrophyCtaButton } from './trophy-cta-button'
@@ -30,25 +32,31 @@ import {
   TrophyPrizeChip,
 } from './trophy-prize-chip'
 
+export const NEXT_CLAIM_ID = 'next-trophy-claim'
+
 export function TrophyOnboardingSection(props: {
   userId: string
-  starter: StarterStats
+  starter: StarterStats | null
+  claimable?: TrophyMilestonePair[]
   claims: TrophyClaim[]
   rewarded: TrophyMilestoneRef[]
   // The account's standing, to show what each milestone pays it.
   prizeAccount: TrophyPrizeAccount | undefined
   claimingId: string | null
   onClaim: (trophyId: string, milestoneId: string) => void
+  onClaimAll?: (targets: TrophyMilestoneRef[]) => void
   className?: string
 }) {
   const {
     userId,
     starter,
+    claimable,
     claims,
     rewarded,
     prizeAccount,
     claimingId,
     onClaim,
+    onClaimAll,
     className,
   } = props
   // The trophy picked with the arrows. It stays picked as its milestones are
@@ -62,7 +70,17 @@ export function TrophyOnboardingSection(props: {
   const [info, setInfo] = useState<OnboardingMilestone>()
   // Kept here, not in the button: the row becomes Claim on the last follow.
   const [topicsOpen, setTopicsOpen] = useState(false)
-  const ready = getClaimableOnboardingMilestones(starter, claims)
+  // Keep the individual starter steps in onboarding order. One row per
+  // other trophy covers all its ready tiers.
+  const starterReady = getClaimableOnboardingMilestones(starter, claims)
+  const allReady = claimable ?? starterReady
+  const targets = getTrophyClaimTargets(allReady)
+  const ready = [
+    ...starterReady,
+    ...targets.filter(
+      (t) => !starterReady.some((s) => s.milestone === t.milestone)
+    ),
+  ]
   const remaining = ready.length
     ? []
     : getRemainingOnboardingMilestones(starter, claims)
@@ -73,6 +91,20 @@ export function TrophyOnboardingSection(props: {
   const next = remaining[index] ?? null
   if (!ready.length && !next) return null
   const hint = next && getStarterMilestoneHint(next)
+  const rows = (next ? [next] : ready).map(({ definition, milestone }) => {
+    const prize =
+      prizeAccount &&
+      getTrophyRowPrize(definition, milestone, rewarded, prizeAccount, !next)
+    const disabled =
+      !!claimingId || !!(prize && membershipPreviewStatus(prize, prizeAccount))
+    const tiers = allReady.filter(
+      (t) =>
+        t.definition.id === definition.id &&
+        t.milestone.threshold <= milestone.threshold
+    ).length
+    return { definition, milestone, prize, disabled, tiers }
+  })
+  const showClaimAll = ready.length > 1 && onClaimAll
 
   const step = (by: 1 | -1) => {
     const to = remaining[index + by]
@@ -96,6 +128,24 @@ export function TrophyOnboardingSection(props: {
         <h2 className="text-ink-900 text-base font-bold">
           {next ? 'Next trophy' : 'Ready to claim'}
         </h2>
+        {showClaimAll && (
+          <Button
+            size="xs"
+            disabled={rows.some((row) => row.disabled)}
+            onClick={() =>
+              onClaimAll(
+                targets.map(({ definition, milestone }) => ({
+                  trophyId: definition.id,
+                  milestoneId: milestone.id,
+                }))
+              )
+            }
+          >
+            {claimingId === 'all'
+              ? 'Claiming…'
+              : `Claim all (${allReady.length})`}
+          </Button>
+        )}
         {next && remaining.length > 1 && (
           <div className="-mr-1 flex items-center">
             <SkipButton
@@ -115,17 +165,11 @@ export function TrophyOnboardingSection(props: {
           </div>
         )}
       </div>
-      <ul className="divide-ink-100 divide-y" aria-live="polite">
-        {(next ? [next] : ready).map(({ definition, milestone }) => {
-          const prize =
-            prizeAccount &&
-            getTrophyRowPrize(
-              definition,
-              milestone,
-              rewarded,
-              prizeAccount,
-              !next
-            )
+      <ul
+        className="divide-ink-100 -mx-1 max-h-80 divide-y overflow-y-auto px-1"
+        aria-live="polite"
+      >
+        {rows.map(({ definition, milestone, prize, disabled, tiers }, i) => {
           const prizePaused = isTrophyPrizePaused(
             definition,
             milestone,
@@ -149,6 +193,11 @@ export function TrophyOnboardingSection(props: {
                 <div className="text-ink-900 text-sm font-semibold">
                   {milestone.name}
                 </div>
+                {tiers > 1 && (
+                  <div className="text-ink-600 text-xs">
+                    Claims {tiers} tiers
+                  </div>
+                )}
                 {prizePaused && <PausedTrophyPrize className="mt-0.5" />}
                 {prize && !prizePaused && (
                   <TrophyPrizeChip
@@ -186,15 +235,19 @@ export function TrophyOnboardingSection(props: {
                 </div>
               ) : (
                 <Button
+                  id={i === 0 ? NEXT_CLAIM_ID : undefined}
+                  className="focus:ring-primary-500 scroll-mt-32 focus:ring-2 focus:ring-offset-2"
                   size="sm"
-                  disabled={
-                    !!claimingId ||
-                    !!(prize && membershipPreviewStatus(prize, prizeAccount))
-                  }
+                  color={showClaimAll ? 'indigo-outline' : 'indigo'}
+                  disabled={disabled}
                   onClick={() => onClaim(definition.id, milestone.id)}
-                  aria-label={`Claim ${milestone.name}`}
+                  aria-label={
+                    ready.length === 1 && tiers > 1
+                      ? `Claim all ${tiers} tiers of ${definition.label}`
+                      : `Claim ${milestone.name}`
+                  }
                 >
-                  Claim
+                  {ready.length === 1 && tiers > 1 ? 'Claim all' : 'Claim'}
                 </Button>
               )}
               {next && hint && (

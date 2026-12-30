@@ -13,13 +13,13 @@ import {
   SHOWCASE_SLOT_UNLOCKS,
   TrophyCategory,
   TrophyDefinition,
-  EMPTY_CLAIM_PRIZE,
-  TrophyClaimPrize,
+  TrophyMilestonePair,
+  TrophyMilestoneRef,
   computeAllTrophyProgress,
   countClaimedMilestones,
   countEarnedMilestones,
-  countUnclaimedReachedMilestones,
   getAutomaticClaims,
+  getClaimableMilestones,
   getClaimedMilestoneIds,
   getHighestClaimedMilestone,
   getNetWorthStatus,
@@ -44,8 +44,12 @@ import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { openShowcasePicker } from 'web/components/trophies/open-showcase-picker'
 import { TrophyGrid } from 'web/components/trophies/trophy-card'
+import { claimTrophies } from './claim-trophies'
 import { TrophyClaimModal, TrophyDialog } from './trophy-claim-modal'
-import { TrophyOnboardingSection } from './trophy-onboarding-section'
+import {
+  NEXT_CLAIM_ID,
+  TrophyOnboardingSection,
+} from './trophy-onboarding-section'
 import { formatPrizeText } from './trophy-prize-chip'
 import { useTrophyPrizeAccount } from 'web/hooks/use-trophy-prize-account'
 import { useUser } from 'web/hooks/use-user'
@@ -100,29 +104,37 @@ export function TrophiesTab(props: {
     openShowcasePicker(userId, { pinId: getTrophyPinId(trophyId) })
   }
 
-  const handleClaim = async (trophyId: string, milestoneId: string) => {
-    if (claimingId || !trophies || !isOwnProfile) return
-    setClaimingId(trophyId)
+  const handleClaim = (trophyId: string, milestoneId: string) =>
+    handleClaims([{ trophyId, milestoneId }])
+
+  const handleClaims = async (targets: TrophyMilestoneRef[]) => {
+    if (claimingId || !trophies || !isOwnProfile || !targets.length) return
+    const bulk = targets.length > 1
+    setClaimingId(bulk ? 'all' : targets[0].trophyId)
     try {
-      const response = await api('claim-trophy', {
-        userId,
-        trophyId,
-        milestoneId,
-      })
-      const { claims, newlyClaimed, rewarded } = response
-      // An API from before prizes reports only the mana (mid-deploy).
-      const prize: TrophyClaimPrize = response.prize ?? {
-        ...EMPTY_CLAIM_PRIZE,
-        mana: response.rewardAmount ?? 0,
+      const { last, newlyClaimed, prize, failures } = await claimTrophies(
+        targets,
+        (target) => api('claim-trophy', { userId, ...target })
+      )
+      if (failures.length) {
+        const { target, message } = failures[0]
+        const name = getTrophyDefinition(target.trophyId)?.label
+        toast.error(
+          !bulk
+            ? message
+            : failures.length === 1
+            ? `Couldn't claim ${name}. ${message}`
+            : `Couldn't claim ${failures.length} trophies. ${message}`
+        )
       }
+      if (!last) return
+      const { claims, rewarded } = last
+      const { trophyId, milestoneId } = newlyClaimed[0] ?? last
       const paid = !isEmptyClaimPrize(prize)
       if (prize.membership.length || prizeAccount?.grants?.hasPendingRewards)
         void snapshot?.refresh()
       addTrophyClaims(userId, claims)
       addTrophyRewards(userId, rewarded)
-      // A read picks up what the claim paid, for the card's "claimed" line,
-      // even when another tab collected it first.
-      void refreshUserTrophies(userId)
       const first =
         trophies.claims.length === 0 &&
         newlyClaimed.length > 0 &&
@@ -132,7 +144,11 @@ export function TrophiesTab(props: {
         definition &&
         (getHighestClaimedMilestone(definition, newlyClaimed) ??
           getMilestone(definition, milestoneId))
-      if (definition && milestone && (first || paid)) {
+      if (
+        definition &&
+        milestone &&
+        (first || paid || (bulk && newlyClaimed.length))
+      ) {
         setJustClaimed(null)
         setDialog({
           step: 'celebration',
@@ -170,7 +186,9 @@ export function TrophiesTab(props: {
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e))
     } finally {
-      if (trophyId === 'net-worth') retryAchievements()
+      // Read receipts once, including any claims committed before a lost response.
+      void refreshUserTrophies(userId)
+      if (targets.some((t) => t.trophyId === 'net-worth')) retryAchievements()
       setClaimingId(null)
     }
   }
@@ -184,19 +202,20 @@ export function TrophiesTab(props: {
     }
   }
 
-  const starterStats = isOwnProfile ? trophies?.starter ?? null : null
   // A function: the side-by-side sizing only works inside the top row.
-  const onboarding = (className?: string) =>
-    starterStats &&
+  const onboarding = (className?: string, claimable?: TrophyMilestonePair[]) =>
+    isOwnProfile &&
     trophies && (
       <TrophyOnboardingSection
         userId={userId}
-        starter={starterStats}
+        starter={trophies.starter}
+        claimable={claimable}
         claims={trophies.claims}
         rewarded={trophies.rewarded}
         prizeAccount={prizeAccount}
         claimingId={claimingId}
         onClaim={handleClaim}
+        onClaimAll={handleClaims}
         className={className}
       />
     )
@@ -268,11 +287,9 @@ export function TrophiesTab(props: {
   const reached = countEarnedMilestones(stats, claims, earnableDefs)
   const total = getTotalPossibleMilestones(earnableDefs)
   const claimedCount = countClaimedMilestones(claims)
-  const unclaimedCount = countUnclaimedReachedMilestones(
-    stats,
-    claims,
-    earnableDefs
-  )
+  const ready = isOwnProfile
+    ? getClaimableMilestones(stats, claims, earnableDefs)
+    : []
 
   const claimedIdsByTrophy = new Map(
     earnableDefs.map((d) => [d.id, getClaimedMilestoneIds(claims, d.id)])
@@ -314,7 +331,7 @@ export function TrophiesTab(props: {
       {/* On wider screens Next trophy and the pin tracker share the top row
           and the count drops below them. Phones keep this order. */}
       <div className="flex flex-col gap-6 md:flex-row md:flex-wrap md:gap-x-4">
-        {onboarding(TOP_CARD)}
+        {onboarding(TOP_CARD, ready)}
         <Col className="gap-1 md:order-2 md:basis-full">
           <Row className="items-center gap-2">
             <span className="text-2xl" aria-hidden>
@@ -328,10 +345,13 @@ export function TrophiesTab(props: {
                       claimedCount === 1 ? 'trophy' : 'trophies'
                     } claimed`}
               </span>
-              {isOwnProfile && unclaimedCount > 0 && (
-                <span className="text-sm font-medium text-amber-600 dark:text-amber-400">
-                  {unclaimedCount} ready to claim
-                </span>
+              {ready.length > 0 && (
+                <a
+                  href={`#${NEXT_CLAIM_ID}`}
+                  className="self-start text-sm font-medium text-amber-700 underline underline-offset-2 hover:text-amber-800 dark:text-amber-400 dark:hover:text-amber-300"
+                >
+                  {ready.length} ready to claim
+                </a>
               )}
             </Col>
           </Row>
@@ -364,7 +384,7 @@ export function TrophiesTab(props: {
           <ShowcaseSlotTracker
             className={clsx(TOP_CARD, 'md:order-1 md:justify-center')}
             claimedCount={claimedCount}
-            reachedCount={claimedCount + unclaimedCount}
+            reachedCount={claimedCount + ready.length}
           />
         )}
       </div>
