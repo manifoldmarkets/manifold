@@ -10,6 +10,7 @@ import {
   raceSessionSearchText,
   RaceWeekend,
 } from 'common/race-weekends'
+import type { BdlLeagueKey } from 'common/bdl/leagues'
 import { ScheduleGame, SportInfo } from 'common/sports-schedule'
 import { selectSpotlight } from 'common/sports-spotlight'
 import { formatMoney } from 'common/util/format'
@@ -30,6 +31,7 @@ import { BoardGrid } from './board-grid'
 import { highlightLayout, TileKind } from './board-layout'
 import type { EsportsChoice } from './esports-switch'
 import { FeedFilter, GameFeedTools } from './game-feed-tools'
+import { SeasonFeature } from './season-panel'
 import { SearchAllMarkets } from './sports-market-sections'
 import {
   countNoun,
@@ -109,6 +111,8 @@ export function GameFeed(props: {
    * market of. Left out, there's no such link.
    */
   searchScope?: SportInfo | 'all'
+  /** Sport and optional league, including the single-league URLs. */
+  seasonScope?: { sport: string; league?: BdlLeagueKey }
   /** What this page's events are called when there are none to go by. */
   noun?: EventNoun
   /** All sports' Esports choice, for the tools' button and Filters group. */
@@ -423,6 +427,29 @@ export function GameFeed(props: {
   // nothing is left: the choice can be changed where the board is empty.
   const keepTools = !!props.esports
 
+  // The official F1 championship takes priority. Leave the weekend's timing
+  // tower at full width, and keep the scoreboard mounted during refreshes.
+  const season =
+    props.navigationView === 'schedule' &&
+    !spotlight &&
+    !hasFilters &&
+    view === 'cards' &&
+    !belowFeatured &&
+    props.seasonScope
+  const withSeason = (children: ReactNode) =>
+    season ? (
+      <SeasonFeature
+        {...season}
+        games={active}
+        featuredId={featured?.id}
+        wide={wideSchedule && !fullRaceHero}
+      >
+        {children}
+      </SeasonFeature>
+    ) : (
+      children
+    )
+
   if (loading && games.length === 0 && sessions.length === 0) {
     return (
       <>
@@ -457,7 +484,7 @@ export function GameFeed(props: {
             {empty}
           </Col>
         ) : (
-          empty
+          withSeason(empty)
         )}
       </>
     )
@@ -525,7 +552,7 @@ export function GameFeed(props: {
                 renderHero={(item) => renderHero(item, true)}
               />
             ) : (
-              renderHero(featured)
+              withSeason(renderHero(featured, !!season && wideSchedule))
             )}
           </div>
         )}

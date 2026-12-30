@@ -1,7 +1,7 @@
 import { PlusIcon } from '@heroicons/react/solid'
 import { sortBy } from 'lodash'
 import Link from 'next/link'
-import { ComponentProps, ReactNode } from 'react'
+import { ComponentProps, ReactNode, useContext } from 'react'
 import type { BdlLeagueKey } from 'common/bdl/leagues'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { sportLeague, sportsFamily } from 'common/sports-navigation-family'
@@ -21,6 +21,7 @@ import { SEO } from 'web/components/SEO'
 import { SportsRailData } from 'web/hooks/use-sports-schedule'
 import { HideBlockedTopics, HidesBlocked } from './blocked-topics'
 import { LeagueRail, SportRail } from './sport-rail'
+import { HiddenWinnerIds } from './season-panel'
 import { SportsMarketSections } from './sports-market-sections'
 import { UpcomingMarkets } from './upcoming-markets'
 
@@ -126,6 +127,7 @@ export function SportMarkets(props: {
   league?: BdlLeagueKey | null
 }) {
   const { sport, upcoming, sportsByKey, enabled } = props
+  const excluded = useContext(HiddenWinnerIds)
   return (
     // One column: in the site's standard 7-of-12 page column, a split would
     // leave each side about a phone's width, which the binary "Bet Yes / Bet
@@ -133,7 +135,9 @@ export function SportMarkets(props: {
     <Col className="min-w-0 gap-6">
       <UpcomingMarkets
         key={sport === 'all' ? 'all' : sport.key}
-        refs={upcoming}
+        refs={
+          excluded.size ? upcoming.filter((r) => !excluded.has(r.id)) : upcoming
+        }
         league={props.league}
         sport={sport === 'all' ? 'all' : sport.key}
         showSport={sport === 'all'}
@@ -141,6 +145,7 @@ export function SportMarkets(props: {
       />
       {props.league === undefined && (
         <SportsMarketSections
+          excluded={excluded}
           sport={sport}
           enabled={enabled}
           className="min-w-0"

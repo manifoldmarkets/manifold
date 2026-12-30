@@ -643,7 +643,7 @@ function SpotlightPreview(props: {
   )
 }
 
-function FixtureTime({ item }: { item: SpotlightItem }) {
+export function FixtureTime({ item }: { item: SpotlightItem }) {
   const { live } = eventLabel(item)
   const race = 'session' in item
   if (race && item.weekend.sessions.length > 1)
