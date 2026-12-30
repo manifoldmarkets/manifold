@@ -220,7 +220,7 @@ test('Home uses credible binary prices, ranks eligible leads and separates mover
       uniqueBettorCountDay: traders,
       pool: { YES: 50, NO: 50 },
       p: 0.5,
-      probChanges: { day },
+      probChanges: { day, week: 0, month: 0 },
     } as Contract)
   const quiet = sample('quiet', 4, 0)
   const popular = sample('popular', 60, 0.1)

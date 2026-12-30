@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { canPreview } from 'web/components/new-discovery/preview-access'
 
 type Mode = 'Home' | 'Browse' | 'Together'
-type Props = { local: boolean; start: Mode }
+type Props = { start: Mode }
 export const getServerSideProps: GetServerSideProps<Props> = async ({
   query,
 }) => {
@@ -13,7 +13,6 @@ export const getServerSideProps: GetServerSideProps<Props> = async ({
   return {
     props: {
       auth: null,
-      local: process.env.NODE_ENV === 'development',
       start:
         query.mode === 'browse'
           ? 'Browse'
@@ -24,7 +23,7 @@ export const getServerSideProps: GetServerSideProps<Props> = async ({
   }
 }
 
-export default function Compare({ local, start }: Props) {
+export default function Compare({ start }: Props) {
   const [mode, setMode] = useState<Mode>(start)
   const [phone, setPhone] = useState(false)
   const [member, setMember] = useState(false)
@@ -35,7 +34,7 @@ export default function Compare({ local, start }: Props) {
     {
       title: paired ? 'Home' : 'Current signed-out Browse',
       url: paired ? home : '/lab/preview/reference',
-      note: paired ? '' : 'Reference only' + (local ? ' · sample markets' : ''),
+      note: paired ? '' : 'Public markets · layout only',
     },
     {
       title: mode === 'Home' ? 'New Home' : 'New Browse',

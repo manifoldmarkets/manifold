@@ -133,7 +133,7 @@ const priceLabel = (
     return '—'
   return 'Details'
 }
-function Creator({ m }: { m: Contract }) {
+export function Creator({ m }: { m: Contract }) {
   const url = m.creatorAvatarUrl
   return (
     <span title={'@' + m.creatorUsername} className="shrink-0">

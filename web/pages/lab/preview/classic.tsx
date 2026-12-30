@@ -8,7 +8,8 @@ import { uniqBy } from 'lodash'
 import type { GetServerSideProps } from 'next'
 import Head from 'next/head'
 import { useState, useEffect } from 'react'
-import { ContractsTable } from 'web/components/contract/contracts-table'
+import { AuthContext } from 'web/components/auth-context'
+import { ContractRow } from 'web/components/contract/contracts-table'
 import {
   traderColumn,
   probColumn,
@@ -22,7 +23,10 @@ import {
   STATUSES,
 } from 'web/components/browse-v2/lens-bar'
 import { FilterPill } from 'web/components/search/filter-pills'
-import { MarketSheet } from 'web/components/new-discovery/browse-market'
+import {
+  Creator,
+  MarketSheet,
+} from 'web/components/new-discovery/browse-market'
 import { primary, tool } from 'web/components/new-discovery/browse-controls'
 import { canPreview } from 'web/components/new-discovery/preview-access'
 import {
@@ -59,7 +63,9 @@ export default function Classic(props: Props) {
   )
   return (
     <QueryClientProvider client={client}>
-      <ClassicFeed {...props} />
+      <AuthContext.Provider value={null}>
+        <ClassicFeed {...props} />
+      </AuthContext.Provider>
     </QueryClientProvider>
   )
 }
@@ -183,11 +189,21 @@ function ClassicFeed({ source, member }: Props) {
         <p role="status">Loading markets…</p>
       ) : (
         <>
-          <ContractsTable
-            contracts={markets}
-            columns={[traderColumn, probColumn, liquidityColumn]}
-            onContractClick={open}
-          />
+          {markets.map((m) => (
+            <div key={m.id} className="flex min-w-0 items-start gap-1">
+              <span className="mt-2">
+                <Creator m={m} />
+              </span>
+              <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                <ContractRow
+                  contract={m}
+                  columns={[traderColumn, probColumn, liquidityColumn]}
+                  hideAvatar
+                  onClick={() => open(m)}
+                />
+              </div>
+            </div>
+          ))}
           {!markets.length && !results.isError && (
             <p role="status">No markets found.</p>
           )}
