@@ -12,7 +12,7 @@ import { curveStepAfter } from 'd3-shape'
 import { axisBottom, axisRight } from 'd3-axis'
 import { formatLargeNumber } from 'common/util/format'
 import { Answer } from 'common/answer'
-import { DEM_COLOR, REP_COLOR } from 'web/components/usa-map/state-election-map'
+import { DEM_COLOR, REP_COLOR } from 'web/components/usa-map/party-colors'
 
 function getColor(color: string) {
   if (color === 'azure') {
