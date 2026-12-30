@@ -5,8 +5,6 @@ import { buildArray } from 'common/util/array'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import {
   from,
-  groupBy,
-  leftJoin,
   limit as limitSql,
   orderBy,
   renderSql,
@@ -39,12 +37,16 @@ export const getPosts: APIHandler<'get-posts'> = async (props, auth) => {
       : `op.${sortBy} DESC`
 
   const sqlParts = buildArray(
-    select(
-      'op.*, count(distinct opc.user_id) as comment_count, count(distinct r.user_id) as reaction_count, max(opc.created_time) as last_comment_time'
-    ),
+    // One lookup per post. Joining both tables instead makes comments x
+    // reactions rows for every post, before the limit applies.
+    select(`op.*,
+      (select count(distinct opc.user_id) from old_post_comments opc
+       where opc.post_id = op.id) as comment_count,
+      (select count(distinct r.user_id) from user_reactions r
+       where r.content_id = op.id) as reaction_count,
+      (select max(opc.created_time) from old_post_comments opc
+       where opc.post_id = op.id) as last_comment_time`),
     from('old_posts op'),
-    leftJoin('old_post_comments opc on op.id = opc.post_id'),
-    leftJoin('user_reactions r on op.id = r.content_id'),
     (userId !== requester || !requester) && where(`op.visibility = 'public'`),
     where(`op.group_id is null`),
     isChangeLog && where(`(op.data->>'isChangeLog')::boolean = true`),
@@ -54,7 +56,6 @@ export const getPosts: APIHandler<'get-posts'> = async (props, auth) => {
       where(
         `to_tsvector('english', op.data->>'title') @@ websearch_to_tsquery('english', $2)`
       ),
-    groupBy('op.id'),
     orderBy(
       orderByClause,
       sortBy === 'importance_score' ? [ENV_CONFIG.adminIds] : undefined
