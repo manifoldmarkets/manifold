@@ -30,7 +30,7 @@ export const tileSpan = (kind: TileKind, columns: BoardColumns) =>
   TILE_SPANS[kind][columns]
 
 /** Each scoreboard needs about a phone's width. */
-export const highlightColumns = (width: number) =>
+const highlightColumns = (width: number) =>
   width >= 960 ? 3 : width >= 640 ? 2 : 1
 
 /** When the highlights don't all fit, keep the carousel in one column.

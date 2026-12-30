@@ -12,12 +12,13 @@ import {
   sportForMarket,
   SportsIndex,
   SportsSubtopic,
+  UpcomingMarketRef,
 } from 'common/sports-schedule'
 import { DAY_MS } from 'common/util/time'
 import type { HidesBlocked } from './blocked-topics-state'
 
-/** A schedule ref is only an ID and a time. Recheck the fetched market
- * against the current scope and its own close before linking to it. */
+/** Market details are cached by ID. Like Futures, use the latest schedule
+ * deadline for ordering, expiry and display, including same-ID extensions. */
 type ClosingMarket = Pick<
   Contract,
   | 'id'
@@ -27,31 +28,34 @@ type ClosingMarket = Pick<
   | 'groupSlugs'
   | 'isResolved'
   | 'resolution'
-  | 'closeTime'
 >
 export function closingPreview<T extends ClosingMarket>(
   contracts: readonly T[],
-  ids: readonly string[],
+  refs: readonly Pick<UpcomingMarketRef, 'id' | 'closeTime'>[],
   league: BdlLeagueKey | null | undefined,
   hides: HidesBlocked,
   now: number
 ) {
-  const available = contracts.filter(
-    (c): c is T & { closeTime: number } =>
-      ids.includes(c.id) &&
-      !c.deleted &&
-      c.visibility === 'public' &&
-      !c.isResolved &&
-      !c.resolution &&
-      c.closeTime !== undefined &&
-      Number.isFinite(c.closeTime) &&
-      c.closeTime > now &&
-      !hides(c.groupSlugs) &&
-      (league === undefined ||
-        (league !== null &&
-          sportsNavigationLeague(c, c.groupSlugs?.map(sportsLeagueForSlug)) ===
-            league))
-  )
+  const byId = new Map(contracts.map((c) => [c.id, c]))
+  const available = refs.flatMap(({ id, closeTime }) => {
+    const c = byId.get(id)
+    if (
+      !c ||
+      c.deleted ||
+      c.visibility !== 'public' ||
+      c.isResolved ||
+      c.resolution ||
+      !Number.isFinite(closeTime) ||
+      closeTime <= now ||
+      hides(c.groupSlugs) ||
+      league === null ||
+      (league !== undefined &&
+        sportsNavigationLeague(c, c.groupSlugs?.map(sportsLeagueForSlug)) !==
+          league)
+    )
+      return []
+    return [{ ...c, closeTime }]
+  })
   return orderBy(uniqBy(available, 'id'), 'closeTime').slice(0, 3)
 }
 

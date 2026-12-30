@@ -26,7 +26,7 @@ import { useMeasureSize } from 'web/hooks/use-measure-size'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { BoardGrid } from './board-grid'
-import { highlightColumns, highlightLayout, TileKind } from './board-layout'
+import { highlightLayout, TileKind } from './board-layout'
 import { ClosingMarkets } from './closing-markets'
 import type { EsportsChoice } from './esports-switch'
 import { FeedFilter, GameFeedTools } from './game-feed-tools'
@@ -51,7 +51,6 @@ import {
   compareGameStartTime,
   scheduleDayKey,
   groupScheduleDays,
-  leagueHighlights,
   compareGameVolume,
   selectFeaturedGame,
 } from './game-feed-utils'
@@ -212,15 +211,16 @@ export function GameFeed(props: {
     if (spotlight) setSpotlightIds(selectedSpotlight.map((item) => item.id))
   }, [spotlightKey])
   const { elemRef, width = 0 } = useMeasureSize()
-  const highlights = (): FeedItem[] => {
-    if (view !== 'cards' || hasFilters) return []
-    if (spotlight) return selectedSpotlight
-    if (!selectedFeatured) return []
-    if (props.closing?.refs.length === 0 && !isSession(selectedFeatured))
-      return leagueHighlights(selectedFeatured, active, highlightColumns(width))
-    return [selectedFeatured]
-  }
-  const featuredItems = highlights()
+  // Changing the width or refreshing market refs must not move a game with
+  // an open trade ticket between the day board and the featured section.
+  const featuredItems: FeedItem[] =
+    view === 'cards' && !hasFilters
+      ? spotlight
+        ? selectedSpotlight
+        : selectedFeatured
+        ? [selectedFeatured]
+        : []
+      : []
   const featured = featuredItems[0]
   const layout = highlightLayout(width, featuredItems.length)
   const onSelectedDay = (item: FeedItem) =>
@@ -460,9 +460,12 @@ export function GameFeed(props: {
       </>
     )
 
-  const closing = featured && props.closing && layout.markets !== 'none' && (
-    <ClosingMarkets {...props.closing} beside={layout.markets === 'beside'} />
-  )
+  const closing = featured &&
+    props.closing &&
+    props.closing.refs.length > 0 &&
+    layout.markets !== 'none' && (
+      <ClosingMarkets {...props.closing} beside={layout.markets === 'beside'} />
+    )
   const content = (
     <div className="min-w-0">
       <Col className="min-w-0 gap-5">
@@ -529,9 +532,34 @@ export function GameFeed(props: {
                 renderHero={(item) => renderHero(item, true)}
               />
             ) : (
-              featuredItems.map((item) => renderHero(item, !!props.closing))
+              renderHero(featured, !!props.closing)
             )}
             {layout.markets === 'beside' && closing}
+            {layout.markets === 'beside' &&
+              props.closing?.refs.length === 0 &&
+              days.length > 1 && (
+                <section className="border-ink-200 bg-canvas-0 flex min-w-0 flex-col rounded-xl border">
+                  <h2 className="text-ink-900 px-4 pt-3 text-sm font-semibold">
+                    Filter by date
+                  </h2>
+                  <div className="divide-ink-100 grid flex-1 divide-y">
+                    {days.slice(0, 4).map((day) => (
+                      <button
+                        key={day.key}
+                        type="button"
+                        onClick={() => setBoard({ day: day.key })}
+                        className="hover:bg-canvas-50 text-primary-700 flex items-center justify-between gap-2 px-4 py-3 text-sm font-medium"
+                      >
+                        {day.label}, {dayjs(day.key).format('MMM D')}
+                        <span className="text-ink-600 text-xs">
+                          {countNoun(day.items.length, sectionNoun(day.items))}
+                          {hasMore && ' loaded'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
           </div>
         )}
         {!hasFilters && belowFeatured}

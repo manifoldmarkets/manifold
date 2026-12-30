@@ -1,7 +1,5 @@
 import dayjs from 'dayjs'
 import {
-  compareGameStartTime as byStart,
-  GameOrder,
   getGameDisplayTeams as getDisplayTeams,
   scheduleFeedTime,
 } from 'common/sports-game-feed'
@@ -9,24 +7,6 @@ import { ScheduleGame } from 'common/sports-schedule'
 
 type FeedTime = Parameters<typeof scheduleFeedTime>[0]
 type DaySection<T> = { key: string; label: string; items: T[] }
-
-/** On a league with no closing markets to put beside the lead game, move
- * the next live or scheduled games up from the board, in schedule order. */
-export function leagueHighlights<T extends GameOrder>(
-  lead: T,
-  active: readonly T[],
-  columns: number
-): T[] {
-  if (columns <= 1) return [lead]
-  const next = active
-    .filter((game) => game.id !== lead.id && game.status !== 'finished')
-    .sort(
-      (a, b) =>
-        Number(b.status === 'live') - Number(a.status === 'live') ||
-        byStart(a, b)
-    )
-  return [lead, ...next.slice(0, columns - 1)]
-}
 
 export const scheduleDayKey = (item: FeedTime) =>
   dayjs(scheduleFeedTime(item)).format('YYYY-MM-DD')

@@ -23,7 +23,8 @@ export function ClosingMarkets(props: {
   const hides = useHidesBlocked()
   // The schedule is in close order. Leave room for blocked topics without
   // fetching the full week on every visit to Sports.
-  const ids = refs.slice(0, 6).map((ref) => ref.id)
+  const candidates = refs.slice(0, 6)
+  const ids = candidates.map((ref) => ref.id)
   const { data, error } = useAPIGetter(
     'markets-by-ids',
     { ids },
@@ -31,7 +32,13 @@ export function ClosingMarkets(props: {
     `sports-closing-${ids.join(',')}`,
     ids.length > 0
   )
-  const markets = closingPreview(data ?? [], ids, league, hides, Date.now())
+  const markets = closingPreview(
+    data ?? [],
+    candidates,
+    league,
+    hides,
+    Date.now()
+  )
   const loading = ids.length > 0 && !data && !error
   if (!loading && !markets.length) return null
 

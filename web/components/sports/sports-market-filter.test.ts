@@ -42,10 +42,10 @@ test('closing links exclude unavailable, hidden or out-of-scope contracts and ca
     open('first', 12),
     open('second', 13),
   ]
-  const ids = markets.slice(1).map((m) => m.id)
+  const refs = markets.slice(1)
   const shown = closingPreview(
     markets,
-    ids,
+    refs,
     undefined,
     (slugs) => !!slugs?.includes('esports'),
     10
@@ -56,9 +56,41 @@ test('closing links exclude unavailable, hidden or out-of-scope contracts and ca
   )
   for (const league of ['nba', null] as const)
     assert.deepEqual(
-      closingPreview(markets, ids, league, () => false, 10),
+      closingPreview(markets, refs, league, () => false, 10),
       []
     )
+})
+
+test('closing links follow refreshed schedule deadlines with cached market IDs', () => {
+  const market = {
+    creatorId: 'creator',
+    visibility: 'public' as const,
+    isResolved: false,
+    deleted: false,
+    groupSlugs: ['nba'],
+  }
+  const cached = [
+    { ...market, id: 'a', closeTime: 11 },
+    { ...market, id: 'b', closeTime: 20 },
+  ]
+  const preview = (a: number, b: number) =>
+    closingPreview(
+      cached,
+      [
+        { id: 'a', closeTime: a },
+        { id: 'b', closeTime: b },
+      ],
+      undefined,
+      () => false,
+      12
+    ).map(({ id, closeTime }) => [id, closeTime])
+  assert.deepEqual(preview(11, 20), [['b', 20]])
+  assert.deepEqual(preview(25, 20), [
+    ['b', 20],
+    ['a', 25],
+  ])
+  assert.deepEqual(preview(25, 12), [['a', 25]])
+  assert.equal(cached[0].closeTime, 11)
 })
 
 const sport = (

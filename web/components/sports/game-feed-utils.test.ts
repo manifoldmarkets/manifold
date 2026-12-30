@@ -5,7 +5,6 @@ import {
   compareGameStartTime,
   compareGameVolume,
   groupScheduleDays,
-  leagueHighlights,
   scheduleDayKey,
   getGameDisplayTeams,
   selectFeaturedGame,
@@ -104,22 +103,6 @@ test('local day filters, headings and date chips use the resumption without movi
 })
 
 type FeedGame = Pick<ScheduleGame, 'id' | 'status' | 'startTime' | 'volume'>
-
-test('extra league highlights keep the lead and take live then upcoming games once', () => {
-  const games: FeedGame[] = [
-    { id: 'lead', status: 'live', startTime: 3, volume: 200 },
-    { id: 'later', status: 'upcoming', startTime: 5, volume: 100 },
-    { id: 'next', status: 'upcoming', startTime: 4, volume: 10 },
-    { id: 'done', status: 'finished', startTime: 1, volume: 1000 },
-    { id: 'on', status: 'live', startTime: 2, volume: 0 },
-  ]
-  const picks = (n: number) =>
-    leagueHighlights(games[0], games, n).map((g) => g.id)
-  assert.deepEqual(picks(1), ['lead'])
-  assert.deepEqual(picks(2), ['lead', 'on'])
-  assert.deepEqual(picks(3), ['lead', 'on', 'next'])
-  assert.equal(games[1].id, 'later')
-})
 
 test('featured selection prefers live games and does not reorder its input', () => {
   const games: FeedGame[] = [
