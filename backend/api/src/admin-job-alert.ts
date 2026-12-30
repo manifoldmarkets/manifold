@@ -1,7 +1,6 @@
 import { createHash } from 'crypto'
 import { Expo } from 'expo-server-sdk'
 import { isEqual } from 'lodash'
-import { getApiUrl } from 'common/api/utils'
 import { DOMAIN } from 'common/envs/constants'
 import {
   JOB_ALERT_NO_REGION,
@@ -34,7 +33,10 @@ import {
   SupabaseDirectClient,
 } from 'shared/supabase/init'
 import { bulkInsertNotifications } from 'shared/supabase/notifications'
-import { getUnsubscribeUrl } from 'shared/unsubscribe-links'
+import {
+  getOneClickUnsubscribeHeaders,
+  getUnsubscribeUrl,
+} from 'shared/unsubscribe-links'
 import { APIError, type APIHandler } from './helpers/endpoint'
 
 // The page lists at most this many matches; the counts cover everyone.
@@ -530,15 +532,9 @@ export async function sendJobAlert(
     const results = await Promise.all(
       email.slice(i, i + EMAIL_CONCURRENCY).map(async (m) => {
         const { to, subject, text, html } = emailPreview(m, message, url)
-        // With a signed link, mail clients can offer one-click unsubscribe
-        // (RFC 8058; the unsubscribe endpoint accepts the POST).
-        const unsubscribeUrl = getUnsubscribeUrl(m.user.userId, REASON)
-        const headers = unsubscribeUrl.startsWith(getApiUrl('unsubscribe'))
-          ? {
-              'h:List-Unsubscribe': `<${unsubscribeUrl}>`,
-              'h:List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-            }
-          : undefined
+        const headers = getOneClickUnsubscribeHeaders(
+          getUnsubscribeUrl(m.user.userId, REASON)
+        )
         try {
           const result = await sendTextEmail(to, subject, text, {
             ...headers,

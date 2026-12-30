@@ -54,6 +54,21 @@ export const getUnsubscribeUrl = (
   return `${getApiUrl('unsubscribe')}?${query}`
 }
 
+// Headers that let mail apps offer one-click unsubscribe (RFC 8058); the
+// unsubscribe endpoint accepts the POST. Only a signed link can do that, so
+// there are none for the settings page or for emails without a link.
+export const getOneClickUnsubscribeHeaders = (
+  unsubscribeUrl: string | undefined,
+  // What to put in the header, when it isn't the link itself.
+  headerUrl = unsubscribeUrl
+): { [header: `h:${string}`]: string } =>
+  unsubscribeUrl?.startsWith(`${getApiUrl('unsubscribe')}?`)
+    ? {
+        'h:List-Unsubscribe': `<${headerUrl}>`,
+        'h:List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      }
+    : {}
+
 // getNotificationDestinationsForUser plus a signed unsubscribe link, for
 // building emails.
 export const getEmailNotificationDestinations = (
