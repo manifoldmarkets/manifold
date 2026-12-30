@@ -1,4 +1,5 @@
 import { sendBulkEmails } from './emails'
+import { log } from './utils'
 
 // The bulk templates put these values straight into their HTML.
 jest.mock('shared/supabase/init', () => ({}))
@@ -60,4 +61,30 @@ it('leaves our unsubscribe link alone', async () => {
   const unsubscribeUrl = 'https://example.com/unsubscribe?id=1&type=2&sig=3'
   const { variables } = await sent({ name: 'Jo', unsubscribeUrl })
   expect(variables.unsubscribeUrl).toBe(unsubscribeUrl)
+})
+
+it('logs a refused batch as an error and still sends the next one', async () => {
+  fetchMock
+    .mockResolvedValueOnce(
+      new Response('{"message":"refused u1@example.com"}', { status: 400 })
+    )
+    .mockResolvedValueOnce(new Response('{"id":"1","message":"Queued."}'))
+  jest.mocked(log).mockClear()
+  jest.mocked(log.error).mockClear()
+  await sendBulkEmails(
+    'Subject',
+    'template',
+    Array.from({ length: 1001 }, (_, i) => [
+      `u${i}@example.com`,
+      { name: 'User' },
+    ])
+  )
+  // One request per batch: a refused batch is not sent again.
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(log).toHaveBeenCalledTimes(1)
+  expect(log.error).toHaveBeenCalledTimes(1)
+  expect(jest.mocked(log.error).mock.calls[0]).toEqual([
+    'Error sending bulk emails with template: template',
+    { error: new Error('400: {"message":"refused <email>"}') },
+  ])
 })

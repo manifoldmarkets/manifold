@@ -28,6 +28,7 @@ import {
   NotificationReason,
 } from 'common/notification'
 import { chunk, Dictionary, mapValues } from 'lodash'
+import { redactPrivate } from 'shared/monitoring/log-counts'
 import { getEmailNotificationDestinations } from 'shared/unsubscribe-links'
 import { buildOgUrl } from 'common/util/og'
 import { removeUndefinedProps } from 'common/util/object'
