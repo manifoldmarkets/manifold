@@ -78,17 +78,9 @@ export const getBetsInternal = async (props: ValidatedAPIParams<'bets'>) => {
   // mqp: this pagination approach is technically incorrect if multiple bets
   // have the exact same createdTime, but that's very unlikely
   const beforeBetTime =
-    before === undefined
-      ? undefined
-      : await getBetTime(pg, before).catch(() => {
-          throw new APIError(404, 'Bet specified in before parameter not found')
-        })
+    before === undefined ? undefined : await getBetTime(pg, before, 'before')
 
-  const afterBetTime = !after
-    ? undefined
-    : await getBetTime(pg, after).catch(() => {
-        throw new APIError(404, 'Bet specified in after parameter not found')
-      })
+  const afterBetTime = !after ? undefined : await getBetTime(pg, after, 'after')
 
   const opts = {
     userId,
@@ -134,14 +126,21 @@ export const getBetPointsBetween: APIHandler<'bet-points'> = async (props) =>
     points: true,
   })
 
-async function getBetTime(pg: SupabaseDirectClient, id: string) {
-  const created = await pg.oneOrNone(
+async function getBetTime(
+  pg: SupabaseDirectClient,
+  id: string,
+  param: 'before' | 'after'
+) {
+  const bet = await pg.oneOrNone<{ createdTime: number }>(
     `
   select ts_to_millis(created_time) as "createdTime" from postgres.public.contract_bets where bet_id = $1`,
-    [id],
-    (r) => r.createdTime
+    [id]
   )
-  return created ?? undefined
+  // Only for a bet that isn't there. An error from the database is passed on:
+  // it says nothing about the bet, and the caller should try again.
+  if (!bet)
+    throw new APIError(404, `Bet specified in ${param} parameter not found`)
+  return bet.createdTime
 }
 
 const shouldCachePointsQuery = (props: ValidatedAPIParams<'bets'>) => {
