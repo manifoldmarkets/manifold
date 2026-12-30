@@ -733,6 +733,7 @@ export const PerpBetPanel = (props: {
   )
 }
 
+// These colors swap in the dark theme, where 400 is what 600 is in the light one.
 const DirectionToggle = (props: {
   direction: 'long' | 'short'
   onChange: (d: 'long' | 'short') => void
@@ -743,15 +744,15 @@ const DirectionToggle = (props: {
       <ToggleButton
         active={direction === 'long'}
         onClick={() => onChange('long')}
-        activeClass="bg-teal-600 text-white shadow-sm"
-        inactiveClass="text-teal-700 dark:text-teal-400 hover:bg-canvas-50"
+        activeClass="bg-teal-600 text-white shadow-sm dark:bg-teal-400"
+        inactiveClass="text-teal-700 hover:bg-canvas-50"
       >
         Long
       </ToggleButton>
       <ToggleButton
         active={direction === 'short'}
         onClick={() => onChange('short')}
-        activeClass="bg-scarlet-600 text-white shadow-sm"
+        activeClass="bg-scarlet-600 dark:bg-scarlet-400 text-white shadow-sm"
         inactiveClass="text-scarlet-700 hover:bg-canvas-50"
       >
         Short
