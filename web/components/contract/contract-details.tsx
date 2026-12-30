@@ -78,6 +78,19 @@ export function AuthorInfo(props: {
   )
 }
 
+// Day a market closed or resolved. "Dec 5" alone reads as this year's, so a
+// date from another year says which one.
+export const formatPastDay = (time: number, now = Date.now()) =>
+  dayjs(time).format(dayjs(time).isSame(now, 'year') ? 'MMM D' : 'MMM D, YYYY')
+
+export const formatCloseDay = (closeTime: number, now = Date.now()) => {
+  const close = dayjs(closeTime)
+  if (close.isSame(now, 'day')) return fromNow(closeTime)
+  if (closeTime <= now) return formatPastDay(closeTime, now)
+  const isSoon = close.diff(now, 'month') < 4
+  return close.format(close.isSame(now, 'year') || isSoon ? 'MMM D' : 'YYYY')
+}
+
 export function CloseOrResolveTime(props: {
   contract: Contract
   editable?: boolean
@@ -101,7 +114,7 @@ export function CloseOrResolveTime(props: {
           time={resolutionTime}
           placement="bottom-start"
         >
-          resolved {isHydrated && dayjs(resolutionTime).format('MMM D')}
+          resolved {isHydrated && formatPastDay(resolutionTime)}
         </DateTimeTooltip>
       )}
 
@@ -131,11 +144,6 @@ export function CloseDate(props: {
   // 7:57 PM ET read "Dec 6" in US timezones. Format it only after hydration.
   const isHydrated = useIsHydrated()
   const [isEditingCloseTime, setIsEditingCloseTime] = useState(false)
-  const dayJsCloseTime = dayjs(closeTime)
-  const dayJsNow = dayjs()
-  const isSameYear = dayJsCloseTime.isSame(dayJsNow, 'year')
-  const isSameDay = dayJsCloseTime.isSame(dayJsNow, 'day')
-  const isSoon = dayJsCloseTime.diff(dayJsNow, 'month') < 4
   const almostForeverTime = dayjs(contract.createdTime).add(
     dayjs.duration(900, 'year')
   )
@@ -169,11 +177,7 @@ export function CloseDate(props: {
               ) : (
                 <MdLockClock className="text-ink-500 h-5 w-5" />
               )}
-              {isSameDay
-                ? fromNow(closeTime)
-                : isSameYear || isSoon
-                ? dayJsCloseTime.format('MMM D')
-                : dayJsCloseTime.format('YYYY')}
+              {formatCloseDay(closeTime)}
             </DateTimeTooltip>
           )
         )}
