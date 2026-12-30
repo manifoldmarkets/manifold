@@ -532,7 +532,8 @@ export const ClosedProb = (props: {
       )}
       <span
         className={clsx(
-          'text-ink-500 whitespace-nowrap text-lg',
+          // Lighter in dark mode, where ink-500 disappears on the answer's bar.
+          'text-ink-500 dark:text-ink-800 whitespace-nowrap text-lg',
           resolveProb != undefined &&
             'inline-block min-w-[40px] text-right line-through',
           className
