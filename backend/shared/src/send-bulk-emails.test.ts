@@ -61,3 +61,22 @@ it('leaves our unsubscribe link alone', async () => {
   const { variables } = await sent({ name: 'Jo', unsubscribeUrl })
   expect(variables.unsubscribeUrl).toBe(unsubscribeUrl)
 })
+
+it('labels each batch with its template and tracks it', async () => {
+  await sendBulkEmails(
+    'Subject',
+    'market-comment-bulk',
+    Array.from({ length: 1001 }, (_, i) => [
+      `u${i}@example.com`,
+      { name: 'Jo' },
+    ])
+  )
+  const bodies = fetchMock.mock.calls.map(
+    ([, init]) => init?.body as URLSearchParams
+  )
+  expect(bodies).toHaveLength(2)
+  for (const body of bodies) {
+    expect(body.getAll('o:tag')).toEqual(['market-comment-bulk'])
+    expect(body.get('o:tracking')).toBe('true')
+  }
+})

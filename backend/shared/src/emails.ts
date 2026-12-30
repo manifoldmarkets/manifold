@@ -267,6 +267,10 @@ export const sendBulkEmails = async (
     data.append('from', from)
     data.append('subject', subject)
     data.append('template', template)
+    // The same label and tracking as sendTemplateEmail, so Mailgun can report
+    // opens and clicks for each bulk email.
+    data.append('o:tag', template)
+    data.append('o:tracking', 'true')
     chunk.forEach(([recipientEmail, details]) => {
       data.append('to', emailAddress(details.name, recipientEmail))
     })
