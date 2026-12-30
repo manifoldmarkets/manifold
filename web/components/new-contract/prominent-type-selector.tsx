@@ -57,6 +57,8 @@ export function ProminentTypeSelector(props: {
           return (
             <button
               key={key}
+              // The label is hidden on phones, where only the icon shows.
+              aria-label={type.label}
               onClick={() => {
                 if (isSelected) {
                   // Clicking selected type - expand showing all types
@@ -101,6 +103,7 @@ export function ProminentTypeSelector(props: {
         {/* Third slot: Show selected non-primary type OR "More" button */}
         {!isCurrentTypePrimary ? (
           <button
+            aria-label={currentTypeInfo.label}
             onClick={() => {
               // Clicking selected non-primary type - expand showing all types
               setIsExpanded(true)
@@ -120,6 +123,7 @@ export function ProminentTypeSelector(props: {
           </button>
         ) : (
           <button
+            aria-label="More question types"
             onClick={() => {
               // Clicking More - expand showing all types
               setIsExpanded(true)
@@ -155,6 +159,7 @@ export function ProminentTypeSelector(props: {
         </h2>
         {currentType && (
           <button
+            aria-label="Collapse"
             onClick={() => setIsExpanded(false)}
             className="text-ink-600 hover:text-ink-800 flex items-center gap-1 text-sm"
           >
