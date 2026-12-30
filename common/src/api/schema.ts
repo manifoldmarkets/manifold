@@ -3318,6 +3318,8 @@ export const API = (_apiTypeCheck = {
       currentLoan: number
       currentFreeLoan: number
       currentMarginLoan: number
+      // Owed on top of currentMarginLoan and currentLoan
+      currentMarginInterest: number
       available: number
       equityLimit: number
       totalPositionValue: number
