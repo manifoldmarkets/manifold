@@ -11,7 +11,7 @@ export async function getPost(
   const row = await pg.oneOrNone(
     `SELECT data, importance_score, boosted FROM old_posts WHERE id = $1`,
     [postId],
-    convertPost
+    (r) => (r ? convertPost(r) : null)
   )
   return row
 }

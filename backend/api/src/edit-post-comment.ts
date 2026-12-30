@@ -31,7 +31,7 @@ async function _editPostCommentInternal(props: EditProps, authId: string) {
   const comment = await pg.oneOrNone(
     'SELECT data FROM old_post_comments WHERE comment_id = $1',
     [commentId],
-    (row) => row.data as PostComment
+    (row) => (row ? (row.data as PostComment) : null)
   )
   if (!comment) throw new APIError(404, `Comment ${commentId} not found`)
 
