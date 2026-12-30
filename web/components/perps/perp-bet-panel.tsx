@@ -139,11 +139,11 @@ export const PerpBetPanel = (props: {
   }, [positions, user?.id])
   const openDirection = myPosition?.direction ?? null
 
-  // Preselect the held side, so "add to position" is the default action when
-  // one exists (one-way mode: opening the opposite side is a flip).
+  // While the panel is closed it follows the held side. An open panel shows the
+  // side the user picked, which positions arriving late must not change.
   useEffect(() => {
-    if (openDirection && !props.initialDirection) setDirection(openDirection)
-  }, [openDirection, props.initialDirection])
+    if (openDirection && !expanded) setDirection(openDirection)
+  }, [openDirection])
 
   const price = Number(contract.oraclePrice)
   const priceDecimals = inferPriceDecimals([
