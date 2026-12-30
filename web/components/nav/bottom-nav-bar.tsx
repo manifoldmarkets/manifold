@@ -35,7 +35,7 @@ import {
 } from 'web/components/trophies/trophy-count-bubble'
 import { useNavTrophyCount } from 'web/components/trophies/trophy-nudge-provider'
 import { useIsIframe } from 'web/hooks/use-is-iframe'
-import { useJobsNewBadge } from 'web/hooks/use-jobs-new-badge'
+import { isJobsPage, useJobsNewBadge } from 'web/hooks/use-jobs-new-badge'
 import {
   mergeEntitlements,
   useOptimisticEntitlements,
@@ -320,7 +320,11 @@ function NavBarItem(props: {
 
   const currentBasePath = currentPage?.split('/')[1] ?? ''
   const itemPath = item.href.split('/')[1]
-  const isCurrentPage = currentBasePath === itemPath
+  // A page below /jobs is a market, so only the board itself counts there.
+  const isCurrentPage =
+    item.href === '/jobs'
+      ? isJobsPage(currentPage)
+      : currentBasePath === itemPath
 
   // Use solid icon if available and page is active
   const IconComponent =
