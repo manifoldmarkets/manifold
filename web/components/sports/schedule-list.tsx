@@ -97,7 +97,7 @@ export function GameFeed(props: {
    */
   spotlight?: boolean
   /** Existing non-game markets on this schedule, with a link to Futures. */
-  closing?: Omit<ComponentProps<typeof ClosingMarkets>, 'beside'>
+  closing?: Omit<ComponentProps<typeof ClosingMarkets>, 'dateFilters'>
   /** Under the featured card while no filter is on: F1's title fight. */
   belowFeatured?: ReactNode
   /** Shown when there is nothing live or upcoming. */
@@ -223,7 +223,6 @@ export function GameFeed(props: {
         : []
       : []
   const featured = featuredItems[0]
-  const layout = highlightLayout(width, featuredItems.length)
   const onSelectedDay = (item: FeedItem) =>
     date === 'all' || scheduleDayKey(item) === date
   const filteredGames = active.filter(
@@ -274,6 +273,7 @@ export function GameFeed(props: {
   const dayPrefix = useId()
   const listedDays = days.filter((day) => day.listed.length > 0)
   const allDays = groupScheduleDays(everything)
+  const layout = highlightLayout(width, featuredItems.length, allDays.length)
   // A day picked from a shared link that isn't loaded yet keeps its chip.
   const dayChoices = allDays.map((day) => ({ key: day.key, label: day.label }))
   if (date !== 'all' && !dayChoices.some((day) => day.key === date))
@@ -464,12 +464,6 @@ export function GameFeed(props: {
       </>
     )
 
-  const closing = featured &&
-    props.closing &&
-    props.closing.refs.length > 0 &&
-    layout.markets !== 'none' && (
-      <ClosingMarkets {...props.closing} beside={layout.markets === 'beside'} />
-    )
   const content = (
     <div className="min-w-0">
       <Col className="min-w-0 gap-5">
@@ -538,32 +532,37 @@ export function GameFeed(props: {
             ) : (
               renderHero(featured, !!props.closing)
             )}
-            {layout.markets === 'beside' && closing}
-            {layout.markets === 'beside' &&
-              props.closing?.refs.length === 0 &&
-              allDays.length > 1 && (
-                <section className="border-ink-200 bg-canvas-0 flex min-w-0 flex-col rounded-xl border">
-                  <h2 className="text-ink-900 px-4 pt-3 text-sm font-semibold">
-                    Filter by date
-                  </h2>
-                  <div className="divide-ink-100 grid flex-1 divide-y">
-                    {allDays.slice(0, 4).map((day) => (
-                      <button
-                        key={day.key}
-                        type="button"
-                        onClick={() => setBoard({ day: day.key })}
-                        className="hover:bg-canvas-50 text-primary-700 flex items-center justify-between gap-2 px-4 py-3 text-sm font-medium"
-                      >
-                        {day.label}, {dayjs(day.key).format('MMM D')}
-                        <span className="text-ink-600 text-xs">
-                          {countNoun(day.items.length, sectionNoun(day.items))}
-                          {hasMore && ' loaded'}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              )}
+            {layout.markets === 'beside' && props.closing && (
+              <ClosingMarkets
+                {...props.closing}
+                dateFilters={
+                  <section className="border-ink-200 bg-canvas-0 flex min-w-0 flex-col rounded-xl border">
+                    <h2 className="text-ink-900 px-4 pt-3 text-sm font-semibold">
+                      Filter by date
+                    </h2>
+                    <div className="divide-ink-100 grid flex-1 divide-y">
+                      {allDays.slice(0, 4).map((day) => (
+                        <button
+                          key={day.key}
+                          type="button"
+                          onClick={() => setBoard({ day: day.key })}
+                          className="hover:bg-canvas-50 text-primary-700 flex items-center justify-between gap-2 px-4 py-3 text-sm font-medium"
+                        >
+                          {day.label}, {dayjs(day.key).format('MMM D')}
+                          <span className="text-ink-600 text-xs">
+                            {countNoun(
+                              day.items.length,
+                              sectionNoun(day.items)
+                            )}
+                            {hasMore && ' loaded'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                }
+              />
+            )}
           </div>
         )}
         {!hasFilters && belowFeatured}
@@ -633,7 +632,9 @@ export function GameFeed(props: {
             {renderItems(live)}
           </Col>
         )}
-        {layout.markets === 'below' && closing}
+        {featured && layout.markets === 'below' && props.closing && (
+          <ClosingMarkets {...props.closing} />
+        )}
         {listedDays.map((day, index) => (
           <Col key={day.key} className="gap-2">
             {layout.showPicker && featured && listedDays.length > 1 ? (

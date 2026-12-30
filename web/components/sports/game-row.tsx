@@ -1342,8 +1342,10 @@ function TeamBadge({
   list?: boolean
 }) {
   const [failed, setFailed] = useState(false)
+  // Match the wide spotlight buttons. The standard carousel's content
+  // reaches 26rem just before its horizontal padding increases at sm.
   const size = featured
-    ? 'h-8 w-8 @[18rem]/scoreboard:h-10 @[18rem]/scoreboard:w-10 @[26rem]/scoreboard:h-14 @[26rem]/scoreboard:w-14'
+    ? 'h-8 w-8 @[18rem]/scoreboard:h-10 @[18rem]/scoreboard:w-10 @[28rem]/scoreboard:h-14 @[28rem]/scoreboard:w-14'
     : small
     ? 'h-5 w-5'
     : list
@@ -1376,7 +1378,7 @@ function TeamBadge({
         size,
         'flex flex-shrink-0 items-center justify-center rounded-lg font-bold',
         featured
-          ? '@[26rem]/scoreboard:rounded-2xl @[26rem]/scoreboard:text-sm @[26rem]/scoreboard:shadow-md text-xs'
+          ? '@[28rem]/scoreboard:rounded-2xl @[28rem]/scoreboard:text-sm @[28rem]/scoreboard:shadow-md text-xs'
           : small
           ? 'text-[7px]'
           : list

@@ -2,6 +2,7 @@ import { ArrowRightIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
 import dayjs from 'dayjs'
 import Link from 'next/link'
+import type { ReactElement } from 'react'
 import { formatJustTime } from 'client-common/lib/time'
 import type { BdlLeagueKey } from 'common/bdl/leagues'
 import { contractPath } from 'common/contract'
@@ -12,17 +13,18 @@ import { SportsMarketBadge } from './sports-market-badge'
 import { closingPreview } from './sports-market-filter'
 
 /** A small sample of the Futures tab's unattached markets. Only mounted
- * on a wide, unfiltered schedule. An empty or failed read takes no space. */
+ * on a wide, unfiltered schedule. A side column falls back to date filters. */
 export function ClosingMarkets(props: {
   refs: UpcomingMarketRef[]
   league?: BdlLeagueKey | null
   href: string
-  beside: boolean
+  dateFilters?: ReactElement
 }) {
-  const { refs, league, href, beside } = props
+  const { refs, league, href, dateFilters } = props
+  const beside = !!dateFilters
   const hides = useHidesBlocked()
-  // The schedule is in close order. Leave room for blocked topics without
-  // fetching the full week on every visit to Sports.
+  // SportsPageTabs already scoped these refs to the selected league.
+  // Sample in close order, leaving room for blocked topics.
   const candidates = refs.slice(0, 6)
   const ids = candidates.map((ref) => ref.id)
   const { data, error } = useAPIGetter(
@@ -40,7 +42,7 @@ export function ClosingMarkets(props: {
     Date.now()
   )
   const loading = ids.length > 0 && !data && !error
-  if (!loading && !markets.length) return null
+  if (!loading && !markets.length) return dateFilters ?? null
 
   return (
     <section

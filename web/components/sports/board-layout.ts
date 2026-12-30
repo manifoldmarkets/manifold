@@ -31,10 +31,17 @@ export const tileSpan = (kind: TileKind, columns: BoardColumns) =>
 
 /** The fixture picker shares a row with one scoreboard when both fit.
  * Neither width nor market availability changes the featured fixtures. */
-export function highlightLayout(width: number, highlights: number) {
+export function highlightLayout(
+  width: number,
+  highlights: number,
+  days: number
+) {
   const showPicker = highlights > 1 && width >= 760
+  // A side panel needs a useful fallback if market details are unavailable.
+  // Dropping the column after a fetch would move the game's trade buttons.
+  const beside = !showPicker && days > 1
   return {
     showPicker,
-    markets: width < 640 ? 'none' : showPicker ? 'below' : 'beside',
+    markets: width < 640 ? 'none' : beside ? 'beside' : 'below',
   } as const
 }
