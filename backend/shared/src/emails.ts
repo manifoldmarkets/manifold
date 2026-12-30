@@ -20,7 +20,8 @@ import { escapeHtmlAttribute } from 'common/util/html'
 import { formatNumericProbability } from 'common/pseudo-numeric'
 import { inferPriceDecimals } from 'common/perps/format'
 import { emailAddress } from './helpers/email-address'
-import { sendTemplateEmail, sendTextEmail } from './send-email'
+import { sendHtmlEmail, sendTemplateEmail, sendTextEmail } from './send-email'
+import { getTrendingEmail, MIN_TRENDING_MARKETS } from './trending-email'
 import { contractUrl, getPrivateUser, getUser, log } from 'shared/utils'
 import { getContractOGProps } from 'common/contract-seo'
 import {
@@ -598,6 +599,26 @@ export const sendInterestingMarketsEmail = async (
     }
   )
   return isSportsBdlEnabled() ? Boolean(sent) : undefined
+}
+
+// The redesigned version of the email above.
+export const sendTrendingEmail = async (
+  privateUser: PrivateUser,
+  contractsToSend: Contract[]
+) => {
+  if (!privateUser.email || contractsToSend.length < MIN_TRENDING_MARKETS)
+    return false
+  const { unsubscribeUrl, sendToEmail } = getEmailNotificationDestinations(
+    privateUser,
+    'trending_markets'
+  )
+  if (!sendToEmail) return false
+  const sent = await sendHtmlEmail(
+    privateUser.email,
+    'interesting-markets-redesign',
+    getTrendingEmail(contractsToSend, unsubscribeUrl)
+  )
+  return Boolean(sent)
 }
 
 export const sendBonusWithInterestingMarketsEmail = async (

@@ -2,7 +2,7 @@ import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { chunk, first } from 'lodash'
 
 import { getPrivateUsersNotSent, isProd, log } from 'shared/utils'
-import { sendInterestingMarketsEmail } from 'shared/emails'
+import { sendInterestingMarketsEmail, sendTrendingEmail } from 'shared/emails'
 import { PrivateUser } from 'common/user'
 import { getForYouSQL } from 'shared/supabase/search-contracts'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -16,6 +16,10 @@ import { filterDefined } from 'common/util/array'
 // Run every minute on Monday for 3 hours starting at 12pm PT.
 // Should scale until at least 1000 * 120 = 120k users signed up for emails (70k at writing)
 const EMAILS_PER_BATCH = 1000
+
+// Off: the current email. On: the redesigned one, in trending-email.ts.
+export const SEND_REDESIGNED_EMAIL: boolean = false
+
 export async function sendWeeklyMarketsEmails() {
   if (!isProd()) return
   const pg = createSupabaseDirectClient()
@@ -46,11 +50,13 @@ export async function sendWeeklyMarketsEmails() {
             privateUser
           )
           // TODO: bulkify this
-          const sent = await sendInterestingMarketsEmail(
-            privateUser.name,
-            privateUser,
-            contractsToSend
-          )
+          const sent = SEND_REDESIGNED_EMAIL
+            ? await sendTrendingEmail(privateUser, contractsToSend)
+            : await sendInterestingMarketsEmail(
+                privateUser.name,
+                privateUser,
+                contractsToSend
+              )
           if (userIdsToAverageTopicConversionScores[privateUser.id]) {
             delete userIdsToAverageTopicConversionScores[privateUser.id]
           }
