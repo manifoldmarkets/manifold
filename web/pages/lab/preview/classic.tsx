@@ -39,6 +39,9 @@ import {
 import { useNames } from 'web/components/new-discovery/use-names'
 import { validId } from 'web/components/new-discovery/public-feed'
 
+const Traders = traderColumn.content
+const Probability = probColumn.content
+const Liquidity = liquidityColumn.content
 type Props = { source: Source; member: boolean }
 export const getServerSideProps: GetServerSideProps<Props> = async ({
   query,
@@ -222,14 +225,17 @@ function ClassicFeed({ source, member }: Props) {
                   </span>
                   <span className="flex shrink-0 items-center justify-end">
                     <span className="flex w-[55px]">
-                      {traderColumn.content({ contract: m })}
+                      {/* Bounties use a signed app comment lookup instead of a trader count. */}
+                      {m.outcomeType !== 'BOUNTIED_QUESTION' && (
+                        <Traders contract={m} />
+                      )}
                     </span>
                     <span className="flex w-[72px]">
-                      {probColumn.content({ contract: m })}
+                      <Probability contract={m} />
                     </span>
                     {m.outcomeType !== 'POLL' && (
                       <span className="hidden sm:flex sm:w-8">
-                        {liquidityColumn.content({ contract: m })}
+                        <Liquidity contract={m} />
                       </span>
                     )}
                   </span>
