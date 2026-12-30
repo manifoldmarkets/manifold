@@ -681,7 +681,7 @@ function LimitOrderCancelledNotification(props: {
         <span className={clsx(color)}>{outcome}</span>
       )}{' '}
       limit order for {amountRemaining} at {limitAt} was cancelled due to
-      insufficient funds.
+      insufficient funds{' '}
     </span>
   )
   return (
