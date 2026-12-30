@@ -185,7 +185,7 @@ module.exports = {
       },
       {
         source: '/this-month',
-        destination: '/browse?f=closing-this-month&s=most-popular',
+        destination: '/browse?f=closing-month&s=most-popular',
         permanent: true,
       },
       {
@@ -205,7 +205,7 @@ module.exports = {
       },
       {
         source: '/groups',
-        destination: '/browse?t=Topics',
+        destination: '/browse',
         permanent: true,
       },
       {
