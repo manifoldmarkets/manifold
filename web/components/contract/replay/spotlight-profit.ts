@@ -104,7 +104,8 @@ export function spotlightProfit(
     held.add(id)
     changes.push({ at, id, fill })
   }
-  const cursor = marketClock(trades, moments, p.start, p.end, marketRange(tape))
+  const end = p.marketEnd ?? p.end
+  const cursor = marketClock(trades, moments, p.start, end, marketRange(tape))
   for (const [i, entry] of entries.entries()) {
     if (entry.uid === uid)
       addFill(
@@ -126,7 +127,7 @@ export function spotlightProfit(
     changes.push({ at: q.at, id: '', price: q.price ?? NaN })
   if (book) {
     const paths =
-      trails ?? answerTrails(book, trades, moments, p.start, p.end, true)
+      trails ?? answerTrails(book, trades, moments, p.start, end, true)
     for (const a of book.answers) {
       const { id, resolutionTime, resolution } = a
       if (!held.has(id)) continue

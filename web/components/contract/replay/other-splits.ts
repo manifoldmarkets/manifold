@@ -1,5 +1,5 @@
 import { MIN_CPMM_PROB } from 'common/contract'
-import { getCpmmProbability } from 'common/calculate-cpmm'
+import { getCpmmProbability, newAnswerOpeningProb } from 'common/calculate-cpmm'
 import type { Bet, Market, Answer } from './model'
 import type { Quote } from './leaderboard'
 import { upper } from './timeline'
@@ -23,6 +23,7 @@ export function otherSplits(m: Market, bets: Bet[]) {
   if (!additions.length) return { bets, quotes }
   const times = additions.map((a) => a.createdTime!)
   const splits = new Map<number, Map<string, number>>()
+  const earliest = new Map<string, Bet>()
   const firstChanges = new Map<number, Map<string, Bet>>()
   const history: Bet[] = []
   // V1 issues a batch of NO redemptions after creating the answer, before
@@ -70,6 +71,9 @@ export function otherSplits(m: Market, bets: Bet[]) {
       if (b.probBefore !== b.probAfter) {
         if (b.answerId === other.id) history.push(b)
         if (index >= 0) {
+          const first = earliest.get(b.answerId)
+          if (!first || b.createdTime < first.createdTime)
+            earliest.set(b.answerId, b)
           const changes = firstChanges.get(index) ?? new Map<string, Bet>()
           const was = changes.get(b.answerId)
           if (!was || b.createdTime < was.createdTime)
@@ -120,6 +124,13 @@ export function otherSplits(m: Market, bets: Bet[]) {
         splits.set(i, new Map())
     }
   }
+  // Pools still describe a quote after resolution, unlike a public payout.
+  const poolPrice = (answer: Answer) => {
+    if (answer.pool && price(answer.p))
+      return getCpmmProbability(answer.pool, answer.p)
+    if (!m.isResolved && !answer.resolution) return answer.probability
+  }
+  const missing = new Set<Answer>()
   history.sort((a, b) => a.createdTime - b.createdTime)
   let i = 0,
     previous: number | undefined
@@ -139,14 +150,25 @@ export function otherSplits(m: Market, bets: Bet[]) {
       if (next)
         return next.createdTime === time ? next.probAfter : next.probBefore
       if (index !== times.length - 1) return
-      // Pool balances, unlike the public payout, still describe a quote
-      // if the market has since resolved.
-      if (answer.pool && price(answer.p))
-        return getCpmmProbability(answer.pool, answer.p)
-      if (!m.isResolved && !answer.resolution) return answer.probability
+      return poolPrice(answer)
     }
     const added = additions[index]
-    const opening = observed.get(added.id) ?? firstPrice(added)
+    for (const answer of missing) {
+      const value = firstPrice(answer)
+      if (!price(value)) continue
+      quotes.push({ id: answer.id, time, price: value, split: true })
+      missing.delete(answer)
+    }
+    let opening = observed.get(added.id) ?? firstPrice(added)
+    if (!price(opening) && m.mechanism === 'cpmm-multi-2' && price(previous)) {
+      // Further additions can only lower a listed price. If the first
+      // observation still equals the solver's upper bound, the answer
+      // necessarily opened there. Never assume the cap was affordable.
+      const cap = newAnswerOpeningProb(previous)
+      const later = earliest.get(added.id)?.probBefore ?? poolPrice(added)
+      if (price(later) && Math.abs(later - cap) < 1e-8) opening = cap
+    }
+    if (!price(opening)) missing.add(added)
     if (!observed.has(added.id))
       quotes.push({
         id: added.id,

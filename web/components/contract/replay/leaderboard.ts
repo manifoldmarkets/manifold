@@ -45,12 +45,12 @@ export function answerTrails(
       line.pop()
     line.push([at, price])
   }
+  const cursor = marketClock(trades, moments, start, end, book.range)
   for (const a of book.answers) {
     const initial = (book.recordedOpening ?? book.opening).get(a.id)
     if (initial != null && (a.createdTime ?? 0) <= trades[0].time)
-      put(a.id, start, initial)
+      put(a.id, a.createdTime == null ? start : cursor(a.createdTime), initial)
   }
-  const cursor = marketClock(trades, moments, start, end, book.range)
   for (const q of book.quotes) {
     const at = cursor(q.time)
     // The chart line uses NaN to represent a pen lift across missing data.
@@ -262,7 +262,13 @@ export function boardFrames(
   const samples =
     notes?.map((note) => note.cursor) ??
     [...new Set([...times, ...extraTimes.keys()])].sort((a, b) => a - b)
-  let time = trades[0].time
+  // Before the first trade, show only the original answers. A new
+  // listing can have its own frame in the gap before the first fill.
+  const opened = book.range?.start ?? 0
+  let time = Math.max(
+    opened,
+    Math.min(...order.map((a) => a.createdTime ?? opened))
+  )
   for (const [index, at] of samples.entries()) {
     const note = notes?.[index]
     previous.clear()
@@ -354,7 +360,7 @@ export function boardFrames(
     for (const row of rows) seen.set(row.answer.id, at)
     frames.push({
       at,
-      time: active ? time : book.range?.start ?? 0,
+      time,
       rows,
       total: ranked.length,
     })

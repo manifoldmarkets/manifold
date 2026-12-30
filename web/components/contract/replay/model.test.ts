@@ -1,3 +1,4 @@
+import { addAnswerToCpmmMulti2Pools } from 'common/calculate-cpmm'
 import { positionLabel } from './story-picture'
 import { labelPositions, labelY } from './event-lines'
 import { test } from 'node:test'
@@ -2886,4 +2887,162 @@ test('a late grant does not compress actual trades when a holder has switched', 
     assert.deepEqual(a.moments, b.moments)
     assert.ok(a.positionMoments.at(-1)! > a.moments.at(-1)!)
   }
+})
+
+test('two v2 listings without transfers preserve the first split before and after the next listing', () => {
+  const initial = Object.fromEntries(
+    ['x', 'y', 'o'].map((id, i) => [
+      id,
+      { pool: { YES: 500, NO: 500 }, p: [0.5, 0.2, 0.3][i] },
+    ])
+  )
+  const first = addAnswerToCpmmMulti2Pools(initial, 'o', 'z', 25).pools!
+  const last = addAnswerToCpmmMulti2Pools(first, 'o', 'w', 25).pools!
+  const market = {
+    ...linkedAddition,
+    answers: [
+      ...linkedAddition.answers,
+      { id: 'w', text: 'w', isOther: false, createdTime: 4000 },
+    ].map((a) => ({ ...a, ...last[a.id] })),
+  }
+  const p = makePlan(
+    tape(market, [
+      bet(1, { answerId: 'x', probBefore: 0.4, probAfter: 0.5 }),
+      repricing(2, 'y', 1000, 0.25, 0.2),
+      repricing(3, 'o', 1000, 0.35, 0.3),
+    ]),
+    20
+  )
+  for (const [time, expected] of [
+    [3000, 0.15],
+    [4000, 0.075],
+  ]) {
+    const [marker] = chartEvents(p, [note(1, time, 'o')])
+    for (const board of [
+      marker.board!,
+      p.board!.find((b) => b.time === time)!,
+    ]) {
+      assert.ok(
+        Math.abs(board.rows.reduce((sum, r) => sum + r.price!, 0) - 1) < 1e-9
+      )
+      assert.ok(
+        Math.abs(board.rows.find((r) => r.answer.id === 'z')!.price! - 0.15) <
+          1e-9
+      )
+      assert.ok(
+        Math.abs(
+          board.rows.find((r) => r.answer.id === 'o')!.price! - expected
+        ) < 1e-9
+      )
+    }
+  }
+})
+
+test('a v1 listing before the first fill is absent at open and starts at its tradable price', () => {
+  const market = { ...linkedAddition, mechanism: 'cpmm-multi-1' }
+  const initial = 0.1222282543
+  const rows = [
+    ...['x', 'y', 'o', 'z'].map((id, i) =>
+      repricing(
+        i + 1,
+        id,
+        3010,
+        i === 3 ? 1 / 6 : 1 / 3,
+        i === 3 ? initial : (1 - initial) / 3
+      )
+    ),
+    bet(5, {
+      createdTime: 4000,
+      answerId: 'z',
+      probBefore: initial,
+      probAfter: 0.2,
+    }),
+  ]
+  const p = makePlan(tape(market, rows), 20)
+  assert.equal(p.board![0].time, 1)
+  assert.deepEqual(
+    p.board![0].rows.map((r) => r.price),
+    [1 / 3, 1 / 3, 1 / 3]
+  )
+  const listing = p.board!.find((b) => b.time === 3000)!
+  assert.equal(listing.rows.find((r) => r.answer.id === 'z')?.price, initial)
+  const trails = answerTrails(
+    p.tape.book!,
+    p.tape.trades,
+    p.moments,
+    p.start,
+    p.marketEnd!,
+    true
+  )
+  assert.deepEqual(trails.get('z')![0], [listing.at, initial])
+  const single = makePlan(tape(market, rows, market.answers[3]), 20)
+  assert.equal(single.tape.open, initial)
+  assert.deepEqual(
+    single.path.filter(([x]) => x === 0),
+    [[0, initial]]
+  )
+})
+
+test('the closing board hold does not delay cancellation or marker times', () => {
+  const market = {
+    ...multi,
+    shouldAnswersSumToOne: false,
+    isResolved: true,
+    resolutionTime: 6000,
+    answers: [
+      { ...answers[0], resolution: 'CANCEL', resolutionTime: 6000 },
+      { ...answers[1], resolution: 'YES', resolutionTime: 5500 },
+    ],
+  }
+  const p = makePlan(
+    tape(market, [bet(1, { answerId: 'x', probBefore: 0.4, probAfter: 0.6 })]),
+    20,
+    false,
+    { trader: 'u1' }
+  )
+  const canceled = p.board!.find((b) => b.time === 6000)!
+  assert.ok(p.end > p.marketEnd!)
+  assert.equal(chartEvents(p, [note(1, 6000, 'x')])[0].cursor, canceled.at)
+  const profit = spotlightProfit(p, 'u1')
+  assert.equal(profit.at(canceled.at - 0.01)?.profit, 2)
+  assert.equal(profit.at(canceled.at)?.profit, 0)
+})
+
+test('the marker at a late grant follows the same clock as the crowd and board', () => {
+  const market = {
+    ...linkedAddition,
+    resolutionTime: 6000,
+    answers: linkedAddition.answers.map((a) =>
+      a.id === 'z' ? { ...a, createdTime: 5000 } : a
+    ),
+  }
+  const p = makePlan(
+    tape(market, [
+      ...['x', 'o', 'x', 'o'].map((answerId, i) =>
+        bet(i + 1, {
+          answerId,
+          createdTime: 1000 + i * 10,
+          userId: 'a',
+          shares: i === 0 ? 20 : 40,
+        })
+      ),
+      bet(5, {
+        answerId: 'z',
+        createdTime: 5010,
+        userId: 'a',
+        amount: 0,
+        shares: 40,
+        isRedemption: true,
+        probBefore: 0.2,
+        probAfter: 0.2,
+      }),
+    ]),
+    20,
+    false,
+    { crowd: 'all' }
+  )
+  const [before, at] = chartEvents(p, [note(1, 4999, 'o'), note(2, 5000, 'z')])
+  assert.ok(before.cursor < p.positionMoments.at(-1)!)
+  assert.equal(at.cursor, p.positionMoments.at(-1))
+  assert.equal(at.cursor, p.board!.find((b) => b.time === 5000)!.at)
 })

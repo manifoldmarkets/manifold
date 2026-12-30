@@ -400,7 +400,7 @@ export class Picture extends ReplayArt {
         p.tape.trades,
         p.moments,
         p.start,
-        p.end,
+        p.marketEnd ?? p.end,
         style.mode === 'match' || style.mode === 'spotlight'
       )
     if (style.mode && style.mode !== 'history')

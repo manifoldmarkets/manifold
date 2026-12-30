@@ -122,7 +122,7 @@ export function chartEvents(p: Plan, notes: ChartNote[]): ChartEvent[] {
     const fraction = clamp((time - from) / Math.max(1, to - from))
     const cursor = lerp(
       moments[i] ?? p.start,
-      moments[i + 1] ?? p.end - 0.15,
+      moments[i + 1] ?? (p.marketEnd ?? p.end) - 0.15,
       fraction
     )
     const price = book
@@ -145,7 +145,7 @@ export function chartEvents(p: Plan, notes: ChartNote[]): ChartEvent[] {
       moments,
       p.stars,
       p.start,
-      p.end,
+      p.marketEnd ?? p.end,
       p.crowd,
       p.showFeed,
       undefined,

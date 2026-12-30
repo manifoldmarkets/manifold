@@ -442,18 +442,27 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
     (!prices.length && !rows.some((b) => prob(b.probAfter)))
   )
     throw Error('This market has no usable price history.')
-  let ip = 0,
-    price = start
   const loaded = Date.now()
-  if (book) book.quotes.push(...splits.quotes)
-  else if (a && splits.quotes.length) {
+  if (book) {
+    book.quotes.push(...splits.quotes)
+    // A newly listed answer only exists after the creation transaction.
+    // V1 redemption rows include a provisional price that was never tradable.
+    const created = new Map(book.answers.map((o) => [o.id, o.createdTime]))
+    for (const q of splits.quotes)
+      if (q.time === created.get(q.id) && q.price != null)
+        book.opening.set(q.id, q.price)
+  } else if (a && splits.quotes.length) {
     for (const q of splits.quotes) {
-      if (q.id !== a.id || indirectQuotes.has(q.time)) continue
+      if (q.id !== a.id) continue
+      if (q.time === a.createdTime && q.price != null) start = q.price
+      if (indirectQuotes.has(q.time)) continue
       indirectQuotes.set(q.time, q)
       if (q.price != null) prices.push({ t: q.time, p: q.price })
     }
     prices.sort((x, y) => x.t - y.t)
   }
+  let ip = 0,
+    price = start
   const positions = adjustments.length
     ? [...adjustments, ...ts].sort((x, y) => x.time - y.time)
     : ts
@@ -614,6 +623,8 @@ export type Plan = {
   length: number
   start: number
   end: number
+  // Market time stops before any extra frames for the final board page.
+  marketEnd?: number
   moments: number[]
   positionMoments: number[]
   quoteFrames?: (Quote & { at: number })[]
@@ -984,6 +995,7 @@ export function makePlan(
     for (const q of quoteFrames) {
       if (q.price == null) continue
       const u = (q.at - start) / (end - start)
+      if (u === 0 && q.price === t.open) continue
       const pixel = Math.floor(u * 720)
       if (pixel === bucket) path.pop()
       path.push([u, q.price])
@@ -1056,6 +1068,7 @@ export function makePlan(
       positionMoments,
       length: length + extra,
       start,
+      marketEnd: end,
       end: end + extra,
       moments,
       feed,
