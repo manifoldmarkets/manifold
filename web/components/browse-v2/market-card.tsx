@@ -145,7 +145,7 @@ export function MarketListRow(props: { contract: Contract; section: string }) {
           ...traderColumn,
           width: hasMobileAnswer
             ? 'hidden sm:flex sm:w-[70px]'
-            : 'w-12 shrink-0 sm:w-[70px]',
+            : 'w-14 shrink-0 sm:w-[70px]',
         },
         {
           ...liquidityColumn,
@@ -162,7 +162,7 @@ export function MarketListRow(props: { contract: Contract; section: string }) {
         },
         {
           ...actionColumn,
-          width: 'w-10 shrink-0 sm:w-12',
+          width: 'w-11 shrink-0 sm:w-12',
         },
       ]}
     />
