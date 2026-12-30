@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ArrowDownIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
 import Image from 'next/image'
 import Link from 'next/link'
@@ -43,13 +44,11 @@ import {
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { openShowcasePicker } from 'web/components/trophies/open-showcase-picker'
-import { TrophyGrid } from 'web/components/trophies/trophy-card'
+import { TrophyGrid, trophyCardId } from 'web/components/trophies/trophy-card'
 import { claimTrophies } from './claim-trophies'
+import { TrophyClaimAllButton } from './trophy-claim-all-modal'
 import { TrophyClaimModal, TrophyDialog } from './trophy-claim-modal'
-import {
-  NEXT_CLAIM_ID,
-  TrophyOnboardingSection,
-} from './trophy-onboarding-section'
+import { TrophyOnboardingSection } from './trophy-onboarding-section'
 import { formatPrizeText } from './trophy-prize-chip'
 import { useTrophyPrizeAccount } from 'web/hooks/use-trophy-prize-account'
 import { useUser } from 'web/hooks/use-user'
@@ -91,6 +90,7 @@ export function TrophiesTab(props: {
   const [claimingId, setClaimingId] = useState<string | null>(null)
   const [justClaimed, setJustClaimed] = useState<string | null>(null)
   const [dialog, setDialog] = useState<TrophyDialog | null>(null)
+  const [focusRequest, setFocusRequest] = useState<TrophyMilestonePair>()
 
   // After a first claim. The tab's "How trophies work" link opens the same
   // explainer with no trophy to highlight afterwards.
@@ -107,9 +107,9 @@ export function TrophiesTab(props: {
   const handleClaim = (trophyId: string, milestoneId: string) =>
     handleClaims([{ trophyId, milestoneId }])
 
-  const handleClaims = async (targets: TrophyMilestoneRef[]) => {
+  const handleClaims = async (targets: TrophyMilestoneRef[], bulk = false) => {
     if (claimingId || !trophies || !isOwnProfile || !targets.length) return
-    const bulk = targets.length > 1
+    setFocusRequest(undefined)
     setClaimingId(bulk ? 'all' : targets[0].trophyId)
     try {
       const { last, newlyClaimed, prize, failures } = await claimTrophies(
@@ -203,19 +203,16 @@ export function TrophiesTab(props: {
   }
 
   // A function: the side-by-side sizing only works inside the top row.
-  const onboarding = (className?: string, claimable?: TrophyMilestonePair[]) =>
+  const onboarding = (className?: string, hasReady?: boolean) =>
     isOwnProfile &&
-    trophies && (
+    trophies?.starter && (
       <TrophyOnboardingSection
         userId={userId}
         starter={trophies.starter}
-        claimable={claimable}
+        hasReady={hasReady}
         claims={trophies.claims}
         rewarded={trophies.rewarded}
         prizeAccount={prizeAccount}
-        claimingId={claimingId}
-        onClaim={handleClaim}
-        onClaimAll={handleClaims}
         className={className}
       />
     )
@@ -287,9 +284,6 @@ export function TrophiesTab(props: {
   const reached = countEarnedMilestones(stats, claims, earnableDefs)
   const total = getTotalPossibleMilestones(earnableDefs)
   const claimedCount = countClaimedMilestones(claims)
-  const ready = isOwnProfile
-    ? getClaimableMilestones(stats, claims, earnableDefs)
-    : []
 
   const claimedIdsByTrophy = new Map(
     earnableDefs.map((d) => [d.id, getClaimedMilestoneIds(claims, d.id)])
@@ -311,6 +305,11 @@ export function TrophiesTab(props: {
     CATEGORY_ORDER.map((c) => [c, []])
   )
   for (const def of visibleDefs) byCategory.get(def.category)?.push(def)
+  // Visit each tier in grid order, lowest first, so a single claim doesn't
+  // skip over other unclaimed tiers of that trophy.
+  const ready = isOwnProfile
+    ? getClaimableMilestones(stats, claims, [...byCategory.values()].flat())
+    : []
 
   // Admin unclaim lists a trophy only if it has a claim beyond what an older
   // account holds automatically: unclaiming leaves those held.
@@ -331,7 +330,7 @@ export function TrophiesTab(props: {
       {/* On wider screens Next trophy and the pin tracker share the top row
           and the count drops below them. Phones keep this order. */}
       <div className="flex flex-col gap-6 md:flex-row md:flex-wrap md:gap-x-4">
-        {onboarding(TOP_CARD, ready)}
+        {onboarding(TOP_CARD, ready.length > 0)}
         <Col className="gap-1 md:order-2 md:basis-full">
           <Row className="items-center gap-2">
             <span className="text-2xl" aria-hidden>
@@ -346,12 +345,29 @@ export function TrophiesTab(props: {
                     } claimed`}
               </span>
               {ready.length > 0 && (
-                <a
-                  href={`#${NEXT_CLAIM_ID}`}
-                  className="self-start text-sm font-medium text-amber-700 underline underline-offset-2 hover:text-amber-800 dark:text-amber-400 dark:hover:text-amber-300"
-                >
-                  {ready.length} ready to claim
-                </a>
+                <Row className="flex-wrap items-center gap-x-3 gap-y-1">
+                  <a
+                    href={`#${trophyCardId(ready[0].definition.id)}`}
+                    className="inline-flex items-center gap-1 py-1 text-sm font-semibold text-amber-700 underline underline-offset-2 hover:text-amber-800 dark:text-amber-400 dark:hover:text-amber-300"
+                    onClick={(event) => {
+                      event.preventDefault()
+                      setFocusRequest(ready[0])
+                    }}
+                  >
+                    {ready.length} ready to claim
+                    <ArrowDownIcon className="h-3.5 w-3.5" />
+                  </a>
+                  {ready.length > 1 && (
+                    <TrophyClaimAllButton
+                      ready={ready}
+                      rewarded={trophies.rewarded}
+                      prizeAccount={prizeAccount}
+                      claimingId={claimingId}
+                      onExplore={setFocusRequest}
+                      onConfirm={(targets) => handleClaims(targets, true)}
+                    />
+                  )}
+                </Row>
               )}
             </Col>
           </Row>
@@ -410,6 +426,7 @@ export function TrophiesTab(props: {
               prizeAccount={prizeAccount}
               onClaim={handleClaim}
               claimingId={claimingId}
+              focusRequest={focusRequest}
               justClaimedId={justClaimed}
               accountCreatedTime={accountCreatedTime}
               onPinToProfile={pinTrophy}

@@ -1,9 +1,12 @@
 import type { APIResponse } from 'common/api/schema'
-import type {
+import {
+  getTrophyClaimPrize,
   TrophyClaimPrize,
   TrophyMilestonePair,
   TrophyMilestoneRef,
+  TrophyPrizeAccount,
 } from 'common/trophies'
+import { addPrizeTotals, EMPTY_PRIZE_TOTAL } from 'common/trophy-prizes'
 
 // A claim includes all lower tiers. Keep the first trophy's position even
 // when a higher tier occurs later in the onboarding order.
@@ -15,6 +18,27 @@ export function getTrophyClaimTargets(ready: TrophyMilestonePair[]) {
       highest.set(pair.definition.id, pair)
   }
   return [...highest.values()]
+}
+
+// Use the same highest tiers as the requests (including any unpaid lower
+// tiers), but share the account's remaining freeze capacity across them.
+export function previewTrophyClaims(
+  targets: TrophyMilestonePair[],
+  rewarded: TrophyMilestoneRef[],
+  account?: TrophyPrizeAccount
+) {
+  if (!account) return EMPTY_PRIZE_TOTAL
+  let freezeRoom = account.freezeRoom
+  return addPrizeTotals(
+    targets.map(({ definition, milestone }) => {
+      const prize = getTrophyClaimPrize(definition, milestone, rewarded, {
+        ...account,
+        freezeRoom,
+      })
+      if (freezeRoom !== undefined) freezeRoom -= prize.freezes
+      return prize
+    })
+  )
 }
 
 type ClaimResponse = APIResponse<'claim-trophy'>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { findLastIndex } from 'lodash'
 import {
@@ -12,6 +12,7 @@ import {
   type ComputedTrophyProgress,
   type TrophyDefinition,
   type TrophyMilestone,
+  type TrophyMilestonePair,
   type TrophyMilestoneRef,
   type TrophyPaidPrize,
   type TrophyPrizeAccount,
@@ -54,6 +55,8 @@ import { TrophyInfoModal } from './trophy-info-modal'
 import { TROPHY_TIER_STYLES } from 'web/components/trophies/trophy-styles'
 import { useIsVisible } from 'web/hooks/use-is-visible'
 
+export const trophyCardId = (id: string) => `trophy-card-${id}`
+
 export function TrophyGrid(props: {
   progressList: ComputedTrophyProgress[]
   definitions: TrophyDefinition[]
@@ -69,6 +72,7 @@ export function TrophyGrid(props: {
   prizeAccount?: TrophyPrizeAccount
   onClaim?: (trophyId: string, milestoneId: string) => void
   claimingId?: string | null
+  focusRequest?: TrophyMilestonePair
   justClaimedId?: string | null
   onPinToProfile?: (trophyId: string) => void
   // For an exact Account Age countdown.
@@ -112,6 +116,11 @@ export function TrophyGrid(props: {
             prizeAccount={prizeAccount}
             onClaim={onClaim}
             claimingId={claimingId}
+            focusRequest={
+              props.focusRequest?.definition.id === def.id
+                ? props.focusRequest
+                : undefined
+            }
             justClaimed={justClaimedId === def.id}
             onPinToProfile={onPinToProfile}
             accountCreatedTime={accountCreatedTime}
@@ -136,6 +145,7 @@ export function TrophyCard(props: {
   prizeAccount?: TrophyPrizeAccount
   onClaim?: (trophyId: string, milestoneId: string) => void
   claimingId?: string | null
+  focusRequest?: TrophyMilestonePair
   justClaimed?: boolean
   onPinToProfile?: (trophyId: string) => void
   accountCreatedTime?: number
@@ -151,6 +161,7 @@ export function TrophyCard(props: {
     prizeAccount,
     onClaim,
     claimingId,
+    focusRequest,
     justClaimed,
     onPinToProfile,
     accountCreatedTime,
@@ -191,6 +202,29 @@ export function TrophyCard(props: {
     true,
     !!viewing && typeof IntersectionObserver !== 'undefined'
   )
+  const claimButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!focusRequest) return
+    // A card may be showing a different tier. Reveal the requested one and
+    // let the review dialog release focus before moving to the grid.
+    const index = milestones.findIndex(
+      (m) => m.id === focusRequest.milestone.id
+    )
+    if (index < 0) return
+    setViewingIdx(index)
+    const frame = requestAnimationFrame(() => {
+      const button = claimButton.current
+      const target = button && !button.disabled ? button : ref.current
+      target?.focus({ preventScroll: true })
+      ref.current?.scrollIntoView({
+        block: 'center',
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          ? 'auto'
+          : 'smooth',
+      })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [focusRequest, milestones, ref])
   const previousId = shown[viewingIdx - 1]?.id
   const nextId = shown[viewingIdx + 1]?.id
   // Warm the neighboring badges so stepping through milestones doesn't show
@@ -341,7 +375,12 @@ export function TrophyCard(props: {
     )
 
   return (
-    <Col ref={ref} className="bg-canvas-0 relative overflow-hidden rounded-2xl">
+    <Col
+      id={trophyCardId(definition.id)}
+      ref={ref}
+      tabIndex={-1}
+      className="bg-canvas-0 focus-within:ring-primary-400 relative scroll-mt-24 overflow-hidden rounded-2xl focus-within:ring-2 focus-within:ring-offset-2"
+    >
       {info}
       {helpButton}
       <div className="relative">
@@ -443,6 +482,8 @@ export function TrophyCard(props: {
         )}
         {isOwnProfile && isReached && !isClaimed && onClaim ? (
           <button
+            ref={claimButton}
+            type="button"
             className={clsx(
               'mt-1 w-full rounded-lg bg-gradient-to-r py-1.5 text-xs font-semibold transition-all',
               claimDisabled ? 'opacity-60' : 'hover:brightness-110',
