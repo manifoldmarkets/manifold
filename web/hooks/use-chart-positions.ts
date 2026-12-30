@@ -20,15 +20,18 @@ export const useChartPositions = (
     : internalDisplayUser
   const setDisplayUser = externalSetDisplayUser ?? setInternalDisplayUser
 
-  const usersBets = useBetsOnce((params) => api('bets', params), {
-    contractId: contract.id,
-    userId: displayUser?.id,
-    minAmount: 0.001,
-    filterRedemptions: true,
-    includeZeroShareRedemptions: false,
-    beforeTime: displayUser?.id ? undefined : 1,
-    order: 'asc',
-  })
+  const usersBets = useBetsOnce(
+    (params) => api('bets', params),
+    {
+      contractId: contract.id,
+      userId: displayUser?.id,
+      minAmount: 0.001,
+      filterRedemptions: true,
+      includeZeroShareRedemptions: false,
+      order: 'asc',
+    },
+    !!displayUser
+  )
   const [hoveredChartPosition, setHoveredChartPosition] =
     useState<ChartPosition | null>(null)
 
