@@ -663,7 +663,9 @@ function hasContentWithText(
   )
 }
 
-// Fetch currently boosted markets
+// Fetch currently boosted markets. There is no index on boosted, so the ids
+// come from contract_boosts: the scoring job sets boosted from an active boost
+// there and clears it within minutes of the end, which the extra day covers.
 async function fetchBoostedContracts(
   pg: ReturnType<typeof createSupabaseDirectClient>,
   blockedContractIds: string[],
@@ -672,6 +674,11 @@ async function fetchBoostedContracts(
   return pg.map(
     `select ${contractColumnsToSelect} from contracts c
      where c.boosted = true
+       and c.id = any(array(
+         select contract_id from contract_boosts
+         where contract_id is not null
+           and end_time > now() - interval '1 day'
+       ))
        and c.visibility = 'public'
        and is_valid_contract(c)
        and c.deleted = false
