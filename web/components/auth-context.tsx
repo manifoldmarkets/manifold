@@ -21,7 +21,10 @@ import {
   nativeSetStreak,
   nativeSignOut,
 } from 'web/lib/native/native-messages'
-import { clearLocalStoragePreservingNativeInfo } from 'web/lib/native/is-native'
+import {
+  clearLocalStoragePreservingNativeInfo,
+  getIsNative,
+} from 'web/lib/native/is-native'
 import { streakBonusPerDay } from 'common/native-message'
 import { safeLocalStorage } from 'web/lib/util/local'
 import { getSavedContractVisitsLocally } from 'web/hooks/use-save-visits'
@@ -39,6 +42,7 @@ import toast from 'react-hot-toast'
 import { ensureDeviceToken } from 'web/lib/util/device-token'
 import { Row } from './layout/row'
 import { TokenNumber } from './widgets/token-number'
+import { forgetAccountData } from './reset-on-account-change'
 import { updateSupabaseAuth } from 'web/lib/supabase/db'
 import { setLocalOnlyUserId } from 'common/util/api'
 
@@ -219,6 +223,8 @@ export function AuthProvider(props: {
         if (auth.currentUser?.uid !== fbUser?.uid) return
         if (supabaseUserId.current !== fbUser?.uid) {
           updateSupabaseAuth(undefined)
+          // Not on the first sign-in: nothing was read for anyone else yet.
+          if (supabaseUserId.current) forgetAccountData()
           supabaseUserId.current = fbUser?.uid
         }
         // Firebase switches its request credential before the profile lookup
@@ -227,6 +233,11 @@ export function AuthProvider(props: {
         // Ordinary same-user token refreshes should not blank the UI.
         if (fbUser?.uid !== committedUserId.current) {
           setAuthLoaded(false)
+          // Signing out clears this below, but the app hands over one account
+          // straight after another. In a browser that's a sign-out and a sign-in
+          // this tab slept through: what's saved is the new account's by now.
+          if (fbUser && committedUserId.current && getIsNative())
+            clearLocalStoragePreservingNativeInfo()
           // A known anonymous context does not carry authLoaded, so changing
           // null to undefined is what makes consumers wait during login.
           if (fbUser && committedUserId.current === undefined) {

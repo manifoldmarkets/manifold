@@ -95,6 +95,6 @@ export const getMarketsSql = (args: {
     orderBy(
       newestFirst ? 'created_time desc' : `${sortColumn} ${order} nulls last`
     ),
-    limit && lim(limit)
+    limit != null && lim(limit)
   )
 }
