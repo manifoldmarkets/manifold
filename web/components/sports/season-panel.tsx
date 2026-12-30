@@ -29,6 +29,7 @@ import {
   winnerMarkets,
 } from './season-winner'
 import { SportNavIcon } from './sport-nav-icon'
+import { sportsViewHref } from './sports-navigation'
 import { FixtureTime } from './sports-spotlight'
 
 // Reserve the whole slate before off-season discovery rows mount. Moving IDs
@@ -41,7 +42,7 @@ function useWinner(sport: string, league?: BdlLeagueKey) {
   const hides = useHidesBlocked()
   const visible = useIsPageVisible()
   const [contracts, setContracts] = useState<Contract[]>()
-  const changed = useRef(new Set<string>())
+  const pending = useRef<Array<(c: Contract) => Contract>>()
 
   // Recheck on return and periodically for missed updates. Keep any newer
   // socket state received during a read, including a queued title resolving.
@@ -50,8 +51,8 @@ function useWinner(sport: string, league?: BdlLeagueKey) {
     const ids = key.split(',')
     let controller: AbortController | undefined
     const refresh = async () => {
-      const duringRead = new Set<string>()
-      changed.current = duringRead
+      const duringRead: Array<(c: Contract) => Contract> = []
+      pending.current = duringRead
       const read = new AbortController()
       controller = read
       const timeout = setTimeout(() => read.abort(), 10_000)
@@ -64,19 +65,18 @@ function useWinner(sport: string, league?: BdlLeagueKey) {
         }
       ).catch(() => [])
       clearTimeout(timeout)
-      if (duringRead !== changed.current) return
-      changed.current = new Set()
-      setContracts((current) =>
-        ids.flatMap((id) => {
-          const source = duringRead.has(id) ? current : data
-          return source?.find((c) => c.id === id) ?? []
-        })
+      if (duringRead !== pending.current) return
+      pending.current = undefined
+      // Replay partial socket updates on the fresh records. A price change
+      // can't revive an omitted market or mask a freshly fetched resolution.
+      setContracts(
+        data.map((c) => duringRead.reduce((v, patch) => patch(v), c))
       )
     }
     void refresh()
     const timer = setInterval(refresh, 60_000)
     return () => {
-      changed.current = new Set()
+      pending.current = undefined
       controller?.abort()
       clearInterval(timer)
     }
@@ -85,12 +85,10 @@ function useWinner(sport: string, league?: BdlLeagueKey) {
   const now = Date.now()
   const winners = openWinners(markets, contracts ?? [], hides, now)
   const update = (id: string, value: SetStateAction<Contract>) => {
-    changed.current.add(id)
-    setContracts((current) =>
-      current?.map((c) =>
-        c.id !== id ? c : typeof value === 'function' ? value(c) : value
-      )
-    )
+    const patch = (c: Contract) =>
+      c.id !== id ? c : typeof value === 'function' ? value(c) : value
+    pending.current?.push(patch)
+    setContracts((current) => current?.map(patch))
   }
   const subscriptions = winners.map(({ contract }) => (
     <WinnerUpdates
@@ -122,10 +120,13 @@ export function SeasonFeature(props: {
   const { sport, league, games, featuredId, wide, children } = props
   const { winners, subscriptions, excluded, loading } = useWinner(sport, league)
   const [winner, ...others] = winners
-  // Base the split on the schedule alone. Without a fallback, the winner
-  // goes below the game, so late reads and expiry never shift its buttons.
-  const next =
-    wide && featuredId ? nextFixture(games, featuredId, Date.now()) : undefined
+  // Keyed by featured game. Pin its initial layout until the hero changes,
+  // even as a backup kicks off, another page loads or a winner resolves.
+  const next = featuredId
+    ? nextFixture(games, featuredId, Date.now())
+    : undefined
+  const [hasSide] = useState(!!next)
+  const split = wide && hasSide
   const expires = Math.min(
     ...winners.map((w) => w.contract.closeTime ?? Infinity),
     next?.startTime ?? Infinity,
@@ -143,13 +144,21 @@ export function SeasonFeature(props: {
   }, [expires, ticks])
   const card = winner ? (
     <WinnerCard key={winner.contract.id} winner={winner} />
-  ) : loading && next ? (
+  ) : loading && split ? (
     <div
       aria-hidden
       className="bg-ink-50 rounded-2xl motion-safe:animate-pulse"
     />
-  ) : next ? (
+  ) : wide && next ? (
     <FixtureCard key={next.id} game={next} />
+  ) : split ? (
+    <Link className={panel} href={sportsViewHref(sport, 'futures', league)}>
+      <TbTrophy aria-hidden className="text-primary-600 h-6 w-6" />
+      <span className="text-ink-900 text-lg font-semibold">
+        Explore season and tournament markets
+      </span>
+      <Footer>Browse futures</Footer>
+    </Link>
   ) : null
 
   if (!featuredId)
@@ -184,7 +193,7 @@ export function SeasonFeature(props: {
     <div
       className={clsx(
         'grid min-w-0 gap-3.5',
-        next
+        split
           ? 'grid-cols-[minmax(0,5fr)_minmax(0,3fr)]'
           : '@container/winner grid-cols-1'
       )}

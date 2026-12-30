@@ -439,6 +439,7 @@ export function GameFeed(props: {
   const withSeason = (children: ReactNode) =>
     season ? (
       <SeasonFeature
+        key={featured?.id}
         {...season}
         games={active}
         featuredId={featured?.id}
