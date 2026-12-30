@@ -26,7 +26,8 @@ import { formatNumericProbability } from 'common/pseudo-numeric'
 import { inferPriceDecimals } from 'common/perps/format'
 import { emailAddress } from './helpers/email-address'
 import { EmailOutcome } from './email-sends'
-import { sendTemplateEmail, sendTextEmail } from './send-email'
+import { sendHtmlEmail, sendTemplateEmail, sendTextEmail } from './send-email'
+import { TRENDING_EMAIL_VERSIONS } from './trending-email-versions'
 import { contractUrl, getPrivateUser, getUser, log } from 'shared/utils'
 import { getContractOGProps } from 'common/contract-seo'
 import {
@@ -561,7 +562,16 @@ export const sendInterestingMarketsEmail = async (
   contractsToSend: Contract[],
   version: string = CURRENT_EMAIL_VERSION
 ): Promise<EmailOutcome> => {
-  if (isSportsBdlEnabled() && contractsToSend.length < 6) return 'skipped'
+  const isCurrent = version === CURRENT_EMAIL_VERSION
+  const versionInCode = TRENDING_EMAIL_VERSIONS[version]
+  if (!isCurrent && !versionInCode)
+    throw new Error(`No trending email version named ${version}`)
+  if (
+    isCurrent
+      ? isSportsBdlEnabled() && contractsToSend.length < 6
+      : contractsToSend.length < versionInCode.minMarkets
+  )
+    return 'skipped'
   if (!privateUser || !privateUser.email) {
     log.error('No private user or email to send interesting markets email to', {
       userName,
@@ -578,6 +588,15 @@ export const sendInterestingMarketsEmail = async (
   const firstName = userName.split(' ')[0]
   const marketLink = (contract: Contract) =>
     withEmailCampaign(contractUrl(contract), TRENDING_EMAIL_CAMPAIGN, version)
+
+  if (!isCurrent) {
+    const sent = await sendHtmlEmail(
+      privateUser.email,
+      'interesting-markets',
+      versionInCode.render(contractsToSend, unsubscribeUrl, marketLink)
+    )
+    return sent ? 'sent' : 'failed'
+  }
 
   const sent = await sendTemplateEmail(
     privateUser.email,
