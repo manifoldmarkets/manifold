@@ -1,6 +1,7 @@
+import { ArrowDownIcon, ArrowUpIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
 import dayjs from 'dayjs'
-import { ComponentProps, ReactNode, useEffect, useState } from 'react'
+import { ComponentProps, ReactNode, useEffect, useId, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   raceHeart,
@@ -270,6 +271,8 @@ export function GameFeed(props: {
   const days = groupScheduleDays(
     filtered.filter((g) => g.status === 'upcoming')
   ).map((day) => ({ ...day, listed: day.items.filter(listed) }))
+  const dayPrefix = useId()
+  const listedDays = days.filter((day) => day.listed.length > 0)
   const allDays = groupScheduleDays(everything)
   // A day picked from a shared link that isn't loaded yet keeps its chip.
   const dayChoices = allDays.map((day) => ({ key: day.key, label: day.label }))
@@ -396,6 +399,7 @@ export function GameFeed(props: {
       <GameRow
         key={item.id}
         variant="featured"
+        spotlight={layout.showPicker}
         game={item}
         showLeague={showLeague}
         liked={likes.liked.has(item.id)}
@@ -528,7 +532,7 @@ export function GameFeed(props: {
             {spotlight ? (
               <SportsSpotlight
                 items={featuredItems}
-                sideBySide={layout.sideBySide}
+                showPicker={layout.showPicker}
                 renderHero={(item) => renderHero(item, true)}
               />
             ) : (
@@ -630,21 +634,60 @@ export function GameFeed(props: {
           </Col>
         )}
         {layout.markets === 'below' && closing}
-        {days.map(
-          (day) =>
-            day.listed.length > 0 && (
-              <Col key={day.key} className="gap-2">
-                <SectionHeader
-                  label={day.label}
-                  sublabel={dayjs(day.key).format('MMM D')}
-                  count={day.items.length}
-                  unit={sectionNoun(day.items)}
-                  plural={pluralNoun(sectionNoun(day.items))}
-                />
-                {renderItems(day.listed)}
-              </Col>
-            )
-        )}
+        {listedDays.map((day, index) => (
+          <Col key={day.key} className="gap-2">
+            {layout.showPicker && featured && listedDays.length > 1 ? (
+              <div className="flex items-center gap-2 px-1">
+                <h2
+                  id={dayPrefix + day.key}
+                  tabIndex={-1}
+                  className="text-ink-900 scroll-mt-40 text-base font-semibold focus:outline-none"
+                >
+                  {day.label}, {dayjs(day.key).format('MMM D')}
+                </h2>
+                <span className="text-ink-600 text-xs">
+                  {countNoun(day.items.length, sectionNoun(day.items))}
+                </span>
+                <div className="bg-ink-100 mx-2 h-px flex-1" />
+                {[listedDays[index - 1], listedDays[index + 1]].map(
+                  (target, i) => {
+                    if (!target) return null
+                    const Icon = i ? ArrowDownIcon : ArrowUpIcon
+                    return (
+                      <button
+                        key={target.key}
+                        type="button"
+                        aria-label={`Jump to ${dayjs(target.key).format(
+                          'dddd, MMM D'
+                        )}`}
+                        onClick={() => {
+                          const el = document.getElementById(
+                            dayPrefix + target.key
+                          )
+                          el?.focus({ preventScroll: true })
+                          el?.scrollIntoView({ block: 'start' })
+                        }}
+                        className="hover:bg-primary-50 text-primary-700 flex min-h-[32px] items-center gap-1 rounded-lg px-2 text-xs font-semibold"
+                      >
+                        {dayjs(target.key).format('ddd, MMM D')}
+                        <Icon aria-hidden className="h-3.5 w-3.5" />
+                      </button>
+                    )
+                  }
+                )}
+              </div>
+            ) : (
+              <SectionHeader
+                label={day.label}
+                sublabel={dayjs(day.key).format('MMM D')}
+                count={day.items.length}
+                unit={sectionNoun(day.items)}
+                plural={pluralNoun(sectionNoun(day.items))}
+              />
+            )}
+            {renderItems(day.listed)}
+          </Col>
+        ))}
         {hasMore && filter !== 'live' ? (
           <>
             {hasFilters ? (

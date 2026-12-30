@@ -117,6 +117,8 @@ const gameAnchor = (game: Pick<ScheduleGame, 'id'>) => `game-${game.id}`
 type GameRowProps = {
   game: ScheduleGame
   variant?: 'card' | 'featured' | 'compact'
+  /** The wide scoreboard beside the manual fixture picker. */
+  spotlight?: boolean
   showLeague?: boolean
   className?: string
   liked?: boolean
@@ -217,6 +219,7 @@ function GameCard(props: GameRowProps) {
   const {
     game,
     variant = 'card',
+    spotlight = false,
     showLeague,
     className,
     liked,
@@ -274,8 +277,13 @@ function GameCard(props: GameRowProps) {
       href={gamePath(game)}
       aria-label={`Open ${matchupLabel} game page`}
       title="Game page"
-      className={clsx(gameControlClassName, gameActionClassName, 'w-8 !px-0')}
+      className={clsx(
+        gameControlClassName,
+        gameActionClassName,
+        spotlight ? '!text-primary-700' : 'w-8 !px-0'
+      )}
     >
+      {spotlight && 'Open game'}
       <ChevronRightIcon className="h-4 w-4" aria-hidden />
     </Link>
   )
@@ -386,7 +394,10 @@ function GameCard(props: GameRowProps) {
       <section
         id={gameAnchor(game)}
         className={clsx(
-          'border-primary-200 bg-primary-50 scroll-mt-32 overflow-hidden rounded-2xl border',
+          'scroll-mt-32 overflow-hidden rounded-2xl border',
+          spotlight
+            ? 'border-ink-200 bg-canvas-0'
+            : 'border-primary-200 bg-primary-50',
           fill && 'flex flex-1 flex-col',
           className
         )}
@@ -401,21 +412,44 @@ function GameCard(props: GameRowProps) {
                 fill && 'flex-1'
               )}
             >
-              <SportHeroBackground sport={game.sport} scoreboard />
+              {spotlight ? (
+                <MatchBackground
+                  left={displayTeams[0].team}
+                  right={displayTeams[1].team}
+                />
+              ) : (
+                <SportHeroBackground sport={game.sport} scoreboard />
+              )}
               <div className="flex items-center gap-2 px-4 py-2 sm:px-5">
                 <div className="@container flex min-w-[1rem] flex-1 items-center gap-2">
                   <SportsMarketBadge market={game} />
-                  <span className="text-primary-700 @[5rem]:not-sr-only sr-only whitespace-nowrap text-[10px] font-bold uppercase tracking-wide">
-                    Featured
-                  </span>
+                  {spotlight ? (
+                    <GameLeagueLink game={game} className="text-sm" />
+                  ) : (
+                    <span className="text-primary-700 @[5rem]:not-sr-only sr-only whitespace-nowrap text-[10px] font-bold uppercase tracking-wide">
+                      Featured
+                    </span>
+                  )}
                 </div>
                 {gameControls}
               </div>
-              <div className="@container/scoreboard mx-auto my-auto w-full max-w-md px-4 pb-5 pt-3 sm:px-5">
-                <div className="text-ink-500 mb-4 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs">
+              <div
+                className={clsx(
+                  '@container/scoreboard mx-auto my-auto w-full px-4 pb-5 sm:px-5',
+                  spotlight ? 'max-w-xl pt-1' : 'max-w-md pt-3'
+                )}
+              >
+                <div
+                  className={clsx(
+                    'mb-4 flex flex-wrap items-center justify-center gap-x-2 gap-y-1',
+                    spotlight ? 'text-ink-700 text-sm' : 'text-ink-500 text-xs'
+                  )}
+                >
                   <span className="flex items-baseline gap-1.5">
-                    <GameLeagueLink game={game} className="text-sm" />
-                    <span aria-hidden>·</span>
+                    {!spotlight && (
+                      <GameLeagueLink game={game} className="text-sm" />
+                    )}
+                    {!spotlight && <span aria-hidden>·</span>}
                     {dayjs(game.startTime).format('ddd, MMM D')}
                   </span>
                   <GameWhen game={game} />
@@ -461,7 +495,13 @@ function GameCard(props: GameRowProps) {
                         {score[displayTeams[1].side]}
                       </span>
                     ) : (
-                      <span className="text-ink-400 text-sm font-medium">
+                      <span
+                        className={
+                          spotlight
+                            ? 'border-ink-200 text-ink-600 inline-flex h-14 w-14 items-center justify-center rounded-full border text-sm font-bold uppercase tracking-widest'
+                            : 'text-ink-400 text-sm font-medium'
+                        }
+                      >
                         vs
                       </span>
                     )}
@@ -496,6 +536,8 @@ function GameCard(props: GameRowProps) {
                           game.draw
                             ? '@[22rem]/scoreboard:!w-24 !w-20'
                             : '!w-24',
+                          spotlight &&
+                            '@[28rem]/scoreboard:!w-36 ring-ink-900/5 ring-1',
                           index === 0 ? 'col-start-1' : 'col-start-2'
                         )}
                       />
@@ -1248,6 +1290,45 @@ function FinishedPrice(props: { prob: number; className?: string }) {
   )
 }
 
+/** Team colors follow the scoreboard order, including three-way markets.
+ * Keep colors on decorative layers so text uses the normal theme tokens. */
+function MatchBackground({
+  left,
+  right,
+}: {
+  left: ScheduleTeam
+  right: ScheduleTeam
+}) {
+  return (
+    <div
+      aria-hidden
+      className="pointer-events-none absolute inset-0 -z-10 overflow-hidden"
+    >
+      {[left, right].map((team, i) => (
+        <div
+          key={team.answerId}
+          className={clsx(
+            'text-primary-500 absolute inset-y-0 w-1/2 overflow-hidden',
+            i ? 'right-0 -scale-x-100' : 'left-0'
+          )}
+          style={{ color: team.color ?? undefined }}
+        >
+          <div className="absolute inset-0 bg-gradient-to-r from-current to-transparent opacity-[0.14]" />
+          <svg
+            viewBox="0 0 360 264"
+            preserveAspectRatio="none"
+            className="absolute inset-0 h-full w-full opacity-[0.12]"
+            fill="none"
+            stroke="currentColor"
+          >
+            <path d="M-5 67H52a65 65 0 0 1 0 130H-5M-5 94H48a38 38 0 0 1 0 76H-5M-5 4C175 14 175 250 -5 260" />
+          </svg>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function TeamBadge({
   team,
   featured = false,
@@ -1262,7 +1343,7 @@ function TeamBadge({
 }) {
   const [failed, setFailed] = useState(false)
   const size = featured
-    ? 'h-8 w-8 @[18rem]/scoreboard:h-10 @[18rem]/scoreboard:w-10'
+    ? 'h-8 w-8 @[18rem]/scoreboard:h-10 @[18rem]/scoreboard:w-10 @[26rem]/scoreboard:h-14 @[26rem]/scoreboard:w-14'
     : small
     ? 'h-5 w-5'
     : list
@@ -1295,7 +1376,7 @@ function TeamBadge({
         size,
         'flex flex-shrink-0 items-center justify-center rounded-lg font-bold',
         featured
-          ? 'text-xs'
+          ? '@[26rem]/scoreboard:rounded-2xl @[26rem]/scoreboard:text-sm @[26rem]/scoreboard:shadow-md text-xs'
           : small
           ? 'text-[7px]'
           : list

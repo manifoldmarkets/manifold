@@ -10,31 +10,27 @@ import {
 test('a narrow board keeps the carousel and skips the extra market request', () => {
   for (const width of [0, 366, 639]) {
     assert.deepEqual(highlightLayout(width, 3), {
-      sideBySide: false,
+      showPicker: false,
       markets: 'none',
     })
   }
 })
 
-test('highlights share a row only when every scoreboard fits', () => {
-  assert.deepEqual(highlightLayout(640, 2), {
-    sideBySide: true,
-    markets: 'below',
-  })
-  assert.deepEqual(highlightLayout(959, 3), {
-    sideBySide: false,
-    markets: 'beside',
-  })
-  assert.deepEqual(highlightLayout(960, 3), {
-    sideBySide: true,
-    markets: 'below',
-  })
-  assert.deepEqual(highlightLayout(1152, 2), {
-    sideBySide: true,
-    markets: 'beside',
-  })
+test('the desktop picker takes the spare column only with multiple events', () => {
+  for (const n of [2, 3]) {
+    for (const width of [640, 759])
+      assert.deepEqual(highlightLayout(width, n), {
+        showPicker: false,
+        markets: 'beside',
+      })
+    for (const width of [760, 960, 1152])
+      assert.deepEqual(highlightLayout(width, n), {
+        showPicker: true,
+        markets: 'below',
+      })
+  }
   assert.deepEqual(highlightLayout(1152, 1), {
-    sideBySide: false,
+    showPicker: false,
     markets: 'beside',
   })
 })
