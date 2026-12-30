@@ -49,12 +49,19 @@ export const NumericBetPanel = (props: {
     higher: string
   }
   mode?: 'less than' | 'more than'
+  // Opens on this range, with its answers already picked. The edges must be
+  // answer edges, as the slider's are.
+  initialRange?: [number, number]
+  // Words for a range ("2029 to 2030"), in place of "2029 ≤ val < 2031".
+  formatRange?: (low: number, high: number) => string
 }) => {
   const {
     labels = {
       lower: 'Lower',
       higher: 'Higher',
     },
+    initialRange,
+    formatRange,
   } = props
   const contract = useLiveContract(props.contract)
   const user = useUser()
@@ -67,15 +74,17 @@ export const NumericBetPanel = (props: {
     getNumberExpectedValue(contract)
   )
   const [betAmount, setBetAmount] = useState<number | undefined>(10)
-  const [range, setRange] = useState<[number, number]>([minimum, maximum])
-  const [debouncedRange, setDebouncedRange] = useState<[number, number]>([
-    minimum,
-    maximum,
-  ])
-  const [debouncedAmount, setDebouncedAmount] = useState(betAmount)
-  const [mode, setMode] = useState<'less than' | 'more than' | undefined>(
-    props.mode
+  const [range, setRange] = useState<[number, number]>(
+    initialRange ?? [minimum, maximum]
   )
+  const [debouncedRange, setDebouncedRange] = useState<[number, number]>(
+    initialRange ?? [minimum, maximum]
+  )
+  const [debouncedAmount, setDebouncedAmount] = useState(betAmount)
+  // 'between' is a range picked for the user: neither end is the market's.
+  const [mode, setMode] = useState<
+    'less than' | 'more than' | 'between' | undefined
+  >(props.mode ?? (initialRange ? 'between' : undefined))
   useEffect(() => {
     if (props.mode) changeMode(props.mode)
   }, [props.mode])
@@ -92,17 +101,19 @@ export const NumericBetPanel = (props: {
   )
   const stringifiedAnswers = JSON.stringify(answers)
 
+  const rangeLabel = formatRange
+    ? formatRange(range[0], range[1])
+    : `${range[0]} ≤ val < ${range[1]}`
   const betLabel = showDistribution
-    ? `${range[0]} ≤ val < ${range[1]}`
+    ? rangeLabel
     : mode === 'less than'
     ? `${capitalize(labels.lower)} than ` +
       formatNumberExpectedValue(range[1], contract)
     : mode === 'more than'
     ? formatNumberExpectedValue(range[0], contract) + ` or ${labels.higher}`
-    : `${range[0]} ≤ val < ${range[1]}`
+    : rangeLabel
 
-  const modeColor =
-    mode === 'less than' || mode === 'more than' ? 'purple' : 'gray-outline'
+  const modeColor = mode ? 'purple' : 'gray-outline'
 
   const roundToEpsilon = (num: number) => Number(num.toFixed(2))
   const shouldIncludeAnswer = (a: Answer) => {

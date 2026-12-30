@@ -129,6 +129,7 @@ export const SITE_ROUTES = [
   'charity',
   'checkout',
   'comments',
+  'commodities',
   'community-guidelines',
   'communityguidelines',
   'complexsystems',

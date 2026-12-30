@@ -190,6 +190,14 @@ export function makeApi(opts: {
       const m = await get(`v0/market/${encodeURIComponent(id)}${bust}`)
       return m ? toMarketRow(m) : undefined
     },
+    // 'public' or 'unlisted'. The market reads above do not say, so this asks
+    // the endpoint the site's own pages read a whole market from. It is
+    // undocumented and could change: undefined means it gave no answer, and a
+    // caller must then treat the market as not known to be public.
+    getVisibility: async (id: string): Promise<string | undefined> => {
+      const c = await get(`get-contract?contractId=${encodeURIComponent(id)}`)
+      return typeof c?.visibility === 'string' ? c.visibility : undefined
+    },
     getGroup: async (slug: string): Promise<Group | undefined> => {
       const g = await get(`v0/group/${encodeURIComponent(slug)}`)
       return g ? { id: String(g.id), slug: String(g.slug), name: String(g.name) } : undefined
