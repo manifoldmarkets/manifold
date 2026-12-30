@@ -74,18 +74,21 @@ export default function Leaderboards() {
         cashProfit = p.cashBalance + p.cashInvestmentValue - p.totalCashDeposits
       }
 
-      const { count: numUsers } = await db
-        .from('users')
-        .select('*', { head: true, count: 'exact' })
+      // With no portfolio yet there is nothing to rank, but the query says 1.
+      const rank = p ? profitRank : null
+      // Rank 0 means they haven't referred anyone.
+      const referralRank = referrerInfo.rank || null
 
       setMyScores({
         profit: {
-          mana: { rank: profitRank, score: manaProfit },
-          cash: { rank: profitRank, score: cashProfit },
+          mana: { rank, score: manaProfit },
+          cash: { rank, score: cashProfit },
         },
+        // Your place from the bottom needs the size of the board, which the
+        // page doesn't have.
         loss: {
-          mana: { rank: numUsers ?? NaN - profitRank, score: manaProfit },
-          cash: { rank: numUsers ?? NaN - profitRank, score: cashProfit },
+          mana: { rank: null, score: manaProfit },
+          cash: { rank: null, score: cashProfit },
         },
         creator: {
           mana: { rank: tradersRank, score: user.creatorTraders.allTime },
@@ -93,12 +96,12 @@ export default function Leaderboards() {
         },
         referral: {
           mana: {
-            rank: referrerInfo.rank,
+            rank: referralRank,
             score: referrerInfo.total_referrals ?? 0,
             totalReferredProfit: referrerInfo.total_referred_profit ?? 0,
           },
           cash: {
-            rank: referrerInfo.rank,
+            rank: referralRank,
             score: referrerInfo.total_referrals ?? 0,
             totalReferredProfit: referrerInfo.total_referred_cash_profit ?? 0,
           },
@@ -136,6 +139,9 @@ export default function Leaderboards() {
     user && entries && !entries.find((e) => e.userId === user.id) && !topic
   const data = myScores?.[type]?.mana
   const myEntry = shouldInsertMe && data ? { userId: user.id, ...data } : null
+  // Your rank is site-wide, so it doesn't belong above a topic's leaderboard.
+  // Referrals are always site-wide.
+  const myRank = topic && type !== 'referral' ? null : data?.rank
 
   const allColumns: { [key in LeaderboardType]: LeaderboardColumn<Entry>[] } = {
     profit: [
@@ -205,12 +211,12 @@ export default function Leaderboards() {
         </Col>
 
         {/* User's rank if available */}
-        {user && myScores?.[type] && (
+        {user && !!myRank && (
           <div className="bg-canvas-50 border-ink-200 rounded-lg border px-4 py-3">
             <Row className="items-center justify-between">
               <span className="text-ink-600 text-sm">Your rank</span>
               <span className="text-ink-900 text-lg font-semibold tabular-nums">
-                #{data?.rank?.toLocaleString() ?? '—'}
+                #{myRank.toLocaleString()}
               </span>
             </Row>
           </div>

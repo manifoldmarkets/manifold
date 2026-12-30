@@ -10,6 +10,7 @@ import { EmptyAvatar } from './widgets/avatar'
 export interface LeaderboardEntry {
   userId: string
   score: number
+  // Leave out to use the place in the list; null means it isn't known.
   rank?: number | null
 }
 
@@ -76,7 +77,7 @@ export function Leaderboard<T extends LeaderboardEntry>(props: {
                   )}
                 >
                   <td className="text-ink-600 py-3 text-sm font-medium tabular-nums">
-                    {entry.rank ? entry.rank : index + 1}
+                    {entry.rank === null ? '—' : entry.rank || index + 1}
                   </td>
                   <td className="py-3">
                     <UserAvatarAndBadge
