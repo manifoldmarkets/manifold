@@ -388,7 +388,7 @@ export const getPrivateUsersNotSent = async (
              ? 'weekly_trending_email_sent'
              : 'weekly_portfolio_email_sent'
          } = false
-         and (pu.data->'notificationPreferences'->>'opt_out_all')::jsonb <> '["email"]'
+         and not (pu.data->'notificationPreferences'->>'opt_out_all')::jsonb @> '["email"]'
          and pu.data->>'email' is not null
          limit $1`,
     [limit, preference],
