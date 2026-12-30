@@ -3,8 +3,8 @@ import { update } from 'shared/supabase/utils'
 import { z } from 'zod'
 import { APIError, authEndpoint, validate } from './helpers/endpoint'
 import { isAdminId, isModId } from 'common/envs/constants'
-import { GroupAboutSchema, GroupNameSchema } from 'common/group'
-import { log } from 'shared/utils'
+import { GroupAboutSchema, GroupNameSchema, groupPath } from 'common/group'
+import { log, revalidateStaticProps } from 'shared/utils'
 import { removeUndefinedProps } from 'common/util/object'
 
 const schema = z
@@ -47,7 +47,7 @@ export const updategroup = authEndpoint(async (req, auth) => {
   )
 
   // TODO: can't remove banner
-  await update(
+  const group = await update(
     pg,
     'groups',
     'id',
@@ -57,6 +57,12 @@ export const updategroup = authEndpoint(async (req, auth) => {
       about: data.about,
       banner_url: data.bannerUrl,
     })
+  )
+
+  // The page is cached for hours. Wait for it: the site reloads it after a
+  // new name. The change is saved, so a failure here isn't the caller's.
+  await revalidateStaticProps(groupPath(group.slug)).catch((error) =>
+    log.error('Failed to revalidate topic page', { error })
   )
 
   return { status: 'success' }

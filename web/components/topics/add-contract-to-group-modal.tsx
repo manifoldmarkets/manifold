@@ -42,24 +42,33 @@ export function AddContractToGroupModal(props: {
     isCreator
   )
   async function onSubmit(contracts: Contract[]) {
-    await Promise.all(
+    const results = await Promise.all(
       contracts.map((contract) =>
         api('market/:contractId/group', {
           groupId: group.id,
           contractId: contract.id,
-        }).catch((e) => console.log(e))
+        }).then(
+          () => true,
+          (e) => {
+            console.error(e)
+            return false
+          }
+        )
       )
     )
-      .then(() =>
-        toast('Successfully added questions!', {
-          icon: <CheckCircleIcon className={'h-5 w-5 text-green-500'} />,
-        })
+    const failed = results.filter((added) => !added).length
+    if (failed === 0) {
+      toast('Successfully added questions!', {
+        icon: <CheckCircleIcon className={'h-5 w-5 text-green-500'} />,
+      })
+    } else {
+      toast(
+        failed === results.length
+          ? 'Error adding questions. Try again?'
+          : `${failed} of ${results.length} questions couldn't be added. Try again?`,
+        { icon: <XCircleIcon className={'text-error h-5 w-5'} /> }
       )
-      .catch(() =>
-        toast('Error adding questions. Try again?', {
-          icon: <XCircleIcon className={'text-error h-5 w-5'} />,
-        })
-      )
+    }
   }
   if (user) {
     return (
