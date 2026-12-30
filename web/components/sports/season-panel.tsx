@@ -6,6 +6,7 @@ import {
   ReactNode,
   SetStateAction,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -50,6 +51,8 @@ function useWinner(sport: string, league?: BdlLeagueKey) {
     if (!key || !visible) return
     const ids = key.split(',')
     let controller: AbortController | undefined
+    let timer: ReturnType<typeof setTimeout>
+    let retry = 10_000
     const refresh = async () => {
       const duringRead: Array<(c: Contract) => Contract> = []
       pending.current = duringRead
@@ -63,10 +66,20 @@ function useWinner(sport: string, league?: BdlLeagueKey) {
           signal: read.signal,
           cache: 'no-store',
         }
-      ).catch(() => [])
+      ).catch(() => undefined)
       clearTimeout(timeout)
       if (duringRead !== pending.current) return
       pending.current = undefined
+      if (!data) {
+        // Failed polls aren't a signal to retire a market. Existing cards
+        // still get live updates and expire on their own close timers.
+        setContracts((current) => current ?? [])
+        timer = setTimeout(refresh, retry)
+        retry = Math.min(60_000, retry * 2)
+        return
+      }
+      retry = 10_000
+      timer = setTimeout(refresh, 60_000)
       // Replay partial socket updates on the fresh records. A price change
       // can't revive an omitted market or mask a freshly fetched resolution.
       setContracts(
@@ -74,11 +87,10 @@ function useWinner(sport: string, league?: BdlLeagueKey) {
       )
     }
     void refresh()
-    const timer = setInterval(refresh, 60_000)
     return () => {
       pending.current = undefined
       controller?.abort()
-      clearInterval(timer)
+      clearTimeout(timer)
     }
   }, [key, visible])
 
@@ -97,7 +109,7 @@ function useWinner(sport: string, league?: BdlLeagueKey) {
       update={(value) => update(contract.id, value)}
     />
   ))
-  const excluded = new Set(markets.map((m) => m.id))
+  const excluded = useMemo(() => new Set(key ? key.split(',') : []), [key])
   return { winners, subscriptions, excluded, loading: !!key && !contracts }
 }
 
@@ -149,7 +161,7 @@ export function SeasonFeature(props: {
       aria-hidden
       className="bg-ink-50 rounded-2xl motion-safe:animate-pulse"
     />
-  ) : wide && next ? (
+  ) : split && next ? (
     <FixtureCard key={next.id} game={next} />
   ) : split ? (
     <Link className={panel} href={sportsViewHref(sport, 'futures', league)}>

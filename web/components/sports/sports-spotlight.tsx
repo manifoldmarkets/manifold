@@ -11,12 +11,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import {
-  TbCarouselHorizontal,
-  TbList,
-  TbPlayerPauseFilled,
-  TbPlayerPlayFilled,
-} from 'react-icons/tb'
+import { TbPlayerPauseFilled, TbPlayerPlayFilled } from 'react-icons/tb'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { formatJustTime } from 'client-common/lib/time'
 import { raceDisplayName, RaceSessionEvent } from 'common/race-weekends'
@@ -27,7 +22,6 @@ import { ScheduleGame } from 'common/sports-schedule'
 import { spotlightLabel } from 'common/sports-spotlight'
 import { onTabKeyDown } from 'web/components/layout/tabs'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
-import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { spotlightNeighbors } from './board-layout'
 import { TeamBadge } from './game-row'
 import { SportNavIcon } from './sport-nav-icon'
@@ -41,8 +35,9 @@ export const SPOTLIGHT_PICK_HOLD_MS = 30_000
 type SpotlightItem = ScheduleGame | RaceSessionEvent
 
 /**
- * One scoreboard flanked by previews or paired with a list. In tighter
- * spaces the same fixtures take turns in a carousel. Its segments
+ * One scoreboard flanked by previews. With only two events, use the
+ * two-row picker to avoid repeating a preview. In tighter spaces the
+ * fixtures take turns in a carousel. Its segments
  * name each event and fill toward the next turn. Picking one shows it.
  * The turns wait while the mouse is over the spotlight or focus is in it
  * (a bet dialog opened from it included), for a
@@ -77,12 +72,8 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
   }, [activeIndex, active?.id, activeId])
 
   const multiple = items.length > 1
-  const [view, setView] = usePersistentLocalState<'cards' | 'list'>(
-    'cards',
-    'sports-spotlight-layout'
-  )
   const neighbors = showPicker && spotlightNeighbors(items.length, activeIndex)
-  const cards = !!neighbors && view === 'cards'
+  const cards = !!neighbors
   const list = showPicker && !cards
   const carousel = !showPicker && multiple
   const reducedMotion = usePrefersReducedMotion()
@@ -127,7 +118,6 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
     const item = items[index]
     if (!item) return
     if (
-      cards &&
       neighbors &&
       index !== activeIndex &&
       !reducedMotion &&
@@ -195,38 +185,12 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
             <div
               className={clsx(
                 'flex items-center gap-1',
-                cards ? 'w-full' : 'border-ink-100 border-b py-1 pl-4 pr-2'
+                cards ? 'h-8 w-full' : 'border-ink-100 border-b py-1 pl-4 pr-2'
               )}
             >
               <h2 className="text-ink-900 mr-auto text-sm font-semibold">
                 Featured events
               </h2>
-              {neighbors && (
-                <button
-                  type="button"
-                  className="text-ink-700 hover:text-primary-700 hover:bg-primary-50 focus-visible:ring-primary-500 flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium focus-visible:ring-2"
-                  aria-label={
-                    cards
-                      ? 'List view for featured events'
-                      : 'Card view for featured events'
-                  }
-                  title={cards ? 'List view' : 'Card view'}
-                  onClick={() => setView(cards ? 'list' : 'cards')}
-                >
-                  {cards ? (
-                    <TbList aria-hidden className="h-4 w-4" />
-                  ) : (
-                    <TbCarouselHorizontal aria-hidden className="h-4 w-4" />
-                  )}
-                  <span
-                    className={
-                      cards ? undefined : '@[23rem]/turns:not-sr-only sr-only'
-                    }
-                  >
-                    {cards ? 'List view' : 'Card view'}
-                  </span>
-                </button>
-              )}
               <span
                 className={
                   cards ? 'sr-only' : 'text-ink-500 mr-1 text-xs tabular-nums'
@@ -342,8 +306,7 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
         </div>
       )}
       {/* Keep both browsing controls together before the scoreboard's actions. */}
-      {cards &&
-        neighbors &&
+      {neighbors &&
         (['previous', 'next'] as const).map((direction) => {
           const index = neighbors[direction]
           return (
