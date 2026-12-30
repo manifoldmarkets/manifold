@@ -812,6 +812,8 @@ export type ContractParams = {
   totalBets: number
   /** Set when the trade count could not be read. totalBets is then only a floor: 1 if the market has a trade, otherwise 0 */
   totalBetsUnknown?: boolean
+  /** Set when the comment count could not be read. totalComments is then only the comments the page holds */
+  totalCommentsUnknown?: boolean
   /** Set when the page was built without a part that could not be read in time: the chart points, the comment count or the holder count. The page is then built again a few minutes later */
   isMissingParts?: boolean
   /** Set when the part left out is the chart points. The page then has no history to draw, which is not the same as a market that never moved */

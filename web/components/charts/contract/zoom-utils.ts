@@ -44,10 +44,14 @@ export async function getPointsBetween(
   min: number,
   max: number
 ) {
+  // The same params in the same order as the page build (getContractParams), so
+  // that a request for the whole history has the same URL. The CDN can then
+  // answer it from the page build's, and a slow query is not run twice.
   const points = await getBetPointsBetween(contract, {
+    filterRedemptions: true,
+    includeZeroShareRedemptions: false,
     beforeTime: max,
     afterTime: min,
-    filterRedemptions: true,
   })
 
   const compressed = maxMinBin(points, 500)

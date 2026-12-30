@@ -228,8 +228,7 @@ export async function getContractParams(
   // is what decides if the page shows its Trades and Holders tabs.
   const totalBetsUnknown = countedBets === undefined ? true : undefined
   const totalBets = countedBets ?? (lastBet ? 1 : 0)
-  // Without a count, start from the comments the page has. The comments tab
-  // raises the number when it has loaded them all.
+  const totalCommentsUnknown = countedComments === undefined ? true : undefined
   const totalComments = countedComments ?? comments.length
   return removeUndefinedProps({
     outcomeType: contract.outcomeType,
@@ -243,6 +242,7 @@ export async function getContractParams(
     pointsLatestBetTime: betPoints?.latestBetTime,
     comments,
     totalComments,
+    totalCommentsUnknown,
     totalPositions,
     totalBets,
     totalBetsUnknown,

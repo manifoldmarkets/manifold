@@ -678,6 +678,7 @@ export function ContractPageContent(props: ContractParams) {
                 setActiveIndex={setActiveTabIndex}
                 pinnedComments={pinnedComments}
                 totalComments={totalComments}
+                totalCommentsUnknown={props.totalCommentsUnknown}
                 setGraphUser={setGraphUser}
                 setHideGraph={setHideGraph}
               />

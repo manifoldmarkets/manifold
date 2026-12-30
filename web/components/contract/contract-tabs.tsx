@@ -39,6 +39,7 @@ export function ContractTabs(props: {
   totalPositions: number
   pinnedComments: ContractComment[]
   totalComments: number
+  totalCommentsUnknown?: boolean
   setGraphUser?: (user: DisplayUser | undefined) => void
   setHideGraph?: (hide: boolean) => void
 }) {
@@ -55,6 +56,7 @@ export function ContractTabs(props: {
     totalBets,
     totalBetsUnknown,
     pinnedComments,
+    totalCommentsUnknown,
     setGraphUser,
     setHideGraph,
   } = props
@@ -81,9 +83,10 @@ export function ContractTabs(props: {
     []
   )
 
-  const commentsTitle =
-    (totalComments > 0 ? `${shortFormatNumber(totalComments)} ` : '') +
-    maybePluralize('Comment', totalComments)
+  const commentsTitle = totalCommentsUnknown
+    ? 'Comments'
+    : (totalComments > 0 ? `${shortFormatNumber(totalComments)} ` : '') +
+      maybePluralize('Comment', totalComments)
 
   const isCapped = isBetCountCapped(liveContract.outcomeType, totalBets)
   // A count that stopped at its cap, or could not be read, is only a floor.

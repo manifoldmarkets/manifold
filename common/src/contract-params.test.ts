@@ -85,6 +85,7 @@ describe('getContractParams when a read fails', () => {
     expect(params.isMissingParts).toBeUndefined()
     expect(params.isMissingPoints).toBeUndefined()
     expect(params.totalComments).toBe(40)
+    expect(params.totalCommentsUnknown).toBeUndefined()
     expect(params.totalPositions).toBe(7)
     expect(params.pointsLatestBetTime).toBe(2_000)
     expect(params.pointsString).not.toBe('')
@@ -108,6 +109,7 @@ describe('getContractParams when a read fails', () => {
     // The chart is there, so the page may draw it.
     expect(params.isMissingPoints).toBeUndefined()
     expect(params.totalComments).toBe(2)
+    expect(params.totalCommentsUnknown).toBe(true)
     expect(params.totalPositions).toBe(0)
   })
 

@@ -765,6 +765,8 @@ const NumberOverview = (props: {
     zoomParams,
   } = useTimePicker(contract, undefined, 'custom')
   const [showDistribution, setShowDistribution] = useState(true)
+  // The distribution is drawn from the answers, so it doesn't need any.
+  const hasHistory = Object.keys(points).length > 0
   const {
     pointerMode,
     setPointerMode,
@@ -821,7 +823,7 @@ const NumberOverview = (props: {
           />
         </Row>
       </Row>
-      {!!Object.keys(points).length && isMultiCpmm(contract) && (
+      {(hasHistory || showDistribution) && isMultiCpmm(contract) && (
         <SizedContainer
           className={clsx(
             'h-[150px] w-full pb-4 pr-10 sm:h-[250px]',
@@ -840,17 +842,19 @@ const NumberOverview = (props: {
                 />
               </div>
               {/*// The chart component must be instantiated for useZoom to work*/}
-              <div className={clsx(showDistribution ? 'hidden' : 'block')}>
-                <NumberContractChart
-                  width={w}
-                  height={h}
-                  multiPoints={points}
-                  zoomParams={zoomParams}
-                  contract={contract}
-                  showZoomer={true}
-                  zoomY
-                />
-              </div>
+              {hasHistory && (
+                <div className={clsx(showDistribution ? 'hidden' : 'block')}>
+                  <NumberContractChart
+                    width={w}
+                    height={h}
+                    multiPoints={points}
+                    zoomParams={zoomParams}
+                    contract={contract}
+                    showZoomer={true}
+                    zoomY
+                  />
+                </div>
+              )}
             </>
           )}
         </SizedContainer>
