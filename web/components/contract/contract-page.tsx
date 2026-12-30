@@ -300,7 +300,9 @@ export function ContractPageContent(props: ContractParams) {
                 <Image
                   fill
                   alt=""
-                  sizes="100vw"
+                  // This column's width at each breakpoint. It never gets wider
+                  // than its max-w-3xl (768px).
+                  sizes="(min-width: 1280px) 768px, (min-width: 1024px) 59vw, (min-width: 768px) 768px, 100vw"
                   className="object-cover"
                   src={coverImageUrl}
                   onError={() => {
