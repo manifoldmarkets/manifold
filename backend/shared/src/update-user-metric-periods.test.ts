@@ -1,6 +1,7 @@
 // Drives the real job with stubbed reads. Users are processed in chunks, one
 // write per chunk; a chunk whose values the write helper refuses must be
-// logged and skipped, and the chunks after it must still be written.
+// logged and skipped, and the chunks after it must still be written. The SQL
+// that reads the bets has its own test, update-user-metric-periods-bets.test.ts.
 jest.mock('shared/supabase/init', () => ({
   createSupabaseDirectClient: jest.fn(),
   // The write helpers format with pg-promise; nothing here reaches a database.
@@ -9,7 +10,7 @@ jest.mock('shared/supabase/init', () => ({
 jest.mock('shared/utils', () => ({
   contractColumnsToSelect: 'data',
   isProd: () => false,
-  log: Object.assign(jest.fn(), { error: jest.fn() }),
+  log: Object.assign(jest.fn(), { error: jest.fn(), warn: jest.fn() }),
 }))
 jest.mock('./perps/user-contract-metric-periods', () => ({
   calculatePerpPeriodMetricUpdates: jest.fn(async () => []),
@@ -64,6 +65,8 @@ let failWriteContaining: string | undefined
 // Which of the job's two reads the positions come from: the one for markets
 // the users bet on recently, or the one for the rest.
 let recentActivity: boolean
+// Users whose chunk fails on its first read.
+let failReadsOf: string[]
 
 const pg = {
   map: jest.fn(
@@ -72,9 +75,23 @@ const pg = {
       values: unknown[],
       convert: (r: unknown) => unknown
     ) => {
-      if (sql.includes('recent_activity')) return recentActivity ? ['c1'] : []
+      if (sql.includes('from contract_bets\n')) return ['c1']
+      if (sql.includes('select distinct ucm.user_id\n')) return userIds
+      if (sql.includes('recent_activity')) {
+        const chunkUserIds = values[0] as string[]
+        if (failReadsOf.some((id) => chunkUserIds.includes(id))) {
+          throw new Error('canceling statement due to statement timeout')
+        }
+        if (!recentActivity) return []
+        return chunkUserIds.map((id) =>
+          convert({ user_id: id, contract_id: 'c1' })
+        )
+      }
       // The bets themselves are not under test: the stubs below stand in
       // for what the job computes from them.
+      if (sql.includes('select distinct ucm.user_id, ucm.contract_id')) {
+        return []
+      }
       if (sql.includes('from contract_bets as cb')) return []
       if (sql.includes('ucm.has_shares = true')) {
         if (recentActivity) return []
@@ -137,6 +154,7 @@ beforeEach(() => {
   failWriteContaining = undefined
   idInData = {}
   recentActivity = false
+  failReadsOf = []
   jest
     .mocked(createSupabaseDirectClient)
     .mockReturnValue(
@@ -270,3 +288,43 @@ it.each([
     expect(log.error).not.toHaveBeenCalled()
   }
 )
+
+describe('when a chunk fails', () => {
+  beforeEach(() => freshMetricsWithProfit(() => 12))
+
+  it('the nightly run writes the other chunks, then fails', async () => {
+    failReadsOf = [FIRST_CHUNK_USER]
+    await expect(updateUserMetricPeriods()).rejects.toThrow(
+      '1 of 2 chunks of users failed: canceling statement due to statement timeout'
+    )
+    expect(writes).toHaveLength(1)
+    expect(writes[0]).toContain(profitWriteFor(SECOND_CHUNK_USER))
+  })
+
+  it('the nightly run stops at the third failure', async () => {
+    const manyUserIds = Array.from({ length: 50 }, (_, i) => `many-${i}`)
+    failReadsOf = manyUserIds
+    let chunksTried = 0
+    jest.mocked(createSupabaseDirectClient).mockReturnValue({
+      ...pg,
+      map: async (sql: string, values: unknown[], convert: () => unknown) => {
+        if (sql.includes('select distinct ucm.user_id\n')) return manyUserIds
+        if (sql.includes('recent_activity')) chunksTried++
+        return await pg.map(sql, values, convert)
+      },
+    } as unknown as ReturnType<typeof createSupabaseDirectClient>)
+
+    await expect(updateUserMetricPeriods()).rejects.toThrow(
+      '3 of 5 chunks of users failed (stopped early)'
+    )
+    expect(chunksTried).toBe(3)
+  })
+
+  it('a caller that asked for specific users gets the error itself', async () => {
+    failReadsOf = [FIRST_CHUNK_USER]
+    await expect(updateUserMetricPeriods(userIds)).rejects.toThrow(
+      /^canceling statement due to statement timeout$/
+    )
+    expect(writes).toHaveLength(0)
+  })
+})
