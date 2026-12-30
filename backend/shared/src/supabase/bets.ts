@@ -163,7 +163,7 @@ export const getBetsWithFilterSql = (options: APIParams<'bets'>) => {
     from('contract_bets'),
     ...conditions,
     ordering,
-    limitValue && limit(limitValue)
+    limitValue != null && limit(limitValue)
   )
 }
 

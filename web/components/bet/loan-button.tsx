@@ -21,9 +21,12 @@ export function LoanButton(props: {
     answerId,
   })
 
-  const currentMarketLoan = marketLoanData?.currentLoan ?? 0
+  // Repaying or resolving takes the interest as well.
+  const marginInterest = marketLoanData?.currentMarginInterest ?? 0
+  const currentMarketLoan = (marketLoanData?.currentLoan ?? 0) + marginInterest
   const currentFreeLoan = marketLoanData?.currentFreeLoan ?? 0
-  const currentMarginLoan = marketLoanData?.currentMarginLoan ?? 0
+  const currentMarginLoan =
+    (marketLoanData?.currentMarginLoan ?? 0) + marginInterest
 
   const hasLoan = currentMarketLoan > 0
 
