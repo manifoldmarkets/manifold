@@ -88,3 +88,16 @@ it('escapes what people wrote, and always has an unsubscribe link', () => {
   expect(text).toContain(UNSUBSCRIBE)
   expect(html).toContain('1,234 traders · closes Jun 15, 2027')
 })
+
+it('uses the market link it is given for every link to a market', () => {
+  const { html, text } = getTrendingEmail(
+    [moved, election, steady],
+    UNSUBSCRIBE,
+    (c) => `https://example.com/m/${c.id.length}?c=a&cr=b`
+  )
+  for (const { id } of [moved, election, steady]) {
+    expect(html).toContain(`https://example.com/m/${id.length}?c=a&amp;cr=b`)
+    expect(text).toContain(`https://example.com/m/${id.length}?c=a&cr=b`)
+  }
+  expect(html + text).not.toContain('/creator/slug')
+})

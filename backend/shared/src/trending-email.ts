@@ -19,6 +19,7 @@ export const MIN_TRENDING_MARKETS = 4
 const percent = (p: number) =>
   p < 0.01 ? 'under 1%' : p > 0.99 ? 'over 99%' : `${Math.round(p * 100)}%`
 
+type MarketLink = (contract: Contract) => string
 type Odds = { label?: string; value: string }
 type Move = { label?: string; from: number; to: number }
 
@@ -108,8 +109,8 @@ const heading = (text: string) =>
     text
   )
 
-const leadHtml = (contract: Contract) => {
-  const url = contractUrl(contract)
+const leadHtml = (contract: Contract, marketLink: MarketLink) => {
+  const url = marketLink(contract)
   const move = getMove(contract)
   const answers = topAnswers(contract).slice(0, LEAD_ANSWERS)
   const odds = getOdds(contract)
@@ -168,11 +169,15 @@ const moveHtml = (move: Move) =>
     moveText(move)
   )}</span>`
 
-const itemHtml = (contract: Contract, summary: string) =>
+const itemHtml = (
+  contract: Contract,
+  summary: string,
+  marketLink: MarketLink
+) =>
   row(
     'padding:14px 24px 0;',
     `${link(
-      contractUrl(contract),
+      marketLink(contract),
       'font-size:17px;line-height:23px;font-weight:bold;color:#111827;text-decoration:underline;',
       contract.question
     )}<div style="padding-top:4px;font-size:15px;line-height:21px;color:#374151;">${summary}</div><div style="padding-top:2px;font-size:13px;color:#6b7280;">${getDetails(
@@ -199,7 +204,9 @@ export const getTrendingEmailSections = (contracts: Contract[]) => {
 
 export const getTrendingEmail = (
   contracts: Contract[],
-  unsubscribeUrl: string
+  unsubscribeUrl: string,
+  // Used for every link to a market, so visits can be counted from it.
+  marketLink: MarketLink = contractUrl
 ) => {
   const { lead, moved, more } = getTrendingEmailSections(contracts)
   const others = [...moved, ...more]
@@ -225,18 +232,22 @@ ${row(
   'padding:20px 24px 0;',
   `<a href="https://manifold.markets" target="_blank"><img src="https://manifold.markets/logo-banner.png" alt="Manifold" width="170" style="display:block;border:0;width:170px;height:auto;"></a>`
 )}
-${leadHtml(lead)}
+${leadHtml(lead, marketLink)}
 ${
   moved.length > 0
     ? heading('What changed this week') +
-      moved.map((c) => itemHtml(c, moveHtml(getMove(c)!))).join('') +
+      moved
+        .map((c) => itemHtml(c, moveHtml(getMove(c)!), marketLink))
+        .join('') +
       row('padding:0 0 28px;', '')
     : ''
 }
 ${
   more.length > 0
     ? heading('Where would you put these?') +
-      more.map((c) => itemHtml(c, escapeHtml(oddsText(c)))).join('') +
+      more
+        .map((c) => itemHtml(c, escapeHtml(oddsText(c)), marketLink))
+        .join('') +
       row('padding:0 0 28px;', '')
     : ''
 }
@@ -255,7 +266,7 @@ ${row(
 
   const textItem = (c: Contract) => {
     const move = getMove(c)
-    return [c.question, move ? moveText(move) : oddsText(c), contractUrl(c)]
+    return [c.question, move ? moveText(move) : oddsText(c), marketLink(c)]
       .filter(Boolean)
       .join('\n')
   }
