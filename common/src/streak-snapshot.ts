@@ -50,3 +50,23 @@ export function pacificStartOfDayMs(now: Date): number {
   }
   return start
 }
+
+/**
+ * The last minute (11:59 PM Pacific) of the streak day containing `now`: a
+ * prediction until then keeps the streak. A day is 23 to 25 hours long, so step
+ * to around the next noon and snap back to that day's start.
+ */
+export function streakDeadlineMs(now: Date): number {
+  const nextNoonish = pacificStartOfDayMs(now) + 36 * 60 * 60 * 1000
+  return pacificStartOfDayMs(new Date(nextNoonish)) - 60 * 1000
+}
+
+/** The streak deadline for text that can't know the reader's time zone. */
+export function formatStreakDeadlinePacific(now: Date): string {
+  const deadline = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    month: 'short',
+    day: 'numeric',
+  }).format(new Date(streakDeadlineMs(now)))
+  return `11:59 PM Pacific on ${deadline}`
+}

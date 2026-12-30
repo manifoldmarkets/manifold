@@ -18,7 +18,9 @@ import { formatMoney, maybePluralize } from 'common/util/format'
 import { useEffect, useState } from 'react'
 import clsx from 'clsx'
 
+import { formatTimeShort } from 'client-common/lib/time'
 import { STREAK_MILESTONES } from 'common/store-review'
+import { streakDeadlineMs } from 'common/streak-snapshot'
 import { DAY_MS } from 'common/util/time'
 import { UserLink } from 'web/components/widgets/user-link'
 import { useStoreReviewNudge } from 'web/hooks/use-store-review-nudge'
@@ -452,6 +454,8 @@ export function BettingStreakExpiringNotification(props: {
   const [open, setOpen] = useState(false)
   const user = useUser()
   const streakInDays = notification.data?.streak
+  // The day this was sent, not today: the text must hold when read later.
+  const deadline = streakDeadlineMs(new Date(notification.createdTime))
   return (
     <NotificationFrame
       notification={notification}
@@ -467,7 +471,9 @@ export function BettingStreakExpiringNotification(props: {
         />
       }
       onClick={() => setOpen(true)}
-      subtitle={'Place a prediction in the next 3 hours to keep it.'}
+      subtitle={`Place a prediction by ${formatTimeShort(
+        deadline
+      )} to keep it.`}
     >
       <span className="line-clamp-3">
         Don't let your <span>🔥 {streakInDays} day</span>{' '}
