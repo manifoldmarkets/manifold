@@ -25,12 +25,13 @@ const contracts = Array.from({ length: 7 }, (_, i) => ({
   question: `Will <b>${i}</b> happen?`,
   slug: `market${i}`,
 })) as unknown as Contract[]
-const send = (version?: string, count = 7) =>
+const send = (version?: string, count = 7, test?: string) =>
   sendInterestingMarketsEmail(
     'Test User',
     { id: 'user', email: 'user@example.invalid' } as PrivateUser,
     contracts.slice(0, count),
-    version
+    version,
+    test
   )
 const versions = TRENDING_EMAIL_VERSIONS as Record<string, TrendingEmailVersion>
 
@@ -65,6 +66,20 @@ it("sends a version from the code, with that version's links", async () => {
   expect(message.template).toBeUndefined()
   expect(message.html).toContain(
     'https://example.invalid/market0?c=email-trending&cr=example'
+  )
+})
+
+it('adds a label for the test and version, only during a test', async () => {
+  await send('current')
+  await send('current', 7, 'redesign')
+  await send('example', 7, 'redesign')
+  expect(mockSend.mock.calls.map(([message]) => message['o:tag'])).toEqual([
+    'interesting-markets',
+    ['interesting-markets', 'redesign-current'],
+    ['interesting-markets', 'redesign-example'],
+  ])
+  expect(mockSend.mock.calls[2][0].html).toContain(
+    '?c=email-trending&cr=redesign-example'
   )
 })
 

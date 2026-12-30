@@ -303,7 +303,9 @@ describe('interesting-market selection for the weekly and onboarding templates',
             'https://example.invalid/community1?c=email-trending&cr=current',
           question6Link:
             'https://example.invalid/community6?c=email-trending&cr=current',
-        })
+        }),
+        undefined,
+        []
       )
       expect(
         (await db.query('select weekly_trending_email_sent from private_users'))
