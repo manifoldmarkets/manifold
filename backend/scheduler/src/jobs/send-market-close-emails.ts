@@ -16,17 +16,21 @@ export async function sendMarketCloseEmails() {
   const manifoldLoveUserId = 'tRZZ6ihugZQLXPf6aPRneGpWLmz1'
 
   const pg = createSupabaseDirectClient()
+  // The query leaves out markets whose next reminder isn't due yet, which is
+  // nearly all of them. expectedCloseEmailsCount below has the final say.
   const contracts = await pg.map(
     `select * from contracts where
       resolution_time is null and close_time < now()
+      and close_time + $2 * interval '24 hours'
+        * coalesce((data->>'closeEmailsSent')::float8, 0) <= now()
       and deleted = false
       and outcome_type not in ('POLL', 'BOUNTIED_QUESTION')
       and creator_id != $1`,
-    [manifoldLoveUserId],
+    [manifoldLoveUserId, SEND_NOTIFICATIONS_EVERY_DAYS],
     convertContract
   )
 
-  log(`Found ${contracts.length} closed contracts`)
+  log(`Found ${contracts.length} closed contracts due a reminder`)
 
   // Determine which contracts need a close email now (catch up after downtime)
   const eligibleContracts = contracts.filter((contract) => {
@@ -45,8 +49,6 @@ export async function sendMarketCloseEmails() {
       contract.token === 'CASH'
         ? HOUSE_LIQUIDITY_PROVIDER_ID
         : contract.creatorId
-    const userAndPrivateUser = await getUserAndPrivateUserOrThrow(sendToId)
-    const { user, privateUser } = userAndPrivateUser
 
     // Make idempotency key unique per 5-day period since close
     const idempotencyKey =
@@ -56,6 +58,7 @@ export async function sendMarketCloseEmails() {
       '-period-' +
       periodIndexToSend
     try {
+      const { user, privateUser } = await getUserAndPrivateUserOrThrow(sendToId)
       await pg.tx(async (tx) => {
         await createMarketClosedNotification(
           contract,
@@ -70,7 +73,10 @@ export async function sendMarketCloseEmails() {
         })
       })
     } catch (e) {
-      console.error('Failed sending close email for', contract.id, e)
+      log.error('Failed sending close email', {
+        contractId: contract.id,
+        error: e,
+      })
     }
   }
 }
