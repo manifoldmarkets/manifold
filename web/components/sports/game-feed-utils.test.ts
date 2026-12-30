@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { ScheduleGame, ScheduleTeam } from 'common/sports-schedule'
 import {
   compareGameStartTime,
   compareGameVolume,
+  gameScore,
+  observedGameLabel,
   groupScheduleDays,
   scheduleDayKey,
   getGameDisplayTeams,
@@ -27,8 +30,58 @@ const away: ScheduleTeam = {
   prob: 0.4,
 }
 
+test('scoreboards and previews wait for both scores and prefer a reported final', () => {
+  const liveScore = { home: 0, away: 1, minute: '45+2', status: 'IN_PLAY' }
+  const finalScore = { home: 2, away: 1 }
+  assert.equal(gameScore({ liveScore: null, finalScore: null }), null)
+  for (const side of ['home', 'away']) {
+    assert.equal(
+      gameScore({
+        liveScore: { ...liveScore, [side]: null },
+        finalScore: null,
+      }),
+      null
+    )
+  }
+  assert.deepEqual(gameScore({ liveScore, finalScore: null }), {
+    home: 0,
+    away: 1,
+  })
+  assert.deepEqual(gameScore({ liveScore, finalScore }), finalScore)
+})
+
+test('live previews share the observed clock, including stoppage time, without inventing a clock', () => {
+  const live = {
+    status: 'live',
+    sport: 'nba',
+    liveScore: null,
+  } as ScheduleGame
+  assert.equal(observedGameLabel(live), null)
+  assert.equal(
+    observedGameLabel({
+      ...live,
+      gameState: 'live',
+      period: 3,
+      clock: '04:12',
+    }),
+    isSportsBdlEnabled() ? 'Q3 04:12' : null
+  )
+  assert.equal(
+    observedGameLabel({
+      ...live,
+      sport: 'soccer',
+      liveScore: { home: 0, away: 1, minute: '45+2', status: 'IN_PLAY' },
+    }),
+    isSportsBdlEnabled() ? '45+2′' : null
+  )
+})
+
 test('versus ordering keeps scores, probabilities and bet targets with each team', () => {
-  const scores = { home: 21, away: 17 }
+  const scores = gameScore({
+    liveScore: { home: 21, away: 17, minute: null, status: 'IN_PROGRESS' },
+    finalScore: null,
+  })
+  assert.ok(scores)
   const teams = getGameDisplayTeams({ home, away, draw: null })
   assert.deepEqual(
     teams.map(({ team, side, outcome }) => ({
@@ -55,16 +108,21 @@ test('versus ordering keeps scores, probabilities and bet targets with each team
 })
 
 test('soccer keeps the home team first and leaves the draw separate', () => {
+  const scores = { home: 0, away: 1 }
   const teams = getGameDisplayTeams({
     home,
     away,
     draw: { answerId: 'draw-answer', prob: 0.2 },
   })
   assert.deepEqual(
-    teams.map(({ team, outcome }) => [team.answerId, outcome]),
+    teams.map(({ team, outcome, side }) => [
+      team.answerId,
+      outcome,
+      scores[side],
+    ]),
     [
-      ['home-answer', 'teamA'],
-      ['away-answer', 'teamB'],
+      ['home-answer', 'teamA', 0],
+      ['away-answer', 'teamB', 1],
     ]
   )
 })

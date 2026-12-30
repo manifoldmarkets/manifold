@@ -15,7 +15,6 @@ import { TbPlayerPauseFilled, TbPlayerPlayFilled } from 'react-icons/tb'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { formatJustTime } from 'client-common/lib/time'
 import { raceDisplayName, RaceSessionEvent } from 'common/race-weekends'
-import { getGameDisplayTeams } from 'common/sports-game-feed'
 import { formatFeedPrice } from 'common/sports-price'
 import { gameScoreLabel } from 'common/sports-scoreboard'
 import { ScheduleGame } from 'common/sports-schedule'
@@ -23,7 +22,13 @@ import { spotlightLabel } from 'common/sports-spotlight'
 import { onTabKeyDown } from 'web/components/layout/tabs'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { spotlightNeighbors } from './board-layout'
+import {
+  gameScore,
+  getGameDisplayTeams,
+  observedGameLabel,
+} from './game-feed-utils'
 import { TeamBadge } from './game-row'
+import { ScoreAge } from './score-freshness'
 import { SportNavIcon } from './sport-nav-icon'
 import styles from './sports-spotlight.module.css'
 
@@ -403,6 +408,15 @@ function moveCards(root: HTMLElement, direction: 1 | -1) {
 // are available, a selector opens that weekend, not necessarily the race.
 function eventLabel(item: SpotlightItem) {
   const label = spotlightLabel(item)
+  if (!('session' in item) && label.live)
+    return {
+      ...label,
+      live:
+        (!item.gameState || item.gameState === 'live') &&
+        !item.reportedFinal &&
+        !item.isResolved &&
+        !item.isCanceled,
+    }
   if ('session' in item && item.weekend.sessions.length > 1)
     return {
       ...label,
@@ -509,6 +523,24 @@ function SpotlightTab(props: {
   )
 }
 
+function LiveBadge() {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-bold uppercase leading-4 tracking-wide text-white">
+      <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-white" />
+      Live
+    </span>
+  )
+}
+
+function PreviewScore({ score }: { score: number }) {
+  return (
+    <span className="text-ink-1000 ml-auto shrink-0 text-lg font-bold tabular-nums leading-5">
+      <span className="sr-only">Score </span>
+      {score}
+    </span>
+  )
+}
+
 /** Only the selected scoreboard has live controls. A preview is one target. */
 function SpotlightPreview(props: {
   direction: 'previous' | 'next'
@@ -517,17 +549,19 @@ function SpotlightPreview(props: {
   controls: string
 }) {
   const { direction, item, onPick, controls } = props
-  const { family, league, title } = eventLabel(item)
+  const { family, league, title, live } = eventLabel(item)
   const previous = direction === 'previous'
   const Arrow = previous ? ChevronLeftIcon : ChevronRightIcon
   const teams = 'session' in item ? [] : getGameDisplayTeams(item)
+  const score = 'session' in item ? null : gameScore(item)
   return (
     <button
       type="button"
       aria-controls={controls}
       onClick={onPick}
       className={clsx(
-        '@container/preview focus-visible:ring-primary-500 group relative row-start-2 mt-10 min-w-0 self-start rounded-2xl text-left opacity-[0.84] saturate-50 hover:opacity-100 hover:saturate-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:saturate-100',
+        '@container/preview focus-visible:ring-primary-500 group relative row-start-2 mt-10 min-w-0 self-start rounded-2xl text-left hover:opacity-100 hover:saturate-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:saturate-100',
+        live ? 'opacity-95' : 'opacity-[0.84] saturate-50',
         'motion-safe:transition motion-safe:duration-200 motion-safe:hover:scale-[1.035] motion-safe:focus-visible:scale-[1.035]',
         previous ? 'col-start-1' : 'col-start-3'
       )}
@@ -558,6 +592,7 @@ function SpotlightPreview(props: {
           <span className="text-ink-700 flex items-center gap-1.5 text-xs font-semibold">
             <SportNavIcon sport={family} className="h-4 w-4 shrink-0" />
             <span className="truncate">{league}</span>
+            {live && <LiveBadge />}
             <span className="bg-canvas-0 text-ink-700 group-hover:bg-primary-600 group-focus-visible:bg-primary-600 ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-full shadow-sm group-hover:text-white group-focus-visible:text-white motion-safe:transition-colors">
               <Arrow className="h-4 w-4" aria-hidden />
             </span>
@@ -566,10 +601,10 @@ function SpotlightPreview(props: {
             <span className="text-ink-900 font-semibold">{title}</span>
           ) : (
             <span className="text-ink-800 group-hover:text-ink-1000 group-focus-visible:text-ink-1000 grid gap-3 text-sm font-semibold">
-              {teams.map(({ team }) => (
+              {teams.map(({ team, side }) => (
                 <span
                   key={team.answerId}
-                  className="flex min-w-0 items-center gap-2"
+                  className="@[14rem]/preview:gap-2 flex min-w-0 items-center gap-1.5"
                 >
                   <span aria-hidden className="@[13rem]/preview:block hidden">
                     <TeamBadge team={team} />
@@ -582,8 +617,13 @@ function SpotlightPreview(props: {
                   <span className="line-clamp-2 min-w-0 break-words leading-tight">
                     {team.name}
                   </span>
-                  <span className="ml-auto tabular-nums">
-                    {formatFeedPrice(team.prob)}
+                  <span className="@[16rem]/preview:flex-row @[16rem]/preview:items-center @[16rem]/preview:gap-2 ml-auto flex shrink-0 flex-col items-end text-right tabular-nums">
+                    {score && <PreviewScore score={score[side]} />}
+                    <span
+                      className={score ? 'text-ink-700 w-9 text-xs' : undefined}
+                    >
+                      {formatFeedPrice(team.prob)}
+                    </span>
                   </span>
                 </span>
               ))}
@@ -610,37 +650,37 @@ export function FixtureTime({ item }: { item: SpotlightItem }) {
   const { live } = eventLabel(item)
   const race = 'session' in item
   if (race && item.weekend.sessions.length > 1)
+    return <>{item.weekend.sessions.length} sessions</>
+  if (!race && live) {
+    const clock = observedGameLabel(item)
+    const hasClock = clock && clock !== 'In progress'
+    const hasScore = !!gameScore(item)
     return (
-      <>
-        {live && (
-          <span className="text-scarlet-600 font-semibold">Live · </span>
+      <span className="flex flex-wrap items-baseline justify-between gap-x-2 font-semibold">
+        {hasClock && <span>{clock}</span>}
+        {!hasScore && <span>Score unavailable</span>}
+        {(hasClock || hasScore) && (
+          <ScoreAge updatedTime={item.scoreUpdatedTime} />
         )}
-        {item.weekend.sessions.length} sessions
-      </>
+      </span>
     )
-  // A live clock belongs on the scoreboard with its freshness indicator.
+  }
   // Keep exceptions such as a postponement or a result being checked.
   const status =
     !race && item.gameState && item.gameState !== 'live'
       ? gameScoreLabel(item, (at) => dayjs(at).format('MMM D'))
       : null
-  const when =
-    status ??
-    (live
-      ? 'In progress'
-      : `${dayjs(item.startTime).format('ddd, MMM D')} · ${
-          !race && !item.kickoffKnown ? 'Closes ' : ''
-        }${formatJustTime(item.startTime).replace(':00', '')}`)
   return (
-    <span
-      className={clsx(
-        'tabular-nums',
-        live &&
-          (race || !item.gameState || item.gameState === 'live') &&
-          'text-scarlet-600 font-semibold'
-      )}
-    >
-      {when}
+    <span className="flex flex-wrap items-baseline justify-between gap-x-2 tabular-nums">
+      {status ??
+        (live
+          ? 'In progress'
+          : `${dayjs(item.startTime).format('ddd, MMM D')} · ${
+              !race && !item.kickoffKnown ? 'Closes ' : ''
+            }${formatJustTime(item.startTime).replace(':00', '')}`)}
+      {!race &&
+        (item.gameState === 'suspended' || item.gameState === 'settling') &&
+        gameScore(item) && <ScoreAge updatedTime={item.scoreUpdatedTime} />}
     </span>
   )
 }
@@ -648,8 +688,9 @@ export function FixtureTime({ item }: { item: SpotlightItem }) {
 /** The whole row selects a fixture. Only the scoreboard has trade buttons. */
 function FixtureSummary(props: { item: SpotlightItem; selected: boolean }) {
   const { item, selected } = props
-  const { family, league, title } = eventLabel(item)
+  const { family, league, title, live } = eventLabel(item)
   const race = 'session' in item
+  const score = race ? null : gameScore(item)
   return (
     <>
       {selected && (
@@ -661,6 +702,7 @@ function FixtureSummary(props: { item: SpotlightItem; selected: boolean }) {
       <span className="text-ink-600 mb-1 flex w-full items-center gap-1.5 text-xs">
         <SportNavIcon sport={family} className="h-3.5 w-3.5 shrink-0" />
         <span className="truncate font-semibold">{league}</span>
+        {live && <LiveBadge />}
         <span className="ml-auto text-right">
           <FixtureTime item={item} />
         </span>
@@ -670,7 +712,7 @@ function FixtureSummary(props: { item: SpotlightItem; selected: boolean }) {
       ) : (
         <span className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 text-sm tabular-nums">
           <span className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2">
-            {getGameDisplayTeams(item).map(({ team }) => (
+            {getGameDisplayTeams(item).map(({ team, side }) => (
               <span key={team.answerId} className="contents">
                 <span className="text-ink-900 flex min-w-0 items-center gap-2 font-medium">
                   <span
@@ -679,6 +721,7 @@ function FixtureSummary(props: { item: SpotlightItem; selected: boolean }) {
                     style={{ backgroundColor: team.color ?? undefined }}
                   />
                   <span className="truncate">{team.name}</span>
+                  {score && <PreviewScore score={score[side]} />}
                 </span>
                 <span className="text-ink-700 text-right text-xs font-semibold">
                   {formatFeedPrice(team.prob)}

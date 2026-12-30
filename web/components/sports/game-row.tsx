@@ -16,7 +16,7 @@ import {
   ScheduleTeam,
   teamDisplayName,
 } from 'common/sports-schedule'
-import { gameScoreLabel, scoreboardDetailLines } from 'common/sports-scoreboard'
+import { scoreboardDetailLines } from 'common/sports-scoreboard'
 import { formatFeedPrice } from 'common/sports-price'
 import { readableTextColor } from 'common/sports-team-colors'
 import { formatMoney, shortFormatNumber } from 'common/util/format'
@@ -36,7 +36,11 @@ import {
 } from './sports-market-badge'
 import { GameLeagueLink } from './league-link'
 import { SportHeroBackground } from './sport-hero-background'
-import { getGameDisplayTeams } from './game-feed-utils'
+import {
+  gameScore,
+  getGameDisplayTeams,
+  observedGameLabel,
+} from './game-feed-utils'
 import {
   backsOutcome,
   GameStake,
@@ -151,18 +155,6 @@ export function GameRow(props: GameRowProps) {
     <GameListRow {...props} />
   ) : (
     <GameCard {...props} />
-  )
-}
-
-/** The live or final score, once both sides have one. */
-function gameScore(game: ScheduleGame) {
-  return (
-    game.finalScore ??
-    (game.liveScore &&
-    game.liveScore.home != null &&
-    game.liveScore.away != null
-      ? { home: game.liveScore.home, away: game.liveScore.away }
-      : null)
   )
 }
 
@@ -665,14 +657,7 @@ function GameWhen(props: {
 
   let primary: ReactNode
   let secondary: ReactNode
-  const observed =
-    isSportsBdlEnabled() &&
-    (game.gameState ||
-      game.period != null ||
-      game.clock ||
-      game.liveScore?.minute)
-      ? gameScoreLabel(game, (at) => dayjs(at).format('MMM D'))
-      : null
+  const observed = observedGameLabel(game)
   if (observed) {
     primary = (
       <span
