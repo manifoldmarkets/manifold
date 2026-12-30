@@ -226,11 +226,6 @@ export function SportsPageTabs(props: {
         spotlight={
           sport === 'all' && view === 'schedule' && league === undefined
         }
-        closing={
-          view === 'schedule' && !feed.fullRaceHero && league !== 'f1'
-            ? { refs, league, href: tabHref('futures') }
-            : undefined
-        }
         // F1 picked under All sports shows the weekend as Motorsport does:
         // the next one, in full.
         fullRaceHero={feed.fullRaceHero || league === 'f1'}

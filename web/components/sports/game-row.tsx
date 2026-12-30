@@ -117,7 +117,7 @@ const gameAnchor = (game: Pick<ScheduleGame, 'id'>) => `game-${game.id}`
 type GameRowProps = {
   game: ScheduleGame
   variant?: 'card' | 'featured' | 'compact'
-  /** The wide scoreboard beside the manual fixture picker. */
+  /** The wide schedule scoreboard, with or without a fixture picker. */
   spotlight?: boolean
   showLeague?: boolean
   className?: string
@@ -394,10 +394,7 @@ function GameCard(props: GameRowProps) {
       <section
         id={gameAnchor(game)}
         className={clsx(
-          'scroll-mt-32 overflow-hidden rounded-2xl border',
-          spotlight
-            ? 'border-ink-200 bg-canvas-0'
-            : 'border-primary-200 bg-primary-50',
+          'border-ink-200 bg-canvas-0 scroll-mt-32 overflow-hidden rounded-2xl border',
           fill && 'flex flex-1 flex-col',
           className
         )}
@@ -412,14 +409,11 @@ function GameCard(props: GameRowProps) {
                 fill && 'flex-1'
               )}
             >
-              {spotlight ? (
-                <MatchBackground
-                  left={displayTeams[0].team}
-                  right={displayTeams[1].team}
-                />
-              ) : (
-                <SportHeroBackground sport={game.sport} scoreboard />
-              )}
+              <SportHeroBackground
+                game={game}
+                left={displayTeams[0].team}
+                right={displayTeams[1].team}
+              />
               <div className="flex items-center gap-2 px-4 py-2 sm:px-5">
                 <div className="@container flex min-w-[1rem] flex-1 items-center gap-2">
                   <SportsMarketBadge market={game} />
@@ -530,14 +524,13 @@ function GameCard(props: GameRowProps) {
                         label={`Bet on ${team.name}`}
                         onClick={() => onBet(outcome)}
                         className={clsx(
-                          'row-start-3 max-w-full justify-self-center shadow-sm',
+                          'ring-ink-900/5 row-start-3 max-w-full justify-self-center shadow-sm ring-1',
                           !held &&
                             '!bg-canvas-0 hover:!bg-teal-500 hover:!text-white',
                           game.draw
                             ? '@[22rem]/scoreboard:!w-24 !w-20'
                             : '!w-24',
-                          spotlight &&
-                            '@[28rem]/scoreboard:!w-36 ring-ink-900/5 ring-1',
+                          spotlight && '@[28rem]/scoreboard:!w-36',
                           index === 0 ? 'col-start-1' : 'col-start-2'
                         )}
                       />
@@ -1287,45 +1280,6 @@ function FinishedPrice(props: { prob: number; className?: string }) {
     >
       {formatFeedPrice(props.prob)}
     </span>
-  )
-}
-
-/** Team colors follow the scoreboard order, including three-way markets.
- * Keep colors on decorative layers so text uses the normal theme tokens. */
-function MatchBackground({
-  left,
-  right,
-}: {
-  left: ScheduleTeam
-  right: ScheduleTeam
-}) {
-  return (
-    <div
-      aria-hidden
-      className="pointer-events-none absolute inset-0 -z-10 overflow-hidden"
-    >
-      {[left, right].map((team, i) => (
-        <div
-          key={team.answerId}
-          className={clsx(
-            'text-primary-500 absolute inset-y-0 w-1/2 overflow-hidden',
-            i ? 'right-0 -scale-x-100' : 'left-0'
-          )}
-          style={{ color: team.color ?? undefined }}
-        >
-          <div className="absolute inset-0 bg-gradient-to-r from-current to-transparent opacity-[0.14]" />
-          <svg
-            viewBox="0 0 360 264"
-            preserveAspectRatio="none"
-            className="absolute inset-0 h-full w-full opacity-[0.12]"
-            fill="none"
-            stroke="currentColor"
-          >
-            <path d="M-5 67H52a65 65 0 0 1 0 130H-5M-5 94H48a38 38 0 0 1 0 76H-5M-5 4C175 14 175 250 -5 260" />
-          </svg>
-        </div>
-      ))}
-    </div>
   )
 }
 

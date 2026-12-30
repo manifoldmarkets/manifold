@@ -264,7 +264,7 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
       )}
       <div
         className={clsx(
-          'grid min-w-0 flex-1',
+          'grid min-w-0 grow',
           showPicker && 'col-start-1 row-start-1',
           phone && carousel && 'items-start overflow-hidden'
         )}

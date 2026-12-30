@@ -1,7 +1,7 @@
 import { ArrowDownIcon, ArrowUpIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
 import dayjs from 'dayjs'
-import { ComponentProps, ReactNode, useEffect, useId, useState } from 'react'
+import { ReactNode, useEffect, useId, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   raceHeart,
@@ -28,7 +28,6 @@ import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { BoardGrid } from './board-grid'
 import { highlightLayout, TileKind } from './board-layout'
-import { ClosingMarkets } from './closing-markets'
 import type { EsportsChoice } from './esports-switch'
 import { FeedFilter, GameFeedTools } from './game-feed-tools'
 import { SearchAllMarkets } from './sports-market-sections'
@@ -96,8 +95,6 @@ export function GameFeed(props: {
    * each of the three busiest sports (the All sports page).
    */
   spotlight?: boolean
-  /** Existing non-game markets on this schedule, with a link to Futures. */
-  closing?: Omit<ComponentProps<typeof ClosingMarkets>, 'dateFilters'>
   /** Under the featured card while no filter is on: F1's title fight. */
   belowFeatured?: ReactNode
   /** Shown when there is nothing live or upcoming. */
@@ -273,7 +270,8 @@ export function GameFeed(props: {
   const dayPrefix = useId()
   const listedDays = days.filter((day) => day.listed.length > 0)
   const allDays = groupScheduleDays(everything)
-  const layout = highlightLayout(width, featuredItems.length, allDays.length)
+  const layout = highlightLayout(width, featuredItems.length)
+  const wideSchedule = layout.wide && props.navigationView === 'schedule'
   // A day picked from a shared link that isn't loaded yet keeps its chip.
   const dayChoices = allDays.map((day) => ({ key: day.key, label: day.label }))
   if (date !== 'all' && !dayChoices.some((day) => day.key === date))
@@ -399,7 +397,7 @@ export function GameFeed(props: {
       <GameRow
         key={item.id}
         variant="featured"
-        spotlight={layout.showPicker}
+        spotlight={wideSchedule}
         game={item}
         showLeague={showLeague}
         liked={likes.liked.has(item.id)}
@@ -519,10 +517,7 @@ export function GameFeed(props: {
           )}
         </div>
         {featured && (
-          <div
-            ref={elemRef}
-            className="grid min-w-0 auto-cols-fr grid-flow-col gap-3"
-          >
+          <div ref={elemRef} className="min-w-0">
             {spotlight ? (
               <SportsSpotlight
                 items={featuredItems}
@@ -530,38 +525,7 @@ export function GameFeed(props: {
                 renderHero={(item) => renderHero(item, true)}
               />
             ) : (
-              renderHero(featured, !!props.closing)
-            )}
-            {layout.markets === 'beside' && props.closing && (
-              <ClosingMarkets
-                {...props.closing}
-                dateFilters={
-                  <section className="border-ink-200 bg-canvas-0 flex min-w-0 flex-col rounded-xl border">
-                    <h2 className="text-ink-900 px-4 pt-3 text-sm font-semibold">
-                      Filter by date
-                    </h2>
-                    <div className="divide-ink-100 grid flex-1 divide-y">
-                      {allDays.slice(0, 4).map((day) => (
-                        <button
-                          key={day.key}
-                          type="button"
-                          onClick={() => setBoard({ day: day.key })}
-                          className="hover:bg-canvas-50 text-primary-700 flex items-center justify-between gap-2 px-4 py-3 text-sm font-medium"
-                        >
-                          {day.label}, {dayjs(day.key).format('MMM D')}
-                          <span className="text-ink-600 text-xs">
-                            {countNoun(
-                              day.items.length,
-                              sectionNoun(day.items)
-                            )}
-                            {hasMore && ' loaded'}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                }
-              />
+              renderHero(featured)
             )}
           </div>
         )}
@@ -632,12 +596,9 @@ export function GameFeed(props: {
             {renderItems(live)}
           </Col>
         )}
-        {featured && layout.markets === 'below' && props.closing && (
-          <ClosingMarkets {...props.closing} />
-        )}
         {listedDays.map((day, index) => (
           <Col key={day.key} className="gap-2">
-            {layout.showPicker && featured && listedDays.length > 1 ? (
+            {wideSchedule && featured && listedDays.length > 1 ? (
               <div className="flex items-center gap-2 px-1">
                 <h2
                   id={dayPrefix + day.key}
