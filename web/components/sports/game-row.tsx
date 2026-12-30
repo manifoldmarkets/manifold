@@ -275,7 +275,11 @@ function GameCard(props: GameRowProps) {
   const gameLink = (
     <Link
       href={gamePath(game)}
-      aria-label={`Open ${matchupLabel} game page`}
+      aria-label={
+        spotlight
+          ? `Open game for ${matchupLabel}`
+          : `Open ${matchupLabel} game page`
+      }
       title="Game page"
       className={clsx(
         gameControlClassName,

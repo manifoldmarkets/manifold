@@ -341,6 +341,21 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
           )}
         </div>
       )}
+      {/* Keep both browsing controls together before the scoreboard's actions. */}
+      {cards &&
+        neighbors &&
+        (['previous', 'next'] as const).map((direction) => {
+          const index = neighbors[direction]
+          return (
+            <SpotlightPreview
+              key={direction}
+              direction={direction}
+              item={items[index]}
+              onPick={() => pick(index)}
+              controls={panelId(index)}
+            />
+          )
+        })}
       <div
         data-spotlight-center
         className={clsx(
@@ -373,20 +388,6 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
           </SpotlightSlide>
         ))}
       </div>
-      {cards &&
-        neighbors &&
-        (['previous', 'next'] as const).map((direction) => {
-          const index = neighbors[direction]
-          return (
-            <SpotlightPreview
-              key={direction}
-              direction={direction}
-              item={items[index]}
-              onPick={() => pick(index)}
-              controls={panelId(index)}
-            />
-          )
-        })}
     </div>
   )
 }
@@ -440,7 +441,11 @@ function moveCards(root: HTMLElement, direction: 1 | -1) {
 function eventLabel(item: SpotlightItem) {
   const label = spotlightLabel(item)
   if ('session' in item && item.weekend.sessions.length > 1)
-    return { ...label, title: raceDisplayName(item.weekend.name), live: false }
+    return {
+      ...label,
+      title: raceDisplayName(item.weekend.name),
+      live: item.weekend.sessions.some((session) => session.status === 'live'),
+    }
   return label
 }
 
@@ -460,13 +465,16 @@ function SpotlightTab(props: {
 }) {
   const { item, selected, progress, list, cards } = props
   const { family, league, title, live } = eventLabel(item)
+  const name = cards
+    ? `${league} · ${title}${live ? ' · Live' : ''}`
+    : undefined
   return (
     <button
       type="button"
       role="tab"
       data-spotlight-tab
-      title={cards ? `${league} · ${title}` : undefined}
-      aria-label={cards ? `${league} · ${title}` : undefined}
+      title={name}
+      aria-label={name}
       ref={props.tabRef}
       id={props.id}
       aria-selected={selected}
@@ -639,7 +647,14 @@ function FixtureTime({ item }: { item: SpotlightItem }) {
   const { live } = eventLabel(item)
   const race = 'session' in item
   if (race && item.weekend.sessions.length > 1)
-    return <>{item.weekend.sessions.length} sessions</>
+    return (
+      <>
+        {live && (
+          <span className="text-scarlet-600 font-semibold">Live · </span>
+        )}
+        {item.weekend.sessions.length} sessions
+      </>
+    )
   // A live clock belongs on the scoreboard with its freshness indicator.
   // Keep exceptions such as a postponement or a result being checked.
   const status =

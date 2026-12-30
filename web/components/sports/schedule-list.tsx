@@ -619,9 +619,6 @@ export function GameFeed(props: {
                       <button
                         key={target.key}
                         type="button"
-                        aria-label={`Jump to ${dayjs(target.key).format(
-                          'dddd, MMM D'
-                        )}`}
                         onClick={() => {
                           const el = document.getElementById(
                             dayPrefix + target.key
@@ -631,6 +628,7 @@ export function GameFeed(props: {
                         }}
                         className="hover:bg-primary-50 text-primary-700 flex min-h-[32px] items-center gap-1 rounded-lg px-2 text-xs font-semibold"
                       >
+                        <span className="sr-only">Jump to </span>
                         {dayjs(target.key).format('ddd, MMM D')}
                         <Icon aria-hidden className="h-3.5 w-3.5" />
                       </button>
