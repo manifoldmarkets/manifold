@@ -97,7 +97,8 @@ export function CommentInput(props: {
     setIsSubmitting(true)
     if (!user) {
       track('sign in to comment')
-      await firebaseLogin()
+      // Rejects when they close the sign-in window, or it is blocked.
+      await firebaseLogin().catch((e) => console.error(e))
       setIsSubmitting(false)
       return
     }
