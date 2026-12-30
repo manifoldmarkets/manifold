@@ -7,8 +7,7 @@ import { Tooltip } from '../widgets/tooltip'
 // The ticker as the /perps hub prints it: bold blue monospace at the size of
 // the text it sits in, no chip. In front of a title it reads as the first
 // word of the line; on the market page it is also the explainer's trigger.
-export const PERP_TICKER_CLASS =
-  'text-primary-600 dark:text-primary-400 font-mono font-bold'
+export const PERP_TICKER_CLASS = 'text-primary-600 font-mono font-bold'
 
 // "Badge" is historical — this is a plain label now — but every list and
 // card that puts a ticker in front of a perp's question goes through here.

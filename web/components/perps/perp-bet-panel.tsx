@@ -674,7 +674,7 @@ export const PerpBetPanel = (props: {
           className={clsx(
             'rounded-md px-3 py-2 text-xs',
             exceedsCapacity
-              ? 'bg-scarlet-100 text-scarlet-700 dark:bg-scarlet-900/30 dark:text-scarlet-300'
+              ? 'bg-scarlet-100 text-scarlet-700'
               : 'bg-canvas-100 text-ink-600'
           )}
         >
