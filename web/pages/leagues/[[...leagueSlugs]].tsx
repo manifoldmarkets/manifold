@@ -457,6 +457,10 @@ function UserLeagueStatus(props: {
     DIVISION_CARD_STYLES[division] ?? DIVISION_CARD_STYLES[1]
 
   const getZone = () => {
+    // Bronze needs 100 mana earned to promote, whatever the rank. Same rule as
+    // getDivisionChange, which decides the real promotions.
+    if (division === 1 && mana_earned < 100)
+      return { label: `Remaining in ${currentDivision}`, color: 'text-ink-500' }
     if (rank <= doublePromotion && nextNextDivision)
       return {
         label: `Promoting to ${nextNextDivision}`,
