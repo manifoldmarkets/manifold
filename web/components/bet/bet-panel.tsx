@@ -96,6 +96,11 @@ import { TradePanelLayout } from './trade-panel-layout'
 
 const WAIT_TO_DISMISS = 3000
 export type BinaryOutcomes = 'YES' | 'NO' | undefined
+export type TicketDraft = {
+  outcome?: BinaryOutcomes
+  betType?: 'Market' | 'Limit'
+  amount?: number
+}
 type BuyPanelProps = {
   contract: MarketContract
   multiProps?: MultiBetProps
@@ -123,6 +128,8 @@ type BuyPanelProps = {
   className?: string
   /** Keep the trade ticket compact and put orders in a separate view. */
   compact?: boolean
+  /** The panel starts from what is in here, and keeps it up to date. */
+  draftRef?: React.MutableRefObject<TicketDraft>
 }
 
 export function BuyPanel(
@@ -284,6 +291,7 @@ export const BuyPanelBody = (
     outcomeControl,
     cancelDismissTimerRef,
     compact = false,
+    draftRef,
   } = props
 
   // Dialogs remember whether the book was left open, on the account.
@@ -358,7 +366,9 @@ export const BuyPanelBody = (
       ? 'small'
       : undefined
 
-  const initialBetAmount = isCashContract
+  const initialBetAmount = draftRef?.current.amount
+    ? draftRef.current.amount
+    : isCashContract
     ? 1
     : quickAddButtonSize === 'small'
     ? 10
@@ -492,8 +502,15 @@ export const BuyPanelBody = (
   }, [updatedBet, submittedBet])
 
   const [betTypeSetting, setBetTypeSetting] = useState<'Market' | 'Limit'>(
-    'Market'
+    draftRef?.current.betType ?? 'Market'
   )
+  useEffect(() => {
+    if (!draftRef) return
+    draftRef.current.outcome = outcome
+    draftRef.current.betType = betTypeSetting
+    // A limit order has its own amount: see onAmountChange below.
+    if (betTypeSetting === 'Market') draftRef.current.amount = betAmount
+  }, [outcome, betTypeSetting, betAmount])
 
   // State for prefilled limit order from order book click
   const [prefillLimitOrder, setPrefillLimitOrder] = useState<{
@@ -1184,6 +1201,10 @@ export const BuyPanelBody = (
               initialProb={matchingPrefillOrder?.limitProb}
               expiration={matchingPrefillOrder ? 1 : undefined}
               prefillTimestamp={matchingPrefillOrder?.timestamp}
+              onAmountChange={(amount) => {
+                if (draftRef) draftRef.current.amount = amount
+              }}
+              inputRef={inputRef}
             />
           </>
         )}
