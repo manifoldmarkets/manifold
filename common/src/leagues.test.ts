@@ -3,6 +3,10 @@ import { noFees } from './fees'
 import {
   excludeSelfTrades,
   FIRST_SEASON_WITH_PERP_PROFIT,
+  getApproximateSeasonDates,
+  getSeasonCountdownEnd,
+  getSeasonMonth,
+  LEAGUES_START,
   seasonCountsPerpProfit,
 } from './leagues'
 
@@ -14,6 +18,39 @@ describe('seasonCountsPerpProfit', () => {
     )
     expect(seasonCountsPerpProfit(FIRST_SEASON_WITH_PERP_PROFIT)).toBe(true)
     expect(seasonCountsPerpProfit(FIRST_SEASON_WITH_PERP_PROFIT + 1)).toBe(true)
+  })
+})
+
+// Also run with TZ set to other zones: the answers must not change.
+describe('season dates', () => {
+  it('turn over at midnight Pacific on the first, in summer and winter', () => {
+    const pacific = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      dateStyle: 'short',
+      timeStyle: 'short',
+    })
+    for (let season = 1; season <= 120; season++) {
+      const month = 5 + season // the month after the season's
+      const monthOfYear = ((month - 1) % 12) + 1
+      const year = 23 + Math.floor((month - 1) / 12)
+      const end = getSeasonCountdownEnd(season)
+      expect(pacific.format(end)).toBe(`${monthOfYear}/1/${year}, 12:00 AM`)
+      expect(getApproximateSeasonDates(season + 1).start).toEqual(end)
+      expect(pacific.format(getApproximateSeasonDates(season).approxEnd)).toBe(
+        `${monthOfYear}/2/${year}, 12:00 AM`
+      )
+    }
+  })
+
+  it('start with the first season', () => {
+    expect(getApproximateSeasonDates(1).start).toEqual(LEAGUES_START)
+  })
+
+  it('name the month the season is played in', () => {
+    expect(getSeasonMonth(1)).toBe('May')
+    expect(getSeasonMonth(43)).toBe('November')
+    expect(getSeasonMonth(44)).toBe('December')
+    expect(getSeasonMonth(45)).toBe('January')
   })
 })
 
