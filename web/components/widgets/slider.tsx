@@ -7,7 +7,7 @@ export const sliderColors = {
   green: ['bg-teal-400', 'focus:outline-teal-600/30 bg-teal-600'],
   'light-green': [
     'bg-emerald-200/50 dark:bg-emerald-800/50',
-    'focus:outline-emerald-200/20 bg-emerald-200 dark:bg-teal-200',
+    'focus:outline-emerald-200/20 bg-emerald-200 dark:bg-teal-400',
   ],
   red: ['bg-scarlet-400', 'focus:outline-scarlet-600/30 bg-scarlet-600'],
   indigo: ['bg-primary-300', 'focus:outline-primary-500/30 bg-primary-500'],
