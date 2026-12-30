@@ -147,7 +147,11 @@ export const ManaEarnedBreakdown = (props: {
 
         {contracts && contracts.length > 0 && (
           <Row className="items-center gap-2">
-            <ShortToggle on={showHighestFirst} setOn={setShowHighestFirst} />
+            <ShortToggle
+              on={showHighestFirst}
+              setOn={setShowHighestFirst}
+              ariaLabel="Highest first"
+            />
             <span className="text-ink-600 text-sm">Highest first</span>
           </Row>
         )}
