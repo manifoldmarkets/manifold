@@ -42,13 +42,64 @@ function getResolveButtonColor(outcome: resolution | undefined) {
 
 function getResolveButtonLabel(
   outcome: resolution | undefined,
-  prob: number | undefined
+  prob: number | undefined,
+  marketProb: number
 ) {
   return outcome === 'CANCEL'
     ? 'N/A'
     : outcome === 'MKT'
-    ? `${prob ?? ''}%`
+    ? prob === undefined
+      ? `current market price (${formatMarketPrice(marketProb)})`
+      : `${prob}%`
     : outcome ?? ''
+}
+
+const formatMarketPrice = (marketProb: number) =>
+  `${(marketProb * 100).toFixed(1)}%`
+
+// Without a number the server pays out at the market's price when it resolves,
+// so an empty box is a choice of its own, and says so.
+function PartialPercentPicker(props: {
+  prob: number | undefined
+  setProb: (prob: number | undefined) => void
+  marketProb: number
+}) {
+  const { prob, setProb, marketProb } = props
+  const usesMarketPrice = prob === undefined
+  return (
+    <Col className="gap-2">
+      <Row className="flex-wrap items-center gap-2">
+        <ProbabilityInput
+          prob={prob}
+          onChange={setProb}
+          placeholder={(marketProb * 100).toFixed(1)}
+          className="!h-11 w-28"
+          ariaLabel="Percent to resolve to. Leave empty for the current market price"
+        />
+        <Button
+          size="sm"
+          color="gray-outline"
+          disabled={usesMarketPrice}
+          onClick={() => setProb(undefined)}
+        >
+          Use current market price
+        </Button>
+      </Row>
+      <div className={usesMarketPrice ? 'text-ink-900' : 'text-ink-500'}>
+        {usesMarketPrice
+          ? `Resolves to exactly the market price at the moment you resolve, now ${formatMarketPrice(
+              marketProb
+            )}. Or enter a percent.`
+          : `Leave empty to resolve to exactly the current market price (${formatMarketPrice(
+              marketProb
+            )}).`}
+      </div>
+      <div className="text-ink-500">
+        Yes holders get this percent of the winnings and No holders get the
+        rest.
+      </div>
+    </Col>
+  )
 }
 
 export function ResolutionPanel(props: {
@@ -61,12 +112,10 @@ export function ResolutionPanel(props: {
 
   const [outcome, setOutcome] = useState<resolution | undefined>()
 
+  const marketProb = getProbability(contract)
   const [prob, setProb] = useState<number | undefined>(
-    Math.round(getProbability(contract) * 100)
+    Math.round(marketProb * 100)
   )
-
-  // Without a percent the market would pay out at its current one.
-  const isUnfinished = !outcome || (outcome === 'MKT' && prob === undefined)
 
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -148,18 +197,12 @@ export function ResolutionPanel(props: {
             </>
           ) : outcome === 'MKT' ? (
             <Col className="gap-2">
-              <Col className=" gap-2">
-                <span>Pay out at this probability:</span>{' '}
-                <ProbabilityInput
-                  prob={prob}
-                  onChange={setProb}
-                  className="!h-11 w-28"
-                />
-              </Col>
-              <div className="text-ink-500">
-                Yes holders get this percent of the winnings and No holders get
-                the rest.
-              </div>
+              <span>Pay out at this probability:</span>
+              <PartialPercentPicker
+                prob={prob}
+                setProb={setProb}
+                marketProb={marketProb}
+              />
             </Col>
           ) : (
             <ResolutionExplainer />
@@ -169,9 +212,9 @@ export function ResolutionPanel(props: {
           <ResolveConfirmationButton
             size="xl"
             color={getResolveButtonColor(outcome)}
-            label={getResolveButtonLabel(outcome, prob)}
+            label={getResolveButtonLabel(outcome, prob, marketProb)}
             marketTitle={contract.question}
-            disabled={isUnfinished}
+            disabled={!outcome}
             onResolve={resolve}
             isSubmitting={isSubmitting}
           />
@@ -179,11 +222,11 @@ export function ResolutionPanel(props: {
         {inModal && (
           <Button
             color={getResolveButtonColor(outcome)}
-            disabled={isUnfinished || isSubmitting}
+            disabled={!outcome || isSubmitting}
             loading={isSubmitting}
             onClick={resolve}
           >
-            Resolve to {getResolveButtonLabel(outcome, prob)}
+            Resolve to {getResolveButtonLabel(outcome, prob, marketProb)}
           </Button>
         )}
       </Row>
@@ -267,8 +310,9 @@ export function MiniResolutionPanel(props: {
     }
   }
 
+  const marketProb = getAnswerProbability(contract, answer.id)
   const [prob, setProb] = useState<number | undefined>(
-    Math.round(getAnswerProbability(contract, answer.id) * 100)
+    Math.round(marketProb * 100)
   )
 
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -364,7 +408,7 @@ export function MiniResolutionPanel(props: {
       <ResolveConfirmationButton
         size="sm"
         color={getResolveButtonColor(outcome)}
-        label={getResolveButtonLabel(outcome, prob)}
+        label={getResolveButtonLabel(outcome, prob, marketProb)}
         marketTitle={`${contract.question} - ${answer.text}`}
         disabled={!outcome}
         onResolve={resolve}

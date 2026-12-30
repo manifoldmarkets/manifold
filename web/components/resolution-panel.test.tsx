@@ -1,4 +1,5 @@
-// Resolving to a percent needs one. From web/:
+// Resolving to a percent, or to the market's own price when the box is empty.
+// From web/:
 //   node -r ./test-register.cjs --test components/resolution-panel.test.tsx
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
@@ -20,12 +21,14 @@ let page: ReturnType<typeof openPage>
 let choose: (outcome: string) => void
 // The row with the percent and the Resolve button, as last drawn.
 let row: React.ReactNode
+let sent: Props[]
 let ResolutionPanel: typeof import('./resolution-panel').ResolutionPanel
 
 beforeEach(async () => {
   await import('./resolution-panel')
   page = openPage()
   const nothing = () => null
+  sent = []
   standIn({
     'web/components/bet/yes-no-selector': {
       YesNoCancelSelector: (props: Props) => {
@@ -41,6 +44,10 @@ beforeEach(async () => {
     },
     'web/components/layout/col': { Col: nothing },
     'web/components/layout/spacer': { Spacer: nothing },
+    'web/lib/api/api': {
+      APIError: class extends Error {},
+      api: async (_path: string, props: Props) => void sent.push(props),
+    },
     'web/hooks/use-user': { useUser: () => null },
   })
   reload(PANEL)
@@ -60,22 +67,39 @@ const elements = (nodes: React.ReactNode): React.ReactElement<Props>[] =>
       ? [node, ...elements(node.props.children)]
       : []
   )
-const having = (name: string) =>
-  elements(row).find((e) => name in e.props)?.props ??
-  assert.fail(name + ' is not on screen')
-const canResolve = () => !having('disabled').disabled
-const type = (percent?: number) =>
-  settled(() => having('prob').onChange(percent))
+const PRICE = 'current market price (43.0%)'
 
 const contract: any = {
+  id: 'market',
   mechanism: 'cpmm-1',
   outcomeType: 'BINARY',
-  pool: { YES: 100, NO: 100 },
+  pool: { YES: 57, NO: 43 },
   p: 0.5,
 }
 
+const buttonIn = (inModal: boolean) => {
+  const button = elements(row).find((e) =>
+    inModal ? 'loading' in e.props : 'onResolve' in e.props
+  )
+  const props = button?.props ?? assert.fail('no Resolve button')
+  return {
+    disabled: !!props.disabled,
+    label: inModal
+      ? React.Children.toArray(props.children).join('')
+      : `Resolve to ${props.label}`,
+    press: () => settled(inModal ? props.onClick : props.onResolve),
+  }
+}
+const type = (percent?: number) =>
+  settled(() =>
+    (
+      elements(row).find((e) => 'setProb' in e.props) ??
+      assert.fail('no percent box')
+    ).props.setProb(percent)
+  )
+
 for (const inModal of [false, true]) {
-  test(`a percent is needed, ${
+  test(`an empty box is the market price, ${
     inModal ? 'in a window' : 'on the page'
   }`, async () => {
     await mountComponent(() => (
@@ -85,20 +109,22 @@ for (const inModal of [false, true]) {
         onClose={() => {}}
       />
     ))
-    assert.equal(canResolve(), false)
+    assert.equal(buttonIn(inModal).disabled, true)
 
     await settled(() => choose('MKT'))
-    assert.equal(canResolve(), true)
-    await type(undefined)
-    assert.equal(canResolve(), false)
-    await type(0)
-    assert.equal(canResolve(), true)
+    assert.equal(buttonIn(inModal).label, 'Resolve to 43%')
 
-    // The others don't use it.
     await type(undefined)
-    for (const outcome of ['YES', 'NO', 'CANCEL']) {
-      await settled(() => choose(outcome))
-      assert.equal(canResolve(), true)
-    }
+    assert.equal(buttonIn(inModal).disabled, false)
+    assert.equal(buttonIn(inModal).label, `Resolve to ${PRICE}`)
+    await buttonIn(inModal).press()
+    assert.equal(sent.at(-1)?.outcome, 'MKT')
+    assert.equal(sent.at(-1)?.probabilityInt, undefined)
+
+    // 0 is a percent, not an empty box.
+    await type(0)
+    assert.equal(buttonIn(inModal).label, 'Resolve to 0%')
+    await buttonIn(inModal).press()
+    assert.equal(sent.at(-1)?.probabilityInt, 0)
   })
 }
