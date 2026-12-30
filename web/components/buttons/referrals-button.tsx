@@ -19,6 +19,7 @@ import { CASH_COLOR } from '../portfolio/portfolio-graph'
 import { Subtitle } from '../widgets/subtitle'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { referralQuery } from 'common/util/share'
+import { maybePluralize } from 'common/util/format'
 
 export const useReferralCount = (user: User) => {
   const [referralCount, setReferralCount] = useState(0)
@@ -95,7 +96,7 @@ export function Referrals(props: { user: User }) {
         {referredUsers && referredUsers.length > 0
           ? referredUsers.length
           : ''}{' '}
-        referrals
+        {maybePluralize('referral', referredUsers?.length ?? 0)}
       </Subtitle>
 
       <Col className="max-h-60 gap-2 overflow-y-scroll">

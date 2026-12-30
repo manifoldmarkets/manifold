@@ -54,6 +54,7 @@ import { Linkify } from '../widgets/linkify'
 import { StackedUserNames } from '../widgets/user-link'
 import { TrophySvg } from '../shop/trophy-svg'
 import { isAprilFools } from 'common/util/time'
+import { maybePluralize } from 'common/util/format'
 import { MOD_ACTION_TEXT_CLASS } from '../moderation/mod-action'
 
 export type UserHovercardProps = {
@@ -235,7 +236,7 @@ const FetchUserHovercardContent = forwardRef(
                 <span className="font-semibold">
                   {followerIds?.length ?? ''}
                 </span>{' '}
-                Followers
+                {maybePluralize('Follower', followerIds?.length ?? 0)}
               </div>
             </Row>
 

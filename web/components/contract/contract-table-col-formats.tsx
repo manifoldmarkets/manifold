@@ -13,7 +13,7 @@ import {
   getTierIndexFromLiquidity,
   getTierIndexFromLiquidityAndAnswers,
 } from 'common/src/tier'
-import { formatWithToken } from 'common/util/format'
+import { formatWithToken, maybePluralize } from 'common/util/format'
 import { BsDroplet, BsDropletFill, BsDropletHalf } from 'react-icons/bs'
 import clsx from 'clsx'
 
@@ -32,9 +32,10 @@ const TradersColumnComponent = (props: { contract: Contract }) => {
     </div>
   ) : (
     <Tooltip
-      text={`${contract.uniqueBettorCount} unique traders ${
-        hasMetric ? '(including you)' : ''
-      }`}
+      text={`${uniqueBettorCount} unique ${maybePluralize(
+        'trader',
+        uniqueBettorCount
+      )} ${hasMetric ? '(including you)' : ''}`}
     >
       <div className="text-ink-700 ml-1 h-min align-top">
         <Row className="align-left text-ink-700 h-full shrink-0 items-center justify-start gap-0.5">

@@ -1,6 +1,7 @@
 import { XIcon } from '@heroicons/react/outline'
 import { getPerpTicker } from 'common/perps/ticker'
 import { User } from 'common/user'
+import { maybePluralize } from 'common/util/format'
 import Link from 'next/link'
 import { memo, useEffect, useState } from 'react'
 import { TextButton } from 'web/components/buttons/text-button'
@@ -54,7 +55,8 @@ export const UserLikedContractsButton = memo(
           )}
           className={className}
         >
-          <span className="font-semibold">{likedContentCount}</span> Likes
+          <span className="font-semibold">{likedContentCount}</span>{' '}
+          {maybePluralize('Like', likedContentCount)}
         </TextButton>
         <Modal open={isOpen} setOpen={setIsOpen} size={'lg'}>
           <Col className="bg-canvas-0 rounded p-6">
