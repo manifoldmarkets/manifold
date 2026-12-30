@@ -1,3 +1,4 @@
+import { JSONContent } from '@tiptap/core'
 import { Notification } from 'common/notification'
 
 import { getContract, getPrivateUser, getUser } from 'shared/utils'
@@ -12,6 +13,11 @@ import { richTextToString } from 'common/util/parse'
 import { getCommentSafe } from 'shared/supabase/contract-comments'
 import { insertNotificationToSupabase } from 'shared/supabase/notifications'
 import { getPost } from 'shared/supabase/posts'
+
+// Cut by whole characters: Postgres refuses a notification that ends in half
+// an emoji.
+const getPreview = (content: JSONContent) =>
+  [...richTextToString(content)].slice(0, 200).join('')
 
 export const createLikeNotification = async (
   reaction: Reaction,
@@ -52,7 +58,7 @@ export const createLikeNotification = async (
       sourceUserName: user.name,
       sourceUserUsername: user.username,
       sourceUserAvatarUrl: user.avatarUrl,
-      sourceText: richTextToString(comment.content).slice(0, 200),
+      sourceText: getPreview(comment.content),
       sourceSlug: `post/${post.slug}#${comment.id}`,
       sourceTitle: post.title,
     }
@@ -79,7 +85,7 @@ export const createLikeNotification = async (
       sourceUserName: user.name,
       sourceUserUsername: user.username,
       sourceUserAvatarUrl: user.avatarUrl,
-      sourceText: richTextToString(post.content).slice(0, 200),
+      sourceText: getPreview(post.content),
       sourceSlug: `post/${post.slug}`,
       sourceTitle: post.title,
     }
