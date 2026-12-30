@@ -89,9 +89,14 @@ export default function ContractPage(props: MaybeAuthedContractParams) {
 }
 
 function NonPrivateContractPage(props: { contractParams: ContractParams }) {
-  const { contract, pointsString, ogCardProps } = props.contractParams
+  const { contract, pointsString, isMissingPoints, ogCardProps } =
+    props.contractParams
 
-  const points = pointsString ? base64toPoints(pointsString) : []
+  const points = isMissingPoints
+    ? null
+    : pointsString
+    ? base64toPoints(pointsString)
+    : []
 
   const inIframe = useIsIframe()
   if (!contract) {

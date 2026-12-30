@@ -5,7 +5,7 @@ import { assertUnreachable } from 'common/util/types'
 import * as compression from 'compression'
 import * as cors from 'cors'
 import * as express from 'express'
-import { ErrorRequestHandler, RequestHandler } from 'express'
+import { ErrorRequestHandler, RequestHandler, Response } from 'express'
 import { hrtime } from 'node:process'
 import { withMonitoringContext } from 'shared/monitoring/context'
 import { log, metrics } from 'shared/utils'
@@ -98,13 +98,32 @@ const RETRYABLE_PG_ERROR_CODES = new Set([
 const isRetryablePgError = (error: any) =>
   typeof error?.code === 'string' && RETRYABLE_PG_ERROR_CODES.has(error.code)
 
+// The longest a server error may be reused, whatever the route's policy says.
+const MAX_SERVER_ERROR_CACHE_SECONDS = 60
+
 // Routes add their public cache policy before the handler runs, so an error
-// response carries it too unless it is replaced. A 401 or 403 depends on the
-// caller's credentials, which the policy doesn't key on. A 429 or a server error
-// is about this moment: kept by the CDN under a policy of a day, one slow query
-// is everyone's answer for a day.
-const mustNotBeCached = (status: number) =>
-  status === 401 || status === 403 || status === 429 || status >= 500
+// response carries it too unless it is replaced.
+const setErrorCachePolicy = (res: Response, status: number) => {
+  // A 401 or 403 depends on the caller's credentials, and a 429 on who is
+  // calling. The policy keys on neither.
+  if (status === 401 || status === 403 || status === 429) {
+    res.set('Cache-Control', 'no-store')
+  } else if (status >= 500) {
+    // Kept for the day bet-points allows, one slow query is everyone's answer
+    // for a day. Not kept at all, everyone who opens that market runs the slow
+    // query again. So keep it briefly, and only where the route is public.
+    const policy = String(res.getHeader('Cache-Control') ?? '')
+    const maxAge = /\bpublic\b/.test(policy)
+      ? Number(/\bmax-age=(\d+)/.exec(policy)?.[1] ?? 0)
+      : 0
+    res.set(
+      'Cache-Control',
+      maxAge > 0
+        ? `public, max-age=${Math.min(maxAge, MAX_SERVER_ERROR_CACHE_SECONDS)}`
+        : 'no-store'
+    )
+  }
+}
 
 export const apiErrorHandler: ErrorRequestHandler = (
   error,
@@ -115,7 +134,7 @@ export const apiErrorHandler: ErrorRequestHandler = (
   if (error instanceof APIError) {
     log.info(error)
     if (!res.headersSent) {
-      if (mustNotBeCached(error.code)) res.set('Cache-Control', 'no-store')
+      setErrorCachePolicy(res, error.code)
       const output: { [k: string]: unknown } = { message: error.message }
       if (error.details != null) {
         output.details = error.details
@@ -139,7 +158,7 @@ export const apiErrorHandler: ErrorRequestHandler = (
     // indecipherable wall of text in place of an error message.
     log.error(error)
     if (!res.headersSent) {
-      res.set('Cache-Control', 'no-store')
+      setErrorCachePolicy(res, 500)
       res.status(500).json({
         message:
           'An unexpected error occurred. Please try again, and report it if it persists.',

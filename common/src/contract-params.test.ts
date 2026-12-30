@@ -83,6 +83,7 @@ describe('getContractParams when a read fails', () => {
   test('nothing is missing when every read works', async () => {
     const params = await build(true)
     expect(params.isMissingParts).toBeUndefined()
+    expect(params.isMissingPoints).toBeUndefined()
     expect(params.totalComments).toBe(40)
     expect(params.totalPositions).toBe(7)
     expect(params.pointsLatestBetTime).toBe(2_000)
@@ -93,6 +94,7 @@ describe('getContractParams when a read fails', () => {
     points.mockRejectedValue(new Error('An unexpected error occurred.'))
     const params = await build(true)
     expect(params.isMissingParts).toBe(true)
+    expect(params.isMissingPoints).toBe(true)
     expect(params.pointsString).toBe('')
     expect(params.pointsLatestBetTime).toBeUndefined()
     expect(params.totalComments).toBe(40)
@@ -103,8 +105,19 @@ describe('getContractParams when a read fails', () => {
     holderCount.mockRejectedValue({ message: '' })
     const params = await build(true)
     expect(params.isMissingParts).toBe(true)
+    // The chart is there, so the page may draw it.
+    expect(params.isMissingPoints).toBeUndefined()
     expect(params.totalComments).toBe(2)
     expect(params.totalPositions).toBe(0)
+  })
+
+  test('a market without a chart is not missing its points', async () => {
+    const params = await getContractParams(
+      { ...contract, mechanism: 'none', outcomeType: 'POLL' } as any,
+      db,
+      { allowMissingParts: true }
+    )
+    expect(params.isMissingPoints).toBeUndefined()
   })
 
   test('stops waiting for chart points at the time limit', async () => {

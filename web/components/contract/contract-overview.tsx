@@ -103,6 +103,8 @@ import { Tooltip } from '../widgets/tooltip'
 export const ContractOverview = memo(
   (props: {
     contract: Contract
+    // Empty if the page has no history to draw. Most charts would fill the gap
+    // with a flat line from the opening odds, so they are left out instead.
     betPoints: HistoryPoint<Partial<Bet>>[] | MultiPoints
     // The time of the latest bet among the rows the server-rendered part of
     // betPoints was made from.
@@ -916,21 +918,23 @@ const MultiNumericOverview = (props: {
           />
         </Row>
       </Row>
-      <SizedContainer
-        className={clsx('mb-12 h-[150px] w-full pb-4 pr-10 sm:h-[200px]')}
-      >
-        {(w, h) => (
-          <MultiNumericContractChart
-            width={w}
-            height={h}
-            multiPoints={points}
-            zoomParams={zoomParams}
-            contract={contract}
-            showZoomer={showZoomer}
-            zoomY
-          />
-        )}
-      </SizedContainer>
+      {!!Object.keys(points).length && (
+        <SizedContainer
+          className={clsx('mb-12 h-[150px] w-full pb-4 pr-10 sm:h-[200px]')}
+        >
+          {(w, h) => (
+            <MultiNumericContractChart
+              width={w}
+              height={h}
+              multiPoints={points}
+              zoomParams={zoomParams}
+              contract={contract}
+              showZoomer={showZoomer}
+              zoomY
+            />
+          )}
+        </SizedContainer>
+      )}
       {!contract.shouldAnswersSumToOne && showUnresolver ? (
         <IndependentAnswersUnresolvePanel
           contract={contract}
@@ -1008,21 +1012,23 @@ const MultiDateOverview = (props: {
           />
         </Row>
       </Row>
-      <SizedContainer
-        className={clsx('mb-12 h-[150px] w-full pb-4 pr-10 sm:h-[200px]')}
-      >
-        {(w, h) => (
-          <MultiDateContractChart
-            width={w}
-            height={h}
-            multiPoints={points}
-            zoomParams={zoomParams}
-            contract={contract}
-            showZoomer={showZoomer}
-            zoomY
-          />
-        )}
-      </SizedContainer>
+      {!!Object.keys(points).length && (
+        <SizedContainer
+          className={clsx('mb-12 h-[150px] w-full pb-4 pr-10 sm:h-[200px]')}
+        >
+          {(w, h) => (
+            <MultiDateContractChart
+              width={w}
+              height={h}
+              multiPoints={points}
+              zoomParams={zoomParams}
+              contract={contract}
+              showZoomer={showZoomer}
+              zoomY
+            />
+          )}
+        </SizedContainer>
+      )}
       {!contract.shouldAnswersSumToOne && showUnresolver ? (
         <IndependentAnswersUnresolvePanel
           contract={contract}
@@ -1263,19 +1269,21 @@ const PseudoNumericOverview = (props: {
           color="indigo"
         />
       </Row>
-      <SizedContainer className="mb-8 h-[150px] w-full pb-4 pr-10 sm:h-[250px]">
-        {(w, h) => (
-          <PseudoNumericContractChart
-            width={w}
-            height={h}
-            betPoints={betPoints}
-            zoomParams={zoomParams}
-            contract={contract}
-            showZoomer={showZoomer}
-            zoomY
-          />
-        )}
-      </SizedContainer>
+      {betPoints.length > 0 && (
+        <SizedContainer className="mb-8 h-[150px] w-full pb-4 pr-10 sm:h-[250px]">
+          {(w, h) => (
+            <PseudoNumericContractChart
+              width={w}
+              height={h}
+              betPoints={betPoints}
+              zoomParams={zoomParams}
+              contract={contract}
+              showZoomer={showZoomer}
+              zoomY
+            />
+          )}
+        </SizedContainer>
+      )}
 
       {user && tradingAllowed(contract) && (
         <BinaryBetPanel contract={contract} />
@@ -1305,18 +1313,20 @@ const StonkOverview = (props: {
           color="green"
         />
       </Row>
-      <SizedContainer className="h-[150px] w-full pb-4 pr-10 sm:h-[250px]">
-        {(w, h) => (
-          <StonkContractChart
-            width={w}
-            height={h}
-            betPoints={betPoints}
-            zoomParams={zoomParams}
-            showZoomer={showZoomer}
-            contract={contract}
-          />
-        )}
-      </SizedContainer>
+      {betPoints.length > 0 && (
+        <SizedContainer className="h-[150px] w-full pb-4 pr-10 sm:h-[250px]">
+          {(w, h) => (
+            <StonkContractChart
+              width={w}
+              height={h}
+              betPoints={betPoints}
+              zoomParams={zoomParams}
+              showZoomer={showZoomer}
+              contract={contract}
+            />
+          )}
+        </SizedContainer>
+      )}
 
       {user && tradingAllowed(contract) && (
         <BinaryBetPanel contract={contract} />

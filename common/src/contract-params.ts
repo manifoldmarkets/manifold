@@ -171,7 +171,7 @@ export async function getContractParams(
             beforeTime: (contract.lastBetTime ?? contract.createdTime) + 1,
             afterTime: contract.createdTime,
           }),
-          { points: [], latestBetTime: undefined }
+          undefined
         )
       : { points: [], latestBetTime: undefined },
     getRecentTopLevelCommentsAndReplies(db, contract.id, 25),
@@ -197,7 +197,7 @@ export async function getContractParams(
   ])
 
   // TODO: getMultiBetPoints breaks NUMBER market time series charts and I think MULTI_NUMERIC as well when they get enough bets
-  const allBetPoints = betPoints.points
+  const allBetPoints = betPoints?.points ?? []
   const multiPoints = isMulti ? getMultiBetPoints(allBetPoints, contract) : {}
   const multiPointsString = mapValues(multiPoints, (v) => pointsToBase64(v))
 
@@ -240,13 +240,14 @@ export async function getContractParams(
     multiPointsString,
     // What the points are known to hold: the response they were made from can
     // be older than the contract above.
-    pointsLatestBetTime: betPoints.latestBetTime,
+    pointsLatestBetTime: betPoints?.latestBetTime,
     comments,
     totalComments,
     totalPositions,
     totalBets,
     totalBetsUnknown,
     isMissingParts: isMissingParts ? true : undefined,
+    isMissingPoints: betPoints ? undefined : true,
     totalAnswers,
     topContractMetrics,
     relatedContracts: relatedContracts.marketsFromEmbeddings as Contract[],
