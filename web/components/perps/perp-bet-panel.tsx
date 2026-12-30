@@ -106,6 +106,13 @@ export const PerpBetPanel = (props: {
   } = props
   const user = useUser()
   const { order, pending, acceptOrder } = usePerpOrder(contract.id, onTrade)
+  // The server answers with the user's last order however old it is, so a
+  // failed one would stay on the page for good without a way to put it away.
+  const [dismissedOrderId, setDismissedOrderId] = usePersistentLocalState<
+    string | null
+  >(null, `perp-dismissed-order-${contract.id}`)
+  const noticeOrder = order?.id === dismissedOrderId ? null : order
+  const dismissOrder = () => order && setDismissedOrderId(order.id)
 
   const [direction, setDirection] = useState<'long' | 'short'>(
     props.initialDirection ?? 'long'
@@ -561,10 +568,11 @@ export const PerpBetPanel = (props: {
   if (!expanded) {
     return (
       <Col className="mt-2 w-full gap-1">
-        {order && order.status !== 'filled' && (
+        {noticeOrder && noticeOrder.status !== 'filled' && (
           <PerpExecutionNotice
-            order={order}
-            closing={order.request.kind === 'close' || isFlip}
+            order={noticeOrder}
+            closing={noticeOrder.request.kind === 'close' || isFlip}
+            onDismiss={dismissOrder}
           />
         )}
         <Row className="w-full items-center gap-3">
@@ -693,8 +701,9 @@ export const PerpBetPanel = (props: {
       )}
 
       <PerpExecutionNotice
-        order={order}
-        closing={order?.request.kind === 'close' || isFlip}
+        order={noticeOrder}
+        closing={(pending && order?.request.kind === 'close') || isFlip}
+        onDismiss={dismissOrder}
       />
       <Button
         color={submitColor}
