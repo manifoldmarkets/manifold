@@ -792,6 +792,13 @@ export function NewContractPanel(props: {
         }
       : {}),
   }
+
+  // The errors to show: those Create was refused for, as long as they are true.
+  // Not everything that fixes a field clears its error, such as loading a draft.
+  const shownErrors = Object.fromEntries(
+    Object.entries(validationErrors).filter(([key]) => key in fieldErrors)
+  )
+
   const isFormValid =
     validation.isValid &&
     Object.keys(validationErrors).length === 0 &&
@@ -1475,7 +1482,8 @@ export function NewContractPanel(props: {
             setDismissedSimilarContractTitles={
               setDismissedSimilarContractTitles
             }
-            fieldErrors={submitAttemptCount > 0 ? fieldErrors : {}}
+            fieldErrors={submitAttemptCount > 0 ? shownErrors : {}}
+            submitAttemptCount={submitAttemptCount}
             isEditable
             onToggleIncludeSeeResults={() =>
               updateField('includeSeeResults', !formState.includeSeeResults)
