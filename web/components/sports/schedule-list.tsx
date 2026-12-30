@@ -537,13 +537,13 @@ export function GameFeed(props: {
             {layout.markets === 'beside' && closing}
             {layout.markets === 'beside' &&
               props.closing?.refs.length === 0 &&
-              days.length > 1 && (
+              allDays.length > 1 && (
                 <section className="border-ink-200 bg-canvas-0 flex min-w-0 flex-col rounded-xl border">
                   <h2 className="text-ink-900 px-4 pt-3 text-sm font-semibold">
                     Filter by date
                   </h2>
                   <div className="divide-ink-100 grid flex-1 divide-y">
-                    {days.slice(0, 4).map((day) => (
+                    {allDays.slice(0, 4).map((day) => (
                       <button
                         key={day.key}
                         type="button"
