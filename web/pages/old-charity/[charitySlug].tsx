@@ -115,8 +115,8 @@ function CharityPage(props: {
       <SEO title={name} description={description} url="/browse" />
       {showConfetti && <FullscreenConfetti />}
 
-      <Col className="mx-1 w-full items-center sm:px-0">
-        <Col className="bg-canvas-0 max-w-2xl rounded px-8 py-6">
+      <Col className="w-full items-center px-1 sm:px-0">
+        <Col className="bg-canvas-0 w-full max-w-2xl rounded px-4 py-6 sm:px-8">
           <Title>{name}</Title>
           <Row className="justify-between">
             {photo && (
@@ -229,6 +229,7 @@ function DonationBox(props: {
         onChangeAmount={setAmount}
         label={<SweepiesCoin />}
         allowFloat={true}
+        inputClassName="w-60 sm:w-auto"
       />
 
       {error && (
