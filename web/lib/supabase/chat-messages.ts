@@ -7,25 +7,35 @@ import { richTextToString } from 'common/util/parse'
 
 export const usePaginatedScrollingMessages = (
   realtimeMessages: ChatMessage[] | undefined,
-  heightFromTop: number,
   userId: string | undefined
 ) => {
   const messagesPerPage = 50
   const initialScroll = useRef(realtimeMessages === undefined)
   const outerDiv = useRef<HTMLDivElement | null>(null)
   const innerDiv = useRef<HTMLDivElement | null>(null)
-  const scrollToOldTop = useRef(false)
+  // Where the reader was when older messages were asked for.
+  const oldScrollTop = useRef<number>()
   const [page, setPage] = useState(1)
   const [prevInnerDivHeight, setPrevInnerDivHeight] = useState<number>()
-  const { ref: topVisibleRef } = useIsVisible(() => {
-    scrollToOldTop.current = true
-    setPage(page + 1)
-  })
+  const total = realtimeMessages?.length ?? 0
+  const shown = Math.min(messagesPerPage * page, total)
+  const { ref: topVisibleRef } = useIsVisible(
+    () => {
+      if (shown < total) {
+        oldScrollTop.current = outerDiv.current?.scrollTop ?? 0
+        setPrevInnerDivHeight(innerDiv.current?.clientHeight)
+      }
+      setPage(page + 1)
+    },
+    false,
+    // The element to watch is only drawn once the messages are in.
+    realtimeMessages !== undefined
+  )
 
   const [showMessages, setShowMessages] = useState(false)
   const messages = useMemo(
-    () => (realtimeMessages ?? []).slice(0, messagesPerPage * page).reverse(),
-    [realtimeMessages?.length, page]
+    () => (realtimeMessages ?? []).slice(0, shown).reverse(),
+    [realtimeMessages?.length, shown]
   )
   useEffect(() => {
     const outerDivHeight = outerDiv?.current?.clientHeight ?? 0
@@ -37,26 +47,33 @@ export const usePaginatedScrollingMessages = (
       ? prevInnerDivHeight - outerDivHeight - outerDivScrollTop
       : 0
     const isScrolledToBottom = difference <= tolerance
+    // Not after loading older ones: the browser may have moved the scroll itself
+    // by now, which can pass for the bottom.
     if (
+      oldScrollTop.current === undefined &&
       (!prevInnerDivHeight || isScrolledToBottom || initialScroll.current) &&
       realtimeMessages
     ) {
       outerDiv?.current?.scrollTo({
         top: innerDivHeight! - outerDivHeight!,
         left: 0,
-        behavior: prevInnerDivHeight ? 'smooth' : 'auto',
+        // The first time at once: gliding there would pass the top, which would
+        // count as having scrolled up for older messages.
+        behavior:
+          prevInnerDivHeight && !initialScroll.current ? 'smooth' : 'auto',
       })
       setShowMessages(true)
       initialScroll.current = false
-    } else if (scrollToOldTop.current) {
+    } else if (oldScrollTop.current !== undefined) {
       // Loaded more messages, scroll to old top
-      const height = innerDivHeight! - prevInnerDivHeight! + heightFromTop
+      const height =
+        innerDivHeight! - prevInnerDivHeight! + oldScrollTop.current
       outerDiv?.current?.scrollTo({
         top: height,
         left: 0,
         behavior: 'auto',
       })
-      scrollToOldTop.current = false
+      oldScrollTop.current = undefined
     } else if (last(messages)?.userId === userId) {
       // Sent a message, scroll to bottom
       outerDiv?.current?.scrollTo({
