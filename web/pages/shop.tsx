@@ -47,6 +47,7 @@ import {
   getMaxStreakFreezes,
 } from 'common/supporter-config'
 import clsx from 'clsx'
+import Image from 'next/image'
 import Link from 'next/link'
 import Router from 'next/router'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -1135,6 +1136,11 @@ function MerchSection(props: {
   )
 }
 
+// The width of a merch photo in MerchSection's grid of three, two or one
+// columns.
+const MERCH_PHOTO_SIZES =
+  '(min-width: 1024px) 185px, (min-width: 768px) 310px, (min-width: 360px) calc(50vw - 74px), calc(100vw - 82px)'
+
 function MerchItemCard(props: {
   item: ShopItem
   user: User | null | undefined
@@ -1195,6 +1201,9 @@ function MerchItemCard(props: {
   const [currentImageIndex, setCurrentImageIndex] = useState(
     item.defaultImageIndex ?? 0
   )
+  // Once a photo of this item has loaded, fetch the ones beside it, so they're
+  // ready before anyone swipes to them.
+  const [photoLoaded, setPhotoLoaded] = useState(false)
   const [showPurchaseModal, setShowPurchaseModal] = useState(false)
   const [shippingCheckout, setShippingCheckout] = useState<{
     quotedItemPrice?: number
@@ -1531,10 +1540,15 @@ function MerchItemCard(props: {
                   }}
                 >
                   {padded.map((img, idx) => (
-                    <img
+                    <Image
                       key={idx}
                       src={img.url}
                       alt={`${item.name} - ${img.label}`}
+                      width={1000}
+                      height={1000}
+                      sizes={MERCH_PHOTO_SIZES}
+                      loading={photoLoaded ? 'eager' : 'lazy'}
+                      onLoad={() => setPhotoLoaded(true)}
                       className="h-full object-contain p-2"
                       style={{
                         width: `${100 / padded.length}%`,
