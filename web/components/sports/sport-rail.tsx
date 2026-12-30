@@ -232,7 +232,9 @@ function FamilyRail(props: Parameters<typeof SportRail>[0]) {
         aria-label="Sports"
         revealActiveKey={loaded ? selected : undefined}
         labelsParentClassName={clsx(
-          'items-center gap-px overscroll-x-contain pl-1 sm:gap-[5px] sm:pl-1.5',
+          // Leave the arrow's width before snapped chips. The first chip
+          // then rests at scrollLeft 0 instead of snapping past the padding.
+          'items-center gap-px overscroll-x-contain scroll-pl-6 pl-1 sm:gap-[5px] sm:pl-1.5',
           !loaded && 'invisible'
         )}
         fadeEdges
