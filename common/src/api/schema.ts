@@ -861,7 +861,7 @@ export const API = (_apiTypeCheck = {
     method: 'GET',
     visibility: 'undocumented',
     authed: true,
-    cache: 'public, max-age=900, stale-while-revalidate=90', // 15 minute cache
+    cache: 'private, max-age=900, stale-while-revalidate=90', // 15 minute cache
     props: z
       .object({
         limit: z.coerce.number(),
@@ -2799,7 +2799,8 @@ export const API = (_apiTypeCheck = {
     visibility: 'public',
     authed: false,
     preferAuth: true,
-    cache: DEFAULT_CACHE_STRATEGY,
+    // Someone's own list also holds their unlisted posts.
+    cache: 'private, max-age=5, stale-while-revalidate=10',
     props: z
       .object({
         sortBy: z
@@ -3311,13 +3312,15 @@ export const API = (_apiTypeCheck = {
   'get-market-loan-max': {
     method: 'GET',
     visibility: 'undocumented',
-    cache: LIGHT_CACHE_STRATEGY,
+    cache: 'private, max-age=1, stale-while-revalidate=0',
     authed: true,
     returns: {} as {
       maxLoan: number
       currentLoan: number
       currentFreeLoan: number
       currentMarginLoan: number
+      // Owed on top of currentMarginLoan and currentLoan
+      currentMarginInterest: number
       available: number
       equityLimit: number
       totalPositionValue: number

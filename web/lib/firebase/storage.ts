@@ -27,7 +27,50 @@ export const uploadPublicImage = async (
     storage,
     `user-images/${username}${prefix ? '/' + prefix : ''}/${filename}`
   )
-  return await uploadImage(file, storageRef, onProgress, GIVE_UP_AFTER_MS)
+  return await uploadImage(
+    await removePhotoDetails(file),
+    storageRef,
+    onProgress
+  )
+}
+
+/**
+ * Photos can hold the place they were taken, and anyone can download a public
+ * image. Drawing the photo again leaves that out. Photos over 1 MB are drawn
+ * again in uploadImage.
+ */
+export const removePhotoDetails = async (file: File) => {
+  if (file.size > 1024 ** 2 || !(await hasPhotoDetails(file))) return file
+  return await new Promise<File>((resolve, reject) => {
+    new Compressor(file, {
+      quality: 0.9,
+      mimeType: 'image/jpeg', // whatever the file is named
+      maxWidth: 4096, // iPhones can't draw many more pixels
+      maxHeight: 4096,
+      // Otherwise it returns the original when the new file is larger.
+      strict: false,
+      // It also returns the original when the browser can't draw the photo.
+      success: (drawn: File) =>
+        drawn === file ? reject('Failed to read the image.') : resolve(drawn),
+      error: (error) => reject(error.message),
+    })
+  })
+}
+
+// Cameras write the details as an APP1 block (Exif or XMP) before the picture.
+const hasPhotoDetails = async (file: File) => {
+  if (/hei[cf]/.test(file.type)) return true // iPhone photos
+  const bytes = new DataView(await file.arrayBuffer())
+  if (bytes.byteLength < 4 || bytes.getUint16(0) !== 0xffd8) return false
+  let at = 2
+  while (at + 4 <= bytes.byteLength) {
+    const marker = bytes.getUint16(at)
+    if (marker === 0xffda) return false // The picture starts here.
+    // Not a normal block: draw the photo again to be safe.
+    if (marker === 0xffe1 || marker < 0xff01 || marker === 0xffff) return true
+    at += 2 + bytes.getUint16(at + 2)
+  }
+  return true
 }
 
 const uploadImage = async (
@@ -53,6 +96,10 @@ const uploadImage = async (
         maxHeight: 1920,
         maxWidth: 1920,
         convertSize: 1000000, // if result >1MB turn to jpeg
+        convertTypes: ['image/png', 'image/avif', 'image/heic', 'image/heif'],
+        // Not the original, which can hold a location. A GIF can't, and
+        // drawing it again stops it moving.
+        strict: file.type === 'image/gif',
         success: (file: File) => resolve(file),
         error: (error) => reject(error.message),
       })

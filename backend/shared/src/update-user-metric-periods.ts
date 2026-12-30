@@ -210,11 +210,14 @@ export async function updateUserMetricPeriods(
     )
     const contracts = results[0].map(convertContract)
     const answers = results[1].map(convertAnswer)
+    // Grouped once, not filtered per contract: that scan was contracts x
+    // answers, and was the top frame in API stalls of up to 14s (2026-12-28).
+    const answersByContractId = groupBy(answers, (a) => a.contractId)
     contracts.forEach((c) => {
       if (isMultiCpmm(c))
         contractsById[c.id] = {
           ...c,
-          answers: answers.filter((a) => a.contractId === c.id),
+          answers: answersByContractId[c.id] ?? [],
         } as CPMMMultiContract
       else contractsById[c.id] = c
     })
