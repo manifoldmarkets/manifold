@@ -94,6 +94,27 @@ describe('getLexicalSearchTypes', () => {
   })
 })
 
+describe('a pasted market link', () => {
+  const link = 'https://manifold.markets/alice/will-it-rain'
+  const lookup = statement('prefix', { term: link })
+
+  it('looks the market up by its slug', () => {
+    expect(lookup).toContain("slug = 'will-it-rain'")
+  })
+
+  it.each(['?r=Ym9i', '#comment-1', '?tab=bets#comment-1', '/', '/?r=Ym9i'])(
+    'finds the same market with %s on the end',
+    (end) => {
+      expect(statement('prefix', { term: link + end })).toBe(lookup)
+    }
+  )
+
+  it('leaves ? and # in other searches alone', () => {
+    const term = 'who wins? #1 http://example.com/a?b'
+    expect(statement('description', { term })).toContain(`'${term}'`)
+  })
+})
+
 describe('dedupeStatements', () => {
   it('keeps one of each statement and says where its rows are', () => {
     expect(dedupeStatements(['a', 'b', 'a', 'c', 'b'])).toEqual({

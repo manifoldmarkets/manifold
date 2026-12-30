@@ -550,7 +550,9 @@ export function getSearchContractSQL(
   const whereSql = getSearchContractWhereSQL({ ...args, hideStonks, hideLove })
   const isUrl = term.startsWith('https://manifold.markets/')
   if (isUrl) {
-    const slug = term.split('/').pop()
+    // Shared links end in a referral code (?r=…), or point at a comment (#…).
+    const [path] = term.split(/[?#]/)
+    const slug = path.split('/').filter(Boolean).pop()
     return renderSql(
       select(contractColumnsToSelectWithPrefix('contracts')),
       from('contracts'),
