@@ -7,6 +7,7 @@ import {
   getTodayDiscussion,
   mergeCounts,
   PERP_PREVIOUS_PRICES_SQL,
+  POSTS_TO_SCORE_SQL,
 } from './importance-score'
 import { pgp, SupabaseDirectClient } from './supabase/init'
 
@@ -168,4 +169,71 @@ describe("perp feeds' prices as of a cutoff", () => {
     // No price a day ago: no change to score.
     expect(changes.new).toBe(0)
   })
+})
+
+// The posts to score used to be found by joining every post to all its comments
+// and reactions, then removing the duplicate posts.
+test('the posts to score are the ones the old statement found', async () => {
+  const OLD_SQL = `
+    SELECT DISTINCT p.id, p.data, p.importance_score, p.boosted
+    FROM old_posts p
+    LEFT JOIN old_post_comments c ON p.id = c.post_id
+    LEFT JOIN user_reactions r ON p.id = r.content_id AND r.content_type = 'post'
+    WHERE p.visibility = 'public'
+      AND (
+        p.created_time > now() - interval '1 month' OR
+        c.created_time > now() - interval '1 month' OR
+        r.created_time > now() - interval '1 month'
+      )`
+  const db = new PGlite()
+  await db.exec(`
+    create table old_posts (id text primary key, visibility text,
+      created_time timestamptz, data jsonb not null default '{}',
+      importance_score numeric not null default 0.3,
+      boosted boolean not null default false);
+    create table old_post_comments (post_id text, created_time timestamptz,
+      data jsonb default '{}');
+    create table user_reactions (content_id text, content_type text,
+      created_time timestamptz);
+    insert into old_posts
+    select id, visibility, now() - days * interval '1 day' from (values
+      ('new', 'public', 1), ('old', 'public', 90),
+      ('commented', 'public', 90), ('liked', 'public', 90),
+      ('busy', 'public', 90), ('comment-deleted', 'public', 90),
+      ('old-activity', 'public', 90), ('undated-comment', 'public', 90),
+      ('comment-liked', 'public', 90), ('unlisted', 'unlisted', 1),
+      ('undated', 'public', null)
+    ) as v (id, visibility, days);
+    insert into old_post_comments
+    select id, now() - days * interval '1 day' from (values
+      ('commented', 2), ('busy', 3), ('busy', 4), ('busy', 80),
+      ('comment-deleted', 5), ('old-activity', 60), ('undated-comment', null),
+      ('unlisted', 1)
+    ) as v (id, days);
+    update old_post_comments set data = '{"deleted": true}'
+      where post_id = 'comment-deleted';
+    insert into user_reactions
+    select id, type, now() - days * interval '1 day' from (values
+      ('liked', 'post', 2), ('busy', 'post', 1), ('busy', 'post', 2),
+      ('old-activity', 'post', 60), ('comment-liked', 'comment', 1)
+    ) as v (id, type, days);`)
+  const posts = async (sql: string) =>
+    (await db.query<{ id: string }>(sql)).rows.sort((a, b) =>
+      a.id.localeCompare(b.id)
+    )
+  try {
+    const found = await posts(POSTS_TO_SCORE_SQL)
+    expect(found.map((post) => post.id)).toEqual([
+      'busy',
+      'comment-deleted',
+      'commented',
+      'liked',
+      'new',
+    ])
+    expect(found).toEqual(await posts(OLD_SQL))
+    await db.exec('delete from old_posts')
+    expect(await posts(POSTS_TO_SCORE_SQL)).toEqual([])
+  } finally {
+    await db.close()
+  }
 })

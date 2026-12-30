@@ -73,27 +73,16 @@ export async function calculateImportanceScore(
   const dayAgo = now - DAY_MS
   const weekAgo = now - 7 * DAY_MS
   const select = (whereClause: string) => `
-    select ${prefixedContractColumnsToSelect},
-           case when count(a.prob) > 0 then json_agg(a.prob) end as answer_probs
+    select ${prefixedContractColumnsToSelect}
     from contracts c
-    left join answers a on c.id = a.contract_id
     ${whereClause}
-    group by c.id
        `
-  const convertRow = (row: any) => {
-    const { answer_probs, ...rest } = row
-    const contractData = {
-      answers: answer_probs?.map((p: number) => ({ prob: p as number })) ?? [],
-      ...rest,
-    }
-    return convertContract(contractData)
-  }
   const activeContracts = await pg.map(
     select(
       'where last_bet_time > millis_to_ts($1) or last_comment_time > millis_to_ts($1)'
     ),
     [now - IMPORTANCE_MINUTE_INTERVAL * MINUTE_MS],
-    convertRow
+    convertContract
   )
   // We have to downgrade previously active contracts to allow the new ones to bubble up
   const previouslyActiveContracts = await pg.map(
@@ -101,7 +90,7 @@ export async function calculateImportanceScore(
       'where importance_score > $1 or freshness_score > $1 or c.resolution_time is null'
     ),
     [MIN_IMPORTANCE_SCORE],
-    convertRow
+    convertContract
   )
 
   const activeContractIds = activeContracts.map((c) => c.id)
@@ -708,6 +697,29 @@ const sigmoid = (x: number) => 1 / (1 + Math.exp(-x))
 const normalize = (x: number, max: number) => sigmoid((6 * x) / max - 3)
 
 // Scoring for Posts
+
+// Posts written, commented on or liked in the last month. Joining the comments
+// and reactions instead of using EXISTS makes comments x reactions rows for
+// every post.
+export const POSTS_TO_SCORE_SQL = `
+  SELECT p.id, p.data, p.importance_score, p.boosted
+  FROM old_posts p
+  WHERE p.visibility = 'public'
+    AND (
+      p.created_time > now() - interval '1 month' OR
+      EXISTS (
+        SELECT 1 FROM old_post_comments c
+        WHERE c.post_id = p.id
+          AND c.created_time > now() - interval '1 month'
+      ) OR
+      EXISTS (
+        SELECT 1 FROM user_reactions r
+        WHERE r.content_id = p.id
+          AND r.content_type = 'post'
+          AND r.created_time > now() - interval '1 month'
+      )
+    )`
+
 export async function calculatePostImportanceScore(
   pg: SupabaseDirectClientTimeout,
   readOnly = false
@@ -717,21 +729,7 @@ export async function calculatePostImportanceScore(
   const dayAgo = now - DAY_MS
   const weekAgo = now - WEEK_MS
 
-  const posts = await pg.map(
-    `SELECT DISTINCT p.id, p.data, p.importance_score, p.boosted
-     FROM old_posts p
-     LEFT JOIN old_post_comments c ON p.id = c.post_id
-     LEFT JOIN user_reactions r ON p.id = r.content_id AND r.content_type = 'post'
-     WHERE p.visibility = 'public'
-       AND (
-         p.created_time > now() - interval '1 month' OR
-         c.created_time > now() - interval '1 month' OR
-         r.created_time > now() - interval '1 month'
-       )
-    `,
-    [],
-    convertPost
-  )
+  const posts = await pg.map(POSTS_TO_SCORE_SQL, [], convertPost)
 
   log(`Found ${posts.length} posts to potentially score`)
 
