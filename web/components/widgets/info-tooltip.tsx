@@ -19,6 +19,7 @@ export function InfoTooltip(props: {
       className={clsx('inline-block', tooltipParams?.className)}
       text={text}
       placement={tooltipParams?.placement}
+      showOnFocus
     >
       {children ? (
         <span
@@ -31,6 +32,10 @@ export function InfoTooltip(props: {
         </span>
       ) : (
         <InformationCircleIcon
+          tabIndex={0}
+          role="img"
+          aria-hidden={undefined}
+          aria-label={typeof text === 'string' ? text : 'More information'}
           className={clsx(
             'text-ink-500 -mb-1',
             className,
