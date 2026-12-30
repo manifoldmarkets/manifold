@@ -82,7 +82,6 @@ export function ElectionLeaderboards(props: {
           entries={board.profit.slice(0, ROWS)}
           columns={PROFIT_COLUMNS}
           highlightUserId={user?.id}
-          shortNames={false}
         />
         <LeaderboardPanel
           title="Top creators"
@@ -90,7 +89,6 @@ export function ElectionLeaderboards(props: {
           entries={board.creator.slice(0, ROWS)}
           columns={CREATOR_COLUMNS}
           highlightUserId={user?.id}
-          shortNames={false}
         />
       </div>
       <div className="text-ink-500 flex flex-wrap justify-between gap-2 text-xs">
