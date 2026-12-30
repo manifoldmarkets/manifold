@@ -1157,7 +1157,7 @@ export const BuyPanelBody = (
                         </>
                       )}
                     </span>
-                    <span className="text-green-500 ">
+                    <span className="text-teal-700">
                       {isStonk || isPseudoNumeric
                         ? ''
                         : ' +' + currentReturnPercent}
