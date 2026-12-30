@@ -2463,19 +2463,22 @@ export const MINIMUM_LIQUIDITY = 100
 export function removeCpmmLiquidity(
   pool: { [outcome: string]: number },
   p: number,
-  amount: number
+  amount: number,
+  floor = MINIMUM_LIQUIDITY
 ) {
   const { newPool, liquidity, newP } = addCpmmLiquidity(pool, p, -1 * amount)
 
-  const error =
-    newPool.YES < MINIMUM_LIQUIDITY || newPool.NO < MINIMUM_LIQUIDITY
+  const error = newPool.YES < floor || newPool.NO < floor
 
   return { newPool, liquidity, newP, error }
 }
 
-export function maximumRemovableLiquidity(pool: { [outcome: string]: number }) {
+export function maximumRemovableLiquidity(
+  pool: { [outcome: string]: number },
+  floor = MINIMUM_LIQUIDITY
+) {
   const { YES: y, NO: n } = pool
-  return Math.max(Math.min(y, n) - MINIMUM_LIQUIDITY, 0)
+  return Math.max(Math.min(y, n) - floor, 0)
 }
 
 // cpmm-multi-2, answers that sum to one: taking liquidity back out of the

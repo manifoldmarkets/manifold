@@ -77,6 +77,7 @@ import {
   scheduleFor,
   TARGET_WORST_CASE,
   WITHDRAW_LEAD_MS,
+  withKickoffPoolFloor,
 } from './sports-kickoff-liquidity'
 
 const ON: LiquidityWithdrawalSwitches = {
@@ -393,10 +394,25 @@ describe('the amount, the house alone', () => {
     expect(plan.snapshot.worstCasePayout).toBeCloseTo(1809.07, 2)
     expect(plan.amountPlanned).toBeCloseTo(809.07, 2)
     // The plan names the most exactly (#4415 no longer rounds it down to the
-    // cent): the design's simulation says 1,609.07.
-    expect(plan.mostWithdrawable).toBeCloseTo(1609.07, 2)
+    // cent). At the kickoff floor that is all but about Ṁ7 of what the pools
+    // pay, Ṁ1,802.38, where the 45% answer's p reaches 99%; at 100 shares a
+    // side, as a user's withdrawal keeps, it was Ṁ1,609.07.
+    expect(plan.mostWithdrawable).toBeCloseTo(1802.38, 2)
     expect(result.worstCase.after).toBeCloseTo(1000, 6)
     expect(result.capped).toBe(false)
+    const state = { contract: m.contract, liquidities: m.rows, userId: HOUSE }
+    const over = getLiquidityWithdrawalPlan(
+      state,
+      { amount: plan.mostWithdrawable + 0.02 },
+      withKickoffPoolFloor(ON)
+    )
+    expect(over.ok ? undefined : over.code).toBe('band')
+    const user = getLiquidityWithdrawalPlan(
+      state,
+      { allPendingThenPoolsDownTo: 0 },
+      ON
+    )
+    expect(user.ok && user.mostWithdrawable).toBeCloseTo(1609.07, 2)
   })
 
   it('retains a market whose worst case is already under the target (40 points)', () => {
@@ -417,23 +433,31 @@ describe('the amount, the house alone', () => {
     expect(d.result.reason).toBe('at target')
   })
 
-  it('is capped by the floor on a lopsided three-way game: Ṁ797.34 at 82/6/12', () => {
-    const { plan, result } = resultOf(game([0.82, 0.06, 0.12]))
-    expect(plan.amountPlanned).toBeCloseTo(797.34, 2)
-    expect(result.capped).toBe(true)
-    expect(result.reason).toContain('floor')
-    expect(result.shortfall).toBeCloseTo(1000 - 797.34, 1)
-    expect(result.houseShortfall).toBeCloseTo(result.shortfall, 6)
-    expect(result.worstCase.after).toBeCloseTo(1202.66, 2)
-    expect(result.attention).toBe(false)
+  it('takes a lopsided three-way game all the way down: Ṁ1,000 at 82/6/12', () => {
+    const m = game([0.82, 0.06, 0.12])
+    const { plan, result } = resultOf(m)
+    expect(plan.amountPlanned).toBeCloseTo(1000, 6)
+    expect(result.capped).toBe(false)
+    expect(result.worstCase.after).toBeCloseTo(1000, 6)
+    // At 100 shares a side, as a user's withdrawal keeps, the 6% answer's
+    // side stopped it at Ṁ797.34.
+    const user = getLiquidityWithdrawalPlan(
+      { contract: m.contract, liquidities: m.rows, userId: HOUSE },
+      { allPendingThenPoolsDownTo: TARGET_WORST_CASE },
+      ON
+    )
+    if (!user.ok) throw new Error(user.message)
+    expect(user.amountPlanned).toBeCloseTo(797.34, 2)
+    expect(user.binds.map((b) => b.check)).toContain('floor')
   })
 
   it('is capped by the floor on uneven two-way pools: Ṁ8,000 of the Ṁ9,000 wanted', () => {
-    // Sides of 9,500 and 500, both answers at 50%: the house's Ṁ2,000 ante
-    // and a provider's Ṁ8,000 at par.
+    // Sides of 9,995 and 5, both answers at 50%: the house's Ṁ2,000 ante and
+    // a provider's Ṁ8,000 at par. The thin side gives up four fifths before
+    // it reaches the kickoff floor of one share.
     const pools: MultiPools = {
-      a0: { pool: { YES: 9500, NO: 9500 }, p: 0.5 },
-      a1: { pool: { YES: 500, NO: 500 }, p: 0.5 },
+      a0: { pool: { YES: 9995, NO: 9995 }, p: 0.5 },
+      a1: { pool: { YES: 5, NO: 5 }, p: 0.5 },
     }
     const m = marketWith(pools, [
       ...game([0.5, 0.5]).rows,
@@ -462,8 +486,8 @@ describe('the amount, the house alone', () => {
     // market can owe it, so the job withdraws nothing and asks a person.
     const m = marketWith(
       {
-        a0: { pool: { YES: 9500, NO: 9500 }, p: 0.5 },
-        a1: { pool: { YES: 500, NO: 500 }, p: 0.5 },
+        a0: { pool: { YES: 9995, NO: 9995 }, p: 0.5 },
+        a1: { pool: { YES: 5, NO: 5 }, p: 0.5 },
       },
       [
         {
@@ -485,12 +509,30 @@ describe('the amount, the house alone', () => {
     ])
   })
 
-  it('retains a market whose floor leaves nothing removable (97/2/1)', () => {
-    const d = decide(game([0.97, 0.02, 0.01]))
+  it('takes a 97/2/1 opening down to the target, its thin sides no longer in the way', () => {
+    const { plan, result } = resultOf(game([0.97, 0.02, 0.01]))
+    expect(plan.amountPlanned).toBeCloseTo(1000, 6)
+    expect(result.capped).toBe(false)
+    expect(result.worstCase.after).toBeCloseTo(1000, 6)
+  })
+
+  it('retains a market whose floor leaves nothing removable (a side just over the kickoff floor)', () => {
+    // A side of 1.02 shares can give up under 2% before it reaches one share:
+    // under Ṁ40 of the Ṁ1,000 wanted, less than the least worth moving.
+    const d = decide(
+      marketWith(
+        {
+          a0: { pool: { YES: 1998.98, NO: 1998.98 }, p: 0.5 },
+          a1: { pool: { YES: 1.02, NO: 1.02 }, p: 0.5 },
+        },
+        game([0.5, 0.5]).rows
+      )
+    )
     expect(d.kind).toBe('retained')
     if (d.kind !== 'retained') return
     expect(d.result.reason).toBe('nothing removable')
     expect(d.result.wanted).toBeCloseTo(1000, 6)
+    expect(d.result.mostWithdrawable).toBeGreaterThan(0)
     expect(d.result.mostWithdrawable).toBeLessThan(MIN_WITHDRAWAL)
   })
 
@@ -577,12 +619,13 @@ describe("someone else's liquidity: the withdrawal pulls everything", () => {
     expect(credit(plan, HOUSE)).toBeCloseTo(1998, 0)
   })
 
-  it('is capped by the floor with a third party in: Ṁ2,797.34 of Ṁ3,000 at 82/6/12', () => {
+  it('takes Ṁ3,000 with a third party in at 82/6/12, Ṁ1,500 each', () => {
     const m = drizzle(withAdd(game([0.82, 0.06, 0.12]), 'bot', 2000), 4)
     const { plan, result } = resultOf(m)
-    expect(plan.amountPlanned).toBeCloseTo(2797.34, 2)
-    expect(result.capped).toBe(true)
-    expect(credit(plan, HOUSE)).toBeCloseTo(1398.67, 2)
+    expect(plan.amountPlanned).toBeCloseTo(3000, 6)
+    expect(result.capped).toBe(false)
+    expect(credit(plan, HOUSE)).toBeCloseTo(1500, 6)
+    expect(credit(plan, 'bot')).toBeCloseTo(1500, 6)
     expect(result.attention).toBe(false)
   })
 
@@ -847,13 +890,13 @@ describe('the circuit breakers', () => {
 
 describe('attention', () => {
   it('is raised by the house’s shortfall and net left on a capped withdrawal', () => {
-    // The house alone in uneven pools paying Ṁ2,000: the floor lets about
-    // a sixth of them go.
+    // The house alone in uneven pools paying Ṁ2,000: the kickoff floor of
+    // one share lets about a sixth of them go.
     const { result } = resultOf(
       marketWith(
         {
-          a0: { pool: { YES: 1880, NO: 1880 }, p: 0.5 },
-          a1: { pool: { YES: 120, NO: 120 }, p: 0.5 },
+          a0: { pool: { YES: 1998.8, NO: 1998.8 }, p: 0.5 },
+          a1: { pool: { YES: 1.2, NO: 1.2 }, p: 0.5 },
         },
         game([0.5, 0.5]).rows
       )
@@ -1368,7 +1411,7 @@ it('asks the plan function for all pending and the pools down to the target', ()
   const direct = getLiquidityWithdrawalPlan(
     { contract: m.contract, liquidities: m.rows, userId: HOUSE },
     d.request,
-    ON
+    withKickoffPoolFloor(ON)
   )
   expect(direct).toEqual(d.plan)
 })
@@ -1567,13 +1610,19 @@ describe('refusals of the withdrawal', () => {
     const m = withAdd(at(game([0.5, 0.5]), 0.8), 'bot', 300)
     const state = { contract: m.contract, liquidities: m.rows, userId: HOUSE }
     const most = withdraws(decide(m)).plan.mostWithdrawable
-    // What a retry names is never over the most: the core passes it.
-    expect(getLiquidityWithdrawalPlan(state, { amount: most }, ON).ok).toBe(
-      true
-    )
+    // What a retry names is never over the most: the core passes it, at the
+    // kickoff floor the executor writes with.
+    const kickoff = withKickoffPoolFloor(ON)
+    expect(
+      getLiquidityWithdrawalPlan(state, { amount: most }, kickoff).ok
+    ).toBe(true)
     // Two cents over it is refused, naming the most again, and the job
     // keeps that refusal retryable.
-    const over = getLiquidityWithdrawalPlan(state, { amount: most + 0.02 }, ON)
+    const over = getLiquidityWithdrawalPlan(
+      state,
+      { amount: most + 0.02 },
+      kickoff
+    )
     expect(over.ok).toBe(false)
     if (!over.ok) expect(over.mostWithdrawable).toBe(most)
     expect(
@@ -1842,9 +1891,11 @@ describe('the withdrawal down to the amount left at kickoff', () => {
     const m = game([0.5, 0.5], 1000)
     const { plan } = withdraws(at(m, 0, 1000))
     expect(plan.amountPlanned).toBeCloseTo(plan.mostWithdrawable, 2)
-    // The floor keeps the rest: Ṁ800 of an even Ṁ1,000 market.
+    // The kickoff floor keeps the rest: one share a side, Ṁ2 of an even
+    // Ṁ1,000 market.
     expect(plan.binds.map((x) => x.check)).toContain('floor')
-    expect(plan.amountPlanned).toBeCloseTo(800, 2)
+    expect(plan.amountPlanned).toBeCloseTo(998, 2)
+    expect(plan.worstCasePayout.after).toBeCloseTo(2, 6)
     expect(credit(plan, HOUSE)).toBeLessThanOrEqual(1000)
   })
 
