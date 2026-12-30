@@ -56,7 +56,8 @@ import { Slider, sliderColors } from 'web/components/widgets/slider'
 import { api } from 'web/lib/api/api'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { useUser } from 'web/hooks/use-user'
-import { track } from 'web/lib/service/analytics'
+import { firebaseLogin } from 'web/lib/firebase/users'
+import { track, withTracking } from 'web/lib/service/analytics'
 import { usePerpOrder } from './use-perp-order'
 import { PerpExecutionNotice } from './perp-execution-notice'
 import { PerpPositionRow } from './use-perp-positions'
@@ -696,39 +697,52 @@ export const PerpBetPanel = (props: {
         order={order}
         closing={order?.request.kind === 'close' || isFlip}
       />
-      <Button
-        color={submitColor}
-        onClick={onSubmit}
-        loading={submitting}
-        disabled={
-          pending ||
-          submitting ||
-          !user ||
-          // Positions must be loaded before the previewed fee (and add/flip
-          // detection) can be trusted — see the onSubmit gate.
-          positions == null ||
-          !!displayedAmountError ||
-          !margin ||
-          margin <= 0 ||
-          exceedsCapacity ||
-          // Engine hard-rejects a fee at or above this share of margin.
-          (marginAmount > 0 &&
-            openFee >= marginAmount * PERP_MAX_FEE_SHARE_OF_MARGIN) ||
-          // Engine fail-closes when the size fee has no depth to price
-          // against (backing exhausted relative to the position).
-          feeDetails.depthExhausted ||
-          // The previewed fee cannot be trusted (non-finite mark, pools, or
-          // position value), so there is nothing for the user to consent to.
-          feePreviewInvalid ||
-          oracleTradingPaused
-        }
-        size="lg"
-        className="w-full"
-      >
-        {oracleTradingPaused
-          ? 'Trading paused — waiting for oracle'
-          : submitLabel}
-      </Button>
+      {user === null ? (
+        <Button
+          color={submitColor}
+          onClick={withTracking(firebaseLogin, 'login from bet panel', {
+            token: contract.token,
+          })}
+          size="lg"
+          className="w-full"
+        >
+          Sign up to trade
+        </Button>
+      ) : (
+        <Button
+          color={submitColor}
+          onClick={onSubmit}
+          loading={submitting}
+          disabled={
+            pending ||
+            submitting ||
+            !user ||
+            // Positions must be loaded before the previewed fee (and add/flip
+            // detection) can be trusted — see the onSubmit gate.
+            positions == null ||
+            !!displayedAmountError ||
+            !margin ||
+            margin <= 0 ||
+            exceedsCapacity ||
+            // Engine hard-rejects a fee at or above this share of margin.
+            (marginAmount > 0 &&
+              openFee >= marginAmount * PERP_MAX_FEE_SHARE_OF_MARGIN) ||
+            // Engine fail-closes when the size fee has no depth to price
+            // against (backing exhausted relative to the position).
+            feeDetails.depthExhausted ||
+            // The previewed fee cannot be trusted (non-finite mark, pools, or
+            // position value), so there is nothing for the user to consent to.
+            feePreviewInvalid ||
+            oracleTradingPaused
+          }
+          size="lg"
+          className="w-full"
+        >
+          {oracleTradingPaused
+            ? 'Trading paused — waiting for oracle'
+            : submitLabel}
+        </Button>
+      )}
     </Col>
   )
 }
