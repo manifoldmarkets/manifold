@@ -42,9 +42,9 @@ import { buildArray } from 'common/util/array'
 import { floatingEqual } from 'common/util/math'
 import { searchInAny } from 'common/util/parse'
 import { debounce, groupBy, sumBy } from 'lodash'
+import dynamic, { type DynamicOptionsLoadingProps } from 'next/dynamic'
 import Link from 'next/link'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CirclePicker } from 'react-color'
 import toast from 'react-hot-toast'
 import { Button, buttonClass } from 'web/components/buttons/button'
 import {
@@ -396,6 +396,28 @@ const AnswerRow = memo(function AnswerRow(props: {
     />
   )
 })
+
+// Only answer editors ever open this, so it is downloaded on first use.
+const CirclePicker = dynamic(
+  () => import('react-color').then((m) => m.CirclePicker),
+  { loading: CirclePickerLoading }
+)
+
+// Same size as the picker, so the menu doesn't change shape when it arrives.
+function CirclePickerLoading({ error, pastDelay }: DynamicOptionsLoadingProps) {
+  return (
+    <div className="-mb-3.5 -mr-3.5 h-[126px] w-[252px] pr-3.5">
+      {error ? (
+        <p className="text-ink-600 text-sm">
+          The color choices failed to load. You can still type a color code
+          below, or refresh the page to try again.
+        </p>
+      ) : (
+        pastDelay && <LoadingIndicator className="h-full" size="md" />
+      )}
+    </div>
+  )
+}
 
 export const EditAnswerModal = (props: {
   open: boolean
