@@ -818,6 +818,22 @@ export const cleanStoredDoc = (
   return cleaned
 }
 
+/** Whether stored content holds a node of this type, at any depth. */
+export const hasNodeType = (stored: unknown, type: string) => {
+  const unread = [stored]
+  while (unread.length) {
+    const node = unread.pop()
+    if (Array.isArray(node)) {
+      for (const child of node) unread.push(child)
+    } else if (isPlainObject(node)) {
+      const { type: nodeType, content } = node as JSONContent
+      if (nodeType === type) return true
+      unread.push(content)
+    }
+  }
+  return false
+}
+
 /**
  * Content to hand to an editor. A stored document (JSON) is cleaned first.
  * HTML goes through the editor's own parser, which already keeps to the schema.
