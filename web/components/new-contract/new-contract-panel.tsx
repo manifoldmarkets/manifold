@@ -615,8 +615,20 @@ export function NewContractPanel(props: {
       })
 
       if (result?.answers && result.answers.length > 0) {
-        // Append new answers to existing ones
-        updateField('answers', [...formState.answers, ...result.answers])
+        // Fill the rows that are still blank, then append the rest. A row that
+        // was typed in meanwhile stays where it is, and so does the cursor.
+        setFormState((prev) => {
+          if (prev.outcomeType !== 'MULTIPLE_CHOICE') return prev
+          // The AI doesn't know what was typed meanwhile, so it can repeat it.
+          const typed = prev.answers.map((a) => a.trim().toLowerCase())
+          const added = result.answers.filter(
+            (a) => !typed.includes(a.trim().toLowerCase())
+          )
+          const answers = prev.answers.map((a) =>
+            a.trim() ? a : added.shift() ?? a
+          )
+          return { ...prev, answers: [...answers, ...added] }
+        })
         // New answers arrive without probabilities, so fall back to an even split.
         updateField('answerProbs', undefined)
         // Clear answers error when generating answers
@@ -759,7 +771,8 @@ export function NewContractPanel(props: {
   const numAnswers = getAnteAnswerCount(
     formState.answers,
     formState.addAnswersMode,
-    formState.shouldAnswersSumToOne
+    formState.shouldAnswersSumToOne,
+    formState.outcomeType
   )
   const cost = getAnte(
     formState.outcomeType as any,
