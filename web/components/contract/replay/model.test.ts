@@ -3046,3 +3046,97 @@ test('the marker at a late grant follows the same clock as the crowd and board',
   assert.equal(at.cursor, p.positionMoments.at(-1))
   assert.equal(at.cursor, p.board!.find((b) => b.time === 5000)!.at)
 })
+
+test('before the first paid fill, v2 additions split the original Other price only at listing', () => {
+  for (const twice of [false, true]) {
+    const market = {
+      ...linkedAddition,
+      resolutionTime: 6000,
+      answers: twice
+        ? [
+            ...linkedAddition.answers,
+            { id: 'w', text: 'w', isOther: false, createdTime: 4000 },
+          ]
+        : linkedAddition.answers,
+    }
+    const rows = [
+      bet(1, {
+        createdTime: 5000,
+        answerId: 'x',
+        probBefore: 0.5,
+        probAfter: 0.56,
+      }),
+      repricing(2, 'y', 5000, 0.2, 0.18),
+      repricing(3, 'o', 5000, twice ? 0.075 : 0.15, twice ? 0.065 : 0.13),
+      repricing(4, 'z', 5000, 0.15, 0.13),
+      ...(twice ? [repricing(5, 'w', 5000, 0.075, 0.065)] : []),
+    ]
+    const delayed = {
+      ...market,
+      answers: market.answers.map((a) =>
+        a.createdTime === 1 ? { ...a, createdTime: 100 } : a
+      ),
+    }
+    assert.equal(tape(delayed, rows).book!.opening.get('o'), 0.3)
+    const p = makePlan(tape(market, rows), 20)
+    const [before, at, last] = chartEvents(p, [
+      note(1, 2999, 'o'),
+      note(2, 3000, 'o'),
+      note(3, 4000, 'o'),
+    ])
+    assert.equal(before.price, 0.3)
+    assert.equal(at.price, 0.15)
+    assert.equal(last.price, twice ? 0.075 : 0.15)
+    for (const board of [p.board![0], before.board!, at.board!, last.board!]) {
+      assert.ok(
+        Math.abs(board.rows.reduce((sum, r) => sum + r.price!, 0) - 1) < 1e-8
+      )
+    }
+    const single = tape(
+      market,
+      rows.map((b) =>
+        b.answerId === 'o'
+          ? { ...b, amount: 10, shares: 20, isRedemption: false }
+          : b
+      ),
+      market.answers[2]
+    )
+    assert.equal(single.open, 0.3)
+  }
+})
+
+test('dense repeat crossings keep the final transfer and its holder animation on the marker clock', () => {
+  const market = {
+    ...linkedAddition,
+    resolutionTime: 6000,
+    answers: linkedAddition.answers.map((a) =>
+      a.id === 'z' ? { ...a, createdTime: 5800 } : a
+    ),
+  }
+  const rows = [
+    ...Array.from({ length: 150 }, (_, i) =>
+      bet(i + 1, {
+        answerId: i % 2 ? 'o' : 'x',
+        createdTime: 1000 + 10 * i,
+        userId: 'a',
+        shares: i ? 40 : 20,
+      })
+    ),
+    bet(151, {
+      answerId: 'z',
+      createdTime: 5810,
+      userId: 'a',
+      amount: 0,
+      shares: 3100,
+      isRedemption: true,
+      probBefore: 0.2,
+      probAfter: 0.2,
+    }),
+  ]
+  const p = makePlan(tape(market, rows), 20, false, { crowd: 'all' })
+  const [before, at] = chartEvents(p, [note(1, 5799, 'o'), note(2, 5800, 'z')])
+  assert.ok(before.cursor < p.positionMoments.at(-1)!)
+  assert.equal(at.cursor, p.positionMoments.at(-1))
+  assert.equal(at.cursor, p.board!.find((b) => b.time === 5800)!.at)
+  assert.equal(p.holders!.people[0].moves.at(-1)?.at, at.cursor)
+})

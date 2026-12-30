@@ -138,7 +138,8 @@ export function timeCrossings(
   fixed: number,
   holds: (i: number) => number,
   spotlight?: string,
-  executions?: number[]
+  executions?: number[],
+  alignTransfers?: (end: number) => void
 ) {
   // A short overlap in the flights of different traders is fine. Let one
   // trader's repeat reversals queue for up to 160 ms before slowing the
@@ -213,6 +214,18 @@ export function timeCrossings(
       }
       fit(lo, separation)
       for (let i = 0; i < trial.length; i++) moments[i] = trial[i]
+      if (executions && alignTransfers) {
+        alignTransfers(end + extra)
+        // Recompute flights on the new clock without moving any fill.
+        for (let i = 0; i < moments.length; i++) {
+          const prior = h.previous[i]
+          const gap = featured.has(i)
+            ? Math.max(separation, focusTime)
+            : separation
+          flight[i] =
+            prior < 0 ? moments[i] : Math.max(moments[i], flight[prior] + gap)
+        }
+      }
     }
   }
   for (const person of h.people) {

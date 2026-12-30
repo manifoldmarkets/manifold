@@ -443,7 +443,10 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
   )
     throw Error('This market has no usable price history.')
   const loaded = Date.now()
+  const initialOther = splits.initialOther
   if (book) {
+    if (initialOther?.price != null)
+      book.opening.set(initialOther.id, initialOther.price)
     book.quotes.push(...splits.quotes)
     // A newly listed answer only exists after the creation transaction.
     // V1 redemption rows include a provisional price that was never tradable.
@@ -452,6 +455,8 @@ export function tape(m: Market, all: Bet[], a?: Answer): Tape {
       if (q.time === created.get(q.id) && q.price != null)
         book.opening.set(q.id, q.price)
   } else if (a && splits.quotes.length) {
+    if (initialOther?.id === a.id && initialOther.price != null)
+      start = initialOther.price
     for (const q of splits.quotes) {
       if (q.id !== a.id) continue
       if (q.time === a.createdTime && q.price != null) start = q.price
@@ -939,13 +944,21 @@ export function makePlan(
         (swing && (i === swing.from || i === swing.to) ? pause : 0) +
         (finish.has(i) ? holdMove : 0),
       trader,
-      positions === ts ? undefined : executions
+      positions === ts ? undefined : executions,
+      (newEnd) => {
+        // Pacing can compress flexible gaps or extend the cut. Reinterpolate
+        // every transfer from the final fills before animating the crowd.
+        executions.forEach((index, i) => {
+          moments[i] = positionMoments[index]
+        })
+        const cursor = marketClock(ts, moments, start, newEnd, marketRange(t))
+        positions.forEach((e, i) => {
+          if (!('price' in e)) positionMoments[i] = cursor(e.time)
+        })
+      }
     )
     length += extra
     end += extra
-    executions.forEach((index, i) => {
-      moments[i] = positionMoments[index]
-    })
   }
   const feed: number[] = []
   for (let i = 0; i < n; i++) {

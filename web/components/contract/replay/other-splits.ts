@@ -130,10 +130,36 @@ export function otherSplits(m: Market, bets: Bet[]) {
       return getCpmmProbability(answer.pool, answer.p)
     if (!m.isResolved && !answer.resolution) return answer.probability
   }
-  const missing = new Set<Answer>()
   history.sort((a, b) => a.createdTime - b.createdTime)
+  const missing = new Set<Answer>()
+  let initialOther: { id: string; price: number } | undefined
+  const initialListings = new Map<string, number>()
+  // Listings before the first trade have no earlier Other row. Walk back
+  // from the first recorded price. Above the floor, only Other funded each
+  // new answer, so adding the two post-split prices exactly undoes it.
+  if (m.mechanism === 'cpmm-multi-2') {
+    const first = history[0]
+    const firstListing = upper(times, other.createdTime ?? m.createdTime)
+    let after = first ? first.probBefore : poolPrice(other)
+    for (
+      let j = (first ? upper(times, first.createdTime) : times.length) - 1;
+      j >= firstListing;
+      j--
+    ) {
+      if (!price(after) || after <= MIN_CPMM_PROB + 1e-8) break
+      const added = additions[j]
+      const opening =
+        splits.get(j)?.get(added.id) ??
+        earliest.get(added.id)?.probBefore ??
+        poolPrice(added)
+      if (!price(opening) || !price(after + opening)) break
+      initialListings.set(added.id, opening)
+      after += opening
+      if (j === firstListing) initialOther = { id: other.id, price: after }
+    }
+  }
   let i = 0,
-    previous: number | undefined
+    previous: number | undefined = initialOther?.price
   for (const index of [...splits.keys()].sort((a, b) => a - b)) {
     const time = times[index]
     const observed = splits.get(index)!
@@ -159,7 +185,10 @@ export function otherSplits(m: Market, bets: Bet[]) {
       quotes.push({ id: answer.id, time, price: value, split: true })
       missing.delete(answer)
     }
-    let opening = observed.get(added.id) ?? firstPrice(added)
+    let opening =
+      observed.get(added.id) ??
+      firstPrice(added) ??
+      initialListings.get(added.id)
     if (!price(opening) && m.mechanism === 'cpmm-multi-2' && price(previous)) {
       // Further additions can only lower a listed price. If the first
       // observation still equals the solver's upper bound, the answer
@@ -218,6 +247,7 @@ export function otherSplits(m: Market, bets: Bet[]) {
     previous = after
   }
   return {
+    initialOther,
     bets: retimed.size
       ? rows.map((b) => {
           const time = retimed.get(b)
