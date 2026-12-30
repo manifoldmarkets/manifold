@@ -35,6 +35,7 @@ import {
 import { ExpandingInput } from 'web/components/widgets/expanding-input'
 import { UserAvatarAndBadge } from 'web/components/widgets/user-link'
 import { useAdminOrMod } from 'web/hooks/use-admin'
+import { useIsHydrated } from 'web/hooks/use-is-hydrated'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useUser } from 'web/hooks/use-user'
 import { api, report as reportContent } from 'web/lib/api/api'
@@ -355,13 +356,7 @@ export default function PostPage(props: {
 
             <Row className="border-canvas-50 items-center justify-between gap-4 border-b py-4">
               <UserAvatarAndBadge user={creator} />
-              <span className="text-ink-700">
-                {new Date(post.createdTime).toLocaleDateString('en-US', {
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                })}
-              </span>
+              <PostDate time={post.createdTime} />
             </Row>
           </Col>
         )}
@@ -379,6 +374,26 @@ export default function PostPage(props: {
         <PostCommentsActivity post={post} comments={comments} />
       </Col>
     </Page>
+  )
+}
+
+// The server doesn't know the viewer's timezone, so it can write the day before
+// or after. The new key replaces its text with the viewer's date once React has
+// hydrated.
+function PostDate(props: { time: number }) {
+  const isHydrated = useIsHydrated()
+  return (
+    <span
+      key={String(isHydrated)}
+      suppressHydrationWarning
+      className="text-ink-700"
+    >
+      {new Date(props.time).toLocaleDateString('en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+      })}
+    </span>
   )
 }
 
