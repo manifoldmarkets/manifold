@@ -198,8 +198,15 @@ export function useGroupsFromIds(groupIds: string[]) {
   return groups ? groups.filter((g): g is Group => !!g) : groups
 }
 
+// One empty list for every render: a caller's `?? []` is a new one each time,
+// which would load again, render again, and so on without end.
+const NO_SLUGS: string[] = []
+
 export function useListGroupsBySlug(groupSlugs: string[]) {
-  return useAsyncData(groupSlugs, listGroupsBySlug)
+  return useAsyncData(
+    groupSlugs.length > 0 ? groupSlugs : NO_SLUGS,
+    async (slugs) => (slugs.length > 0 ? await listGroupsBySlug(slugs) : [])
+  )
 }
 
 export function useGroupsWhereUserHasRole(userId: string | undefined) {
