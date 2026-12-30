@@ -7,7 +7,7 @@ jest.mock('./supabase/init', () => ({
 jest.mock('./utils', () => ({
   getContractAndMetricsAndLiquidities: jest.fn(),
   isProd: () => true,
-  log: jest.fn(),
+  log: Object.assign(jest.fn(), { error: jest.fn() }),
   revalidateStaticProps: jest.fn(),
 }))
 jest.mock('./helpers/user-contract-loans', () => ({
@@ -51,6 +51,7 @@ import {
 } from './supabase/init'
 import {
   getContractAndMetricsAndLiquidities,
+  log,
   revalidateStaticProps,
 } from './utils'
 import { broadcastUpdatedContract } from './websockets/helpers'
@@ -148,9 +149,23 @@ it('reports commit only after the transaction promise succeeds, before post-comm
   )
 })
 
-it('preserves the committed outcome when revalidation rejects', async () => {
-  const error = new Error('revalidation failed')
+it('still tells the traders when the page refresh fails, and logs the failure', async () => {
+  const error = new Error('fetch failed')
   jest.mocked(revalidateStaticProps).mockRejectedValueOnce(error)
+  const observe = jest.fn()
+  await resolveMarketHelper(contract, user, user, { outcome: 'YES' }, observe)
+  expect(observe.mock.calls).toEqual([['started'], ['committed']])
+  expect(commit).toHaveBeenCalledTimes(1)
+  expect(createContractResolvedNotifications).toHaveBeenCalledTimes(1)
+  expect(log.error).toHaveBeenCalledWith(
+    'Revalidating resolved market game failed',
+    { error }
+  )
+})
+
+it('preserves the committed outcome when a later step rejects', async () => {
+  const error = new Error('notifications failed')
+  jest.mocked(createContractResolvedNotifications).mockRejectedValueOnce(error)
   const observe = jest.fn()
   await expect(
     resolveMarketHelper(contract, user, user, { outcome: 'YES' }, observe)
@@ -357,11 +372,11 @@ describe('one final balance per user (rounds 3 to 5)', () => {
   it('has announced them before a follow-up step throws (round 5)', async () => {
     const created = cancelWithClawback()
     jest
-      .mocked(revalidateStaticProps)
-      .mockRejectedValueOnce(new Error('revalidation timed out'))
+      .mocked(createContractResolvedNotifications)
+      .mockRejectedValueOnce(new Error('notifications failed'))
     await expect(
       resolveMarketHelper(created, user, user, { outcome: 'CANCEL' })
-    ).rejects.toThrow('revalidation timed out')
+    ).rejects.toThrow('notifications failed')
     expect(broadcastUserUpdates).toHaveBeenCalledTimes(1)
     expect(broadcastUserUpdates).toHaveBeenCalledWith(finals)
     expect(
