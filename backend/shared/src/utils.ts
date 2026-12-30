@@ -375,7 +375,9 @@ export const isApiKeyFresh = async (
 export const getPrivateUsersNotSent = async (
   preference: 'trending_markets' | 'profit_loss_updates',
   limit: number,
-  pg: SupabaseDirectClient
+  pg: SupabaseDirectClient,
+  // Picked only once everyone else has been.
+  lastUserIds: string[] = []
 ) => {
   return await pg.map(
     `select pu.data, u.name,
@@ -392,8 +394,9 @@ export const getPrivateUsersNotSent = async (
          } = false
          and (pu.data->'notificationPreferences'->>'opt_out_all')::jsonb <> '["email"]'
          and pu.data->>'email' is not null
+         ${lastUserIds.length > 0 ? 'order by pu.id = any($3)' : ''}
          limit $1`,
-    [limit, preference],
+    [limit, preference, lastUserIds],
     (row) => ({
       ...(row.data as PrivateUser),
       createdTime: tsToMillis(row.created_time as string),
