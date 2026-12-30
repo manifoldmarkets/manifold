@@ -6,6 +6,7 @@ import { User } from 'common/user'
 import { buildArray, filterDefined } from 'common/util/array'
 import { DAY_MS, YEAR_MS } from 'common/util/time'
 import { uniq } from 'lodash'
+import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
@@ -26,6 +27,7 @@ import { MultipleOrSingleAvatars } from 'web/components/multiple-or-single-avata
 import DropdownMenu from 'web/components/widgets/dropdown-menu'
 import { useTextEditor } from 'web/components/widgets/editor'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
+import { linkClass } from 'web/components/widgets/site-link'
 import {
   RestrictedBadge,
   UserAvatarAndBadge,
@@ -35,7 +37,6 @@ import {
   usePrivateMessages,
   useSortedPrivateMessageMemberships,
 } from 'web/hooks/use-private-messages'
-import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
 import { useUser } from 'web/hooks/use-user'
 import { useUsersInStore } from 'web/hooks/use-user-supabase'
 import {
@@ -46,6 +47,7 @@ import {
 } from 'web/lib/api/api'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { getNativePlatform } from 'web/lib/native/is-native'
+import { isShellPage } from 'web/lib/native/native-message-source'
 import { track } from 'web/lib/service/analytics'
 import {
   useGroupedMessages,
@@ -57,6 +59,13 @@ export default function PrivateMessagesPage() {
   const { channelId: channelIdString } = router.query as { channelId: string }
   const channelId = router.isReady ? parseInt(channelIdString) : undefined
   const user = useUser()
+
+  // Not in the app: there, "signed out" can just mean the app hasn't handed
+  // over the session yet, and leaving would lose the chat they opened.
+  useEffect(() => {
+    if (user === null && !isShellPage(window)) router.replace('/')
+  }, [user])
+
   return (
     <Page trackPageView={'private messages page'}>
       {router.isReady && channelId && user ? (
@@ -72,15 +81,13 @@ export function PrivateMessagesContent(props: {
   user: User
   channelId: number
 }) {
-  useRedirectIfSignedOut()
-
   const { channelId, user } = props
   const channelMembership = useSortedPrivateMessageMemberships(
     user.id,
     1,
     channelId
   )
-  const { channels, memberIdsByChannelId } = channelMembership
+  const { channels, memberIdsByChannelId, confirmedEmpty } = channelMembership
   const thisChannel = channels?.find((c) => c.channel_id == channelId)
   const loaded = channels !== undefined && channelId
   const memberIds = thisChannel
@@ -95,6 +102,14 @@ export function PrivateMessagesContent(props: {
           user={user}
           memberIds={memberIds ?? []}
         />
+      ) : confirmedEmpty ? (
+        <Col className="text-ink-700 items-center gap-2 px-4 py-12 text-center">
+          <span className="text-lg font-semibold">Chat not found</span>
+          <span>It doesn't exist, or you're not in it.</span>
+          <Link href="/messages" className={linkClass}>
+            See all your messages
+          </Link>
+        </Col>
       ) : (
         <LoadingIndicator />
       )}
