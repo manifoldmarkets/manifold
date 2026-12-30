@@ -62,6 +62,7 @@ export function useSportHref() {
 export function LeagueRail(props: {
   sport: SportSelection
   leagues: BdlLeagueKey[]
+  liveCounts?: Partial<Record<BdlLeagueKey, number>>
   /** Every sport's leagues with games on (railLeagues), until the page's own. */
   seed?: BdlLeagueKey[]
   /** Leagues the row leaves out (esports, with All sports' switch off). */
@@ -107,6 +108,10 @@ export function LeagueRail(props: {
         showArrowsOnHover
       >
         {[undefined, ...choices].map((key) => {
+          const live =
+            key && (view === 'schedule' || view === 'live')
+              ? props.liveCounts?.[key]
+              : undefined
           const href = key
             ? leagueHref(key, view)
             : sportsViewHref(sport === 'all' ? 'all' : family, view)
@@ -130,6 +135,16 @@ export function LeagueRail(props: {
                 )}
               >
                 {key ? BDL_LEAGUES[key].shortLabel : 'All leagues'}
+                {!!live && (
+                  <span className="text-scarlet-600 ml-1.5 hidden items-center gap-1 tabular-nums sm:inline-flex">
+                    <span
+                      aria-hidden
+                      className="bg-scarlet-500 h-1.5 w-1.5 rounded-full"
+                    />
+                    {live}
+                    <span className="sr-only"> live</span>
+                  </span>
+                )}
               </span>
             </Link>
           )

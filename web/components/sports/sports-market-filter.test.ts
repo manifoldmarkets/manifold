@@ -8,12 +8,58 @@ import {
 } from 'common/sports-schedule'
 import { DAY_MS } from 'common/util/time'
 import {
+  closingPreview,
   futuresSections,
   marketFitsSport,
   marketInLeague,
   marketSport,
   sportsIndexBySlug,
 } from './sports-market-filter'
+
+test('closing links exclude unavailable, hidden or out-of-scope contracts and cap the earliest distinct three', () => {
+  const open = (id: string, closeTime = 11) => ({
+    id,
+    closeTime,
+    creatorId: 'creator',
+    deleted: false,
+    isResolved: false,
+    visibility: 'public' as const,
+    groupSlugs: ['soccer'],
+  })
+  const markets = [
+    open('old-response'),
+    { ...open('hidden'), groupSlugs: ['esports'] },
+    { ...open('unlisted'), visibility: 'unlisted' as const },
+    { ...open('deleted'), deleted: true },
+    { ...open('settled'), isResolved: true },
+    { ...open('void'), resolution: 'CANCEL' as const },
+    open('closed', 10),
+    open('bad', Infinity),
+    open('nan', NaN),
+    open('fourth', 15),
+    open('third', 14),
+    open('first', 12),
+    open('first', 12),
+    open('second', 13),
+  ]
+  const ids = markets.slice(1).map((m) => m.id)
+  const shown = closingPreview(
+    markets,
+    ids,
+    undefined,
+    (slugs) => !!slugs?.includes('esports'),
+    10
+  )
+  assert.deepEqual(
+    shown.map((m) => m.id),
+    ['first', 'second', 'third']
+  )
+  for (const league of ['nba', null] as const)
+    assert.deepEqual(
+      closingPreview(markets, ids, league, () => false, 10),
+      []
+    )
+})
 
 const sport = (
   key: string,

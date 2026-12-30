@@ -27,20 +27,22 @@ export const SPOTLIGHT_PICK_HOLD_MS = 30_000
 type SpotlightItem = ScheduleGame | RaceSessionEvent
 
 /**
- * The All sports page's featured slot: a hero per sport (up to three), taking
- * turns in the spotlight. A row of segments names them and fills toward the
- * next turn; picking one shows it. The turns wait while the mouse is over the
- * spotlight or focus is in it (a bet dialog opened from it included), for a
+ * The All sports page's featured slot: a hero per sport (up to three), side
+ * by side when they fit, taking turns otherwise. The carousel's segments
+ * name each event and fill toward the next turn. Picking one shows it.
+ * The turns wait while the mouse is over the spotlight or focus is in it
+ * (a bet dialog opened from it included), for a
  * while after a pick, and while paused; under reduced motion they don't run.
- * The heroes share one grid cell, so the box is as tall as the tallest and
+ * The carousel slides share one grid cell, so it's as tall as the tallest and
  * nothing below moves. With one item it's just that hero.
  */
 export function SportsSpotlight<T extends SpotlightItem>(props: {
   items: T[]
+  sideBySide: boolean
   /** The item's hero, made to fill the height of the shared cell. */
   renderHero: (item: T) => ReactNode
 }) {
-  const { items, renderHero } = props
+  const { items, sideBySide, renderHero } = props
   const baseId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -60,7 +62,7 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
     if (active && active.id !== activeId) setActiveId(active.id)
   }, [activeIndex, active?.id, activeId])
 
-  const many = items.length > 1
+  const carousel = !sideBySide && items.length > 1
   const reducedMotion = usePrefersReducedMotion()
   const visible = useIsPageVisible()
   const [paused, setPaused] = usePersistentInMemoryState(
@@ -73,7 +75,7 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
   const [held, setHeld] = useState(false)
   const holdTimer = useRef<ReturnType<typeof setTimeout>>()
   useEffect(() => () => clearTimeout(holdTimer.current), [])
-  const rotates = many && !reducedMotion
+  const rotates = carousel && !reducedMotion
   // Scrolled out of view it waits, so the page never changes under a reader.
   const running =
     rotates && !paused && !hovered && !focused && !held && visible && inView
@@ -107,6 +109,12 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
   // does, so pressing Play plays.
   const onFocus = (e: FocusEvent<HTMLDivElement>) => {
     const target = e.target
+    // Keep a focused game selected if the board narrows to a carousel.
+    if (sideBySide) {
+      const slide = target.closest('[data-spotlight-id]')
+      const id = slide?.getAttribute('data-spotlight-id')
+      if (id) setActiveId(id)
+    }
     if (target.closest('[data-spotlight-toggle]')) return
     if (target.closest('[data-spotlight-tab]') && !isFocusVisible(target))
       return
@@ -119,15 +127,18 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
   return (
     <div
       ref={rootRef}
-      role={many ? 'region' : undefined}
-      aria-roledescription={many ? 'carousel' : undefined}
-      aria-label={many ? 'Spotlight' : undefined}
+      role={items.length > 1 ? 'region' : undefined}
+      aria-roledescription={carousel ? 'carousel' : undefined}
+      aria-label={items.length > 1 ? 'Spotlight' : undefined}
       onFocus={onFocus}
       onBlur={() => setFocused(false)}
-      className="flex min-w-0 flex-col gap-1.5"
+      className={clsx(
+        'flex min-w-0 flex-col gap-1.5',
+        sideBySide && items.length === 2 && 'col-span-2'
+      )}
     >
-      {many && (
-        <div className="flex min-w-0 items-center gap-1">
+      {carousel && (
+        <div className="@container/turns flex min-w-0 items-center gap-1">
           <div
             role="tablist"
             aria-label="Spotlight events"
@@ -191,11 +202,12 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
       )}
       <div
         className={clsx(
-          'grid min-w-0',
-          phone && many && 'items-start overflow-hidden'
+          'grid min-w-0 flex-1',
+          sideBySide && 'auto-cols-fr grid-flow-col gap-3',
+          phone && carousel && 'items-start overflow-hidden'
         )}
         style={
-          phone && many && phoneHeight !== undefined
+          phone && carousel && phoneHeight !== undefined
             ? {
                 height: phoneHeight,
                 transition: reducedMotion ? undefined : 'height 300ms ease-out',
@@ -207,9 +219,10 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
           <SpotlightSlide
             key={item.id}
             id={panelId(index)}
-            labelledBy={many ? tabId(index) : undefined}
-            active={index === activeIndex}
-            onHeight={phone && many ? setPhoneHeight : undefined}
+            itemId={item.id}
+            labelledBy={carousel ? tabId(index) : undefined}
+            active={!carousel || index === activeIndex}
+            onHeight={phone && carousel ? setPhoneHeight : undefined}
           >
             {renderHero(item)}
           </SpotlightSlide>
@@ -246,7 +259,7 @@ function SpotlightTab(props: {
       onClick={props.onPick}
       onKeyDown={props.onKeyDown}
       className={clsx(
-        'relative flex min-h-[48px] min-w-0 flex-col justify-center rounded-lg px-2 pb-2.5 pt-1.5 text-left transition-colors sm:px-3',
+        '@[28rem]/turns:px-3 relative flex min-h-[48px] min-w-0 flex-col justify-center rounded-lg px-2 pb-2.5 pt-1.5 text-left transition-colors',
         'focus-visible:ring-primary-500 focus-visible:outline-none focus-visible:ring-2',
         selected
           ? 'bg-primary-50 ring-primary-200 text-ink-1000 ring-1 ring-inset'
@@ -255,7 +268,7 @@ function SpotlightTab(props: {
     >
       <span
         className={clsx(
-          'flex min-w-0 items-center gap-1 text-[11px] font-semibold uppercase leading-4 tracking-wide sm:gap-1.5',
+          '@[28rem]/turns:gap-1.5 flex min-w-0 items-center gap-1 text-[11px] font-semibold uppercase leading-4 tracking-wide',
           selected ? 'text-primary-700' : 'text-ink-500'
         )}
       >
@@ -267,16 +280,16 @@ function SpotlightTab(props: {
               aria-hidden
               className="bg-scarlet-500 h-1.5 w-1.5 rounded-full motion-safe:animate-pulse"
             />
-            <span className="sr-only sm:not-sr-only">Live</span>
+            <span className="@[28rem]/turns:not-sr-only sr-only">Live</span>
           </span>
         )}
       </span>
-      <span className="truncate text-[13px] font-semibold leading-5 sm:text-sm">
+      <span className="@[28rem]/turns:text-sm truncate text-[13px] font-semibold leading-5">
         {title}
       </span>
       <span
         aria-hidden
-        className="bg-ink-200 absolute inset-x-2 bottom-1 h-[3px] overflow-hidden rounded-full sm:inset-x-3"
+        className="bg-ink-200 @[28rem]/turns:inset-x-3 absolute inset-x-2 bottom-1 h-[3px] overflow-hidden rounded-full"
       >
         {selected && progress}
       </span>
@@ -290,6 +303,7 @@ function SpotlightTab(props: {
  */
 function SpotlightSlide(props: {
   id: string
+  itemId: string
   labelledBy?: string
   active: boolean
   /** While shown, reports its own height as it changes (the phone layout). */
@@ -319,12 +333,15 @@ function SpotlightSlide(props: {
     <div
       ref={setInert}
       id={props.id}
+      data-spotlight-id={props.itemId}
       role={labelledBy ? 'tabpanel' : undefined}
       aria-roledescription={labelledBy ? 'slide' : undefined}
       aria-labelledby={labelledBy}
       aria-hidden={active ? undefined : true}
       className={clsx(
-        'col-start-1 row-start-1 flex min-w-0 flex-col transition-opacity duration-500 ease-out motion-reduce:transition-none',
+        'flex min-w-0 flex-col',
+        labelledBy &&
+          'col-start-1 row-start-1 transition-opacity duration-500 ease-out motion-reduce:transition-none',
         active ? 'relative z-[1] opacity-100' : 'pointer-events-none opacity-0'
       )}
     >

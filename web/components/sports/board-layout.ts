@@ -28,3 +28,19 @@ export const TILE_SPANS: Record<TileKind, Record<BoardColumns, number>> = {
 
 export const tileSpan = (kind: TileKind, columns: BoardColumns) =>
   TILE_SPANS[kind][columns]
+
+/** Each scoreboard needs about a phone's width. */
+export const highlightColumns = (width: number) =>
+  width >= 960 ? 3 : width >= 640 ? 2 : 1
+
+/** When the highlights don't all fit, keep the carousel in one column.
+ * This never changes which fixtures the feed assigns to the spotlight. */
+export function highlightLayout(width: number, highlights: number) {
+  const columns = highlightColumns(width)
+  const sideBySide = highlights > 1 && highlights <= columns
+  const used = sideBySide ? highlights : 1
+  return {
+    sideBySide,
+    markets: columns === 1 ? 'none' : used < columns ? 'beside' : 'below',
+  } as const
+}

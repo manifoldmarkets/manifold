@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import dayjs from 'dayjs'
-import { ReactNode, useEffect, useState } from 'react'
+import { ComponentProps, ReactNode, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   raceHeart,
@@ -22,10 +22,12 @@ import {
 import { RaceWeekendHero } from 'web/components/sports/race-weekend-hero'
 import { SportsSpotlight } from 'web/components/sports/sports-spotlight'
 import { LoadMoreUntilNotVisible } from 'web/components/widgets/visibility-observer'
+import { useMeasureSize } from 'web/hooks/use-measure-size'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { BoardGrid } from './board-grid'
-import { TileKind } from './board-layout'
+import { highlightColumns, highlightLayout, TileKind } from './board-layout'
+import { ClosingMarkets } from './closing-markets'
 import type { EsportsChoice } from './esports-switch'
 import { FeedFilter, GameFeedTools } from './game-feed-tools'
 import { SearchAllMarkets } from './sports-market-sections'
@@ -49,6 +51,7 @@ import {
   compareGameStartTime,
   scheduleDayKey,
   groupScheduleDays,
+  leagueHighlights,
   compareGameVolume,
   selectFeaturedGame,
 } from './game-feed-utils'
@@ -90,9 +93,11 @@ export function GameFeed(props: {
   fullRaceHero?: boolean
   /**
    * Instead of one featured card, the spotlight: the most traded event of
-   * each of the three busiest sports, taking turns (the All sports page).
+   * each of the three busiest sports (the All sports page).
    */
   spotlight?: boolean
+  /** Existing non-game markets on this schedule, with a link to Futures. */
+  closing?: Omit<ComponentProps<typeof ClosingMarkets>, 'beside'>
   /** Under the featured card while no filter is on: F1's title fight. */
   belowFeatured?: ReactNode
   /** Shown when there is nothing live or upcoming. */
@@ -206,16 +211,18 @@ export function GameFeed(props: {
   useEffect(() => {
     if (spotlight) setSpotlightIds(selectedSpotlight.map((item) => item.id))
   }, [spotlightKey])
-  // What leads the board: the spotlight, or the one featured card.
-  const featuredItems: FeedItem[] =
-    view === 'cards' && !hasFilters
-      ? spotlight
-        ? selectedSpotlight
-        : selectedFeatured
-        ? [selectedFeatured]
-        : []
-      : []
+  const { elemRef, width = 0 } = useMeasureSize()
+  const highlights = (): FeedItem[] => {
+    if (view !== 'cards' || hasFilters) return []
+    if (spotlight) return selectedSpotlight
+    if (!selectedFeatured) return []
+    if (props.closing?.refs.length === 0 && !isSession(selectedFeatured))
+      return leagueHighlights(selectedFeatured, active, highlightColumns(width))
+    return [selectedFeatured]
+  }
+  const featuredItems = highlights()
   const featured = featuredItems[0]
+  const layout = highlightLayout(width, featuredItems.length)
   const onSelectedDay = (item: FeedItem) =>
     date === 'all' || scheduleDayKey(item) === date
   const filteredGames = active.filter(
@@ -453,10 +460,13 @@ export function GameFeed(props: {
       </>
     )
 
+  const closing = featured && props.closing && layout.markets !== 'none' && (
+    <ClosingMarkets {...props.closing} beside={layout.markets === 'beside'} />
+  )
   const content = (
     <div className="min-w-0">
       <Col className="min-w-0 gap-5">
-        <div className="space-y-2">
+        <div className="space-y-2 empty:hidden">
           {inlineTools}
           {narrowed && (
             <div
@@ -507,14 +517,23 @@ export function GameFeed(props: {
             </p>
           )}
         </div>
-        {spotlight
-          ? featuredItems.length > 0 && (
+        {featured && (
+          <div
+            ref={elemRef}
+            className="grid min-w-0 auto-cols-fr grid-flow-col gap-3"
+          >
+            {spotlight ? (
               <SportsSpotlight
                 items={featuredItems}
+                sideBySide={layout.sideBySide}
                 renderHero={(item) => renderHero(item, true)}
               />
-            )
-          : featured && renderHero(featured)}
+            ) : (
+              featuredItems.map((item) => renderHero(item, !!props.closing))
+            )}
+            {layout.markets === 'beside' && closing}
+          </div>
+        )}
         {!hasFilters && belowFeatured}
         {filtered.length === 0 && (
           <div className="border-ink-200 rounded-xl border border-dashed px-5 py-8 text-center">
@@ -582,6 +601,7 @@ export function GameFeed(props: {
             {renderItems(live)}
           </Col>
         )}
+        {layout.markets === 'below' && closing}
         {days.map(
           (day) =>
             day.listed.length > 0 && (

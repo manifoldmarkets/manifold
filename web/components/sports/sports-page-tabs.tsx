@@ -221,10 +221,15 @@ export function SportsPageTabs(props: {
         navigationView={view === 'live' ? 'live' : 'schedule'}
         searchScope={markets.sport}
         noun={noun}
-        // All sports leads with a rotating spotlight, one event per sport;
-        // a sport's page (or a league picked here) keeps one featured card.
+        // All sports leads with a spotlight, one event per sport;
+        // a sport's page (or a league picked here) leads with its featured game.
         spotlight={
           sport === 'all' && view === 'schedule' && league === undefined
+        }
+        closing={
+          view === 'schedule' && !feed.fullRaceHero && league !== 'f1'
+            ? { refs, league, href: tabHref('futures') }
+            : undefined
         }
         // F1 picked under All sports shows the weekend as Motorsport does:
         // the next one, in full.

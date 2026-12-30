@@ -1,6 +1,10 @@
 import { orderBy, partition, uniqBy } from 'lodash'
 import { BDL_LEAGUE_KEYS, BDL_LEAGUES, BdlLeagueKey } from 'common/bdl/leagues'
-import { sportsLeagueForSlug } from 'common/sports-league-label'
+import type { Contract } from 'common/contract'
+import {
+  sportsLeagueForSlug,
+  sportsNavigationLeague,
+} from 'common/sports-league-label'
 import { sportsFamily } from 'common/sports-navigation-family'
 import {
   AnySportKey,
@@ -10,6 +14,46 @@ import {
   SportsSubtopic,
 } from 'common/sports-schedule'
 import { DAY_MS } from 'common/util/time'
+import type { HidesBlocked } from './blocked-topics-state'
+
+/** A schedule ref is only an ID and a time. Recheck the fetched market
+ * against the current scope and its own close before linking to it. */
+type ClosingMarket = Pick<
+  Contract,
+  | 'id'
+  | 'creatorId'
+  | 'deleted'
+  | 'visibility'
+  | 'groupSlugs'
+  | 'isResolved'
+  | 'resolution'
+  | 'closeTime'
+>
+export function closingPreview<T extends ClosingMarket>(
+  contracts: readonly T[],
+  ids: readonly string[],
+  league: BdlLeagueKey | null | undefined,
+  hides: HidesBlocked,
+  now: number
+) {
+  const available = contracts.filter(
+    (c): c is T & { closeTime: number } =>
+      ids.includes(c.id) &&
+      !c.deleted &&
+      c.visibility === 'public' &&
+      !c.isResolved &&
+      !c.resolution &&
+      c.closeTime !== undefined &&
+      Number.isFinite(c.closeTime) &&
+      c.closeTime > now &&
+      !hides(c.groupSlugs) &&
+      (league === undefined ||
+        (league !== null &&
+          sportsNavigationLeague(c, c.groupSlugs?.map(sportsLeagueForSlug)) ===
+            league))
+  )
+  return orderBy(uniqBy(available, 'id'), 'closeTime').slice(0, 3)
+}
 
 /** A future closes at least this far out; sooner is an ordinary market. */
 export const FUTURE_MIN_MS = 21 * DAY_MS

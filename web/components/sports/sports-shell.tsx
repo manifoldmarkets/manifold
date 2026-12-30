@@ -36,6 +36,7 @@ export function SportsShell(props: {
   selected: SportSelection
   rail: SportsRailData | undefined
   leagues?: BdlLeagueKey[]
+  leagueLiveCounts?: Partial<Record<BdlLeagueKey, number>>
   /** Leagues the league row leaves out (esports, while it's hidden). */
   hideLeague?: (league: BdlLeagueKey) => boolean
   /** This week's community markets: their sports join the rail. */
@@ -84,6 +85,7 @@ export function SportsShell(props: {
                   leagues={leagues}
                   seed={rail?.railLeagues}
                   hide={props.hideLeague}
+                  liveCounts={props.leagueLiveCounts}
                 />
               ) : (
                 <div className="flex-1" />

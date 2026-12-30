@@ -1,6 +1,43 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { BoardColumns, TileKind, tileSpan } from './board-layout'
+import {
+  BoardColumns,
+  highlightLayout,
+  TileKind,
+  tileSpan,
+} from './board-layout'
+
+test('a narrow board keeps the carousel and skips the extra market request', () => {
+  for (const width of [0, 366, 639]) {
+    assert.deepEqual(highlightLayout(width, 3), {
+      sideBySide: false,
+      markets: 'none',
+    })
+  }
+})
+
+test('highlights share a row only when every scoreboard fits', () => {
+  assert.deepEqual(highlightLayout(640, 2), {
+    sideBySide: true,
+    markets: 'below',
+  })
+  assert.deepEqual(highlightLayout(959, 3), {
+    sideBySide: false,
+    markets: 'beside',
+  })
+  assert.deepEqual(highlightLayout(960, 3), {
+    sideBySide: true,
+    markets: 'below',
+  })
+  assert.deepEqual(highlightLayout(1152, 2), {
+    sideBySide: true,
+    markets: 'beside',
+  })
+  assert.deepEqual(highlightLayout(1152, 1), {
+    sideBySide: false,
+    markets: 'beside',
+  })
+})
 
 const KINDS: TileKind[] = ['game', 'three-way', 'session']
 
