@@ -134,7 +134,8 @@ export const getUserCalibration: APIHandler<'get-user-calibration'> = async (
         ORDER BY DATE(ts), ts DESC
       ),
       recent AS (
-        SELECT * FROM daily ORDER BY timestamp DESC LIMIT 365
+        -- The last year touches 366 days. One more for the last one before it.
+        SELECT * FROM daily ORDER BY timestamp DESC LIMIT 367
       )
       SELECT * FROM recent ORDER BY timestamp ASC
       `,
@@ -302,26 +303,34 @@ export const getUserCalibration: APIHandler<'get-user-calibration'> = async (
     profit: h.balance + h.investment_value + h.spice_balance - h.total_deposits,
   }))
 
+  // The last year. It starts from the last snapshot before it, if there is one:
+  // a snapshot is only saved when something changed, so that is how the
+  // portfolio stood when the year began. The history can go back much further.
+  const yearStart = Date.now() - 365 * DAY_MS
+  const lastYear = portfolioHistoryFormatted.filter(
+    (_, i) =>
+      (portfolioHistoryFormatted[i + 1]?.timestamp ?? Infinity) > yearStart
+  )
+
   // Calculate total profit from portfolio history (current profit, consistent with profile page)
-  const firstPoint = portfolioHistoryFormatted[0]
-  const lastPoint =
-    portfolioHistoryFormatted[portfolioHistoryFormatted.length - 1]
+  const firstPoint = lastYear[0]
+  const lastPoint = lastYear[lastYear.length - 1]
   const totalProfit = lastPoint?.profit ?? 0
   // Profit over the 365-day window
   const profit365 = (lastPoint?.profit ?? 0) - (firstPoint?.profit ?? 0)
 
-  // Calculate volatility, Sharpe ratio, and max drawdown from portfolio history
+  // Calculate volatility, Sharpe ratio, and max drawdown over that year
   let volatility = 0
   let sharpeRatio = 0
   let maxDrawdown = 0
 
-  if (portfolioHistoryFormatted.length >= 2) {
+  if (lastYear.length >= 2) {
     // Calculate daily profit changes normalized by portfolio value
     // Data is already sampled to one point per day, so each interval is ~1 day
     const dailyReturns: number[] = []
-    for (let i = 1; i < portfolioHistoryFormatted.length; i++) {
-      const prev = portfolioHistoryFormatted[i - 1]
-      const curr = portfolioHistoryFormatted[i]
+    for (let i = 1; i < lastYear.length; i++) {
+      const prev = lastYear[i - 1]
+      const curr = lastYear[i]
       const profitChange = curr.profit - prev.profit
       const avgValue = (curr.value + prev.value) / 2
       const daysBetween = (curr.timestamp - prev.timestamp) / DAY_MS
@@ -359,9 +368,9 @@ export const getUserCalibration: APIHandler<'get-user-calibration'> = async (
 
     // Calculate maximum drawdown based on PROFIT (not portfolio value)
     // This matches the profit graph shown to users
-    let peakProfit = portfolioHistoryFormatted[0].profit
-    let valueAtPeakProfit = portfolioHistoryFormatted[0].value
-    for (const point of portfolioHistoryFormatted) {
+    let peakProfit = lastYear[0].profit
+    let valueAtPeakProfit = lastYear[0].value
+    for (const point of lastYear) {
       if (point.profit > peakProfit) {
         peakProfit = point.profit
         valueAtPeakProfit = point.value
