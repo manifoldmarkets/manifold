@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { PerpOrder } from 'common/perps/orders'
 import { useUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
+import { setVisibleInterval } from 'web/lib/util/visible-interval'
 import { toast } from 'react-hot-toast'
 
 // Server persistence, rather than component refs, recovers pending orders on
@@ -77,10 +78,11 @@ export const usePerpOrder = (contractId: string, onFilled?: () => void) => {
       if (finished && !disposed) void load()
     }
     void load()
-    const timer = setInterval(load, 2000)
+    // An order that finishes while the tab is hidden is reported on return.
+    const stop = setVisibleInterval(load, 2000)
     return () => {
       disposed = true
-      clearInterval(timer)
+      stop()
     }
   }, [contractId, user?.id])
   return {
