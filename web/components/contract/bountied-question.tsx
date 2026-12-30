@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import { ContractComment } from 'common/comment'
 import { BountiedQuestionContract } from 'common/contract'
 import { User } from 'common/user'
-import { formatMoney } from 'common/util/format'
+import { formatMoney, formatMoneyNoMoniker } from 'common/util/format'
 import { useState } from 'react'
 import { FaXmark } from 'react-icons/fa6'
 import { TbMoneybag } from 'react-icons/tb'
@@ -40,7 +40,7 @@ export function BountyLeft(props: {
           <span className="text-lg font-semibold text-teal-600">
             {formatMoney(bountyLeft)}
           </span>
-          <span> / {totalBounty}</span>{' '}
+          <span> / {formatMoneyNoMoniker(totalBounty)}</span>{' '}
         </Row>
         <div className="text-sm">bounty left</div>
       </Col>
@@ -51,7 +51,10 @@ export function BountyLeft(props: {
       <span className="font-semibold text-teal-600">
         {formatMoney(bountyLeft)}
       </span>
-      <span className="text-ink-500 text-xs"> / {totalBounty} bounty left</span>{' '}
+      <span className="text-ink-500 text-xs">
+        {' '}
+        / {formatMoneyNoMoniker(totalBounty)} bounty left
+      </span>{' '}
       <InfoTooltip
         text={`The bounty that the creator has left to pay out.`}
         className="z-50"
