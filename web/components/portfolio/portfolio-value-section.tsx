@@ -4,6 +4,7 @@ import { Period, periodDurations } from 'common/period'
 import { LivePortfolioMetrics } from 'common/portfolio-metrics'
 import { last, sortBy } from 'lodash'
 import { ReactNode, memo, useMemo, useState } from 'react'
+import { Button } from 'web/components/buttons/button'
 import { SizedContainer } from 'web/components/sized-container'
 import { useIsMobile } from 'web/hooks/use-is-mobile'
 import { usePortfolioHistory } from 'web/hooks/use-portfolio-history'
@@ -76,7 +77,10 @@ export const PortfolioValueSection = memo(
     const [currentTimePeriod, setCurrentTimePeriod] =
       useState<Period>(defaultTimePeriod)
 
-    const portfolioHistory = usePortfolioHistory(user.id, currentTimePeriod)
+    const { portfolioHistory, failed, retry } = usePortfolioHistory(
+      user.id,
+      currentTimePeriod
+    )
 
     const [portfolioFocus, setPortfolioFocus] = useState<PortfolioMode>('all')
 
@@ -137,9 +141,23 @@ export const PortfolioValueSection = memo(
         return (
           <Col className={'text-ink-500 mt-2'}>
             <Row className={'gap-2'}>
-              <span>No portfolio history, yet.</span>
+              <span>
+                {currentTimePeriod === 'allTime'
+                  ? 'No portfolio history, yet.'
+                  : 'No portfolio history in this period.'}
+              </span>
             </Row>
           </Col>
+        )
+      }
+      if (failed) {
+        return (
+          <Row className="text-ink-500 mt-2 items-center gap-2" role="alert">
+            Couldn't load portfolio history.
+            <Button size="2xs" color="gray-outline" onClick={retry}>
+              Try again
+            </Button>
+          </Row>
         )
       }
       return (
@@ -158,16 +176,14 @@ export const PortfolioValueSection = memo(
       return (
         <TwombaPortfolioValueSkeleton
           userId={user.id}
-          hideSwitcher={true}
           hideSweepsToggle={true}
           currentTimePeriod={currentTimePeriod}
-          setCurrentTimePeriod={setCurrentTimePeriod}
+          setCurrentTimePeriod={setTimePeriod}
           className={clsx(
             portfolioHistory ? 'h-8' : '',
             graphContainerClassName
           )}
           portfolioGraphElement={noHistoryGraphElement}
-          disabled={true}
           size={size}
           portfolioFocus={portfolioFocus}
           setPortfolioFocus={onSetPortfolioFocus}
@@ -279,11 +295,9 @@ function TwombaPortfolioValueSkeleton(props: {
   portfolioGraphElement:
     | ((width: number, height: number) => ReactNode)
     | undefined
-  hideSwitcher?: boolean
   className?: string
   switcherColor?: ColorType
   userId?: string
-  disabled?: boolean
   size?: 'sm' | 'md'
   portfolioValues?: PortfolioValueType
   graphValues: GraphValueType
@@ -295,9 +309,7 @@ function TwombaPortfolioValueSkeleton(props: {
     currentTimePeriod,
     setCurrentTimePeriod,
     portfolioGraphElement,
-    hideSwitcher,
     switcherColor,
-    disabled,
     className,
     portfolioValues,
     graphValues,
@@ -442,17 +454,14 @@ function TwombaPortfolioValueSkeleton(props: {
             </SizedContainer>
           )}
         </Col>
-        {!hideSwitcher && (
-          <TimeRangePicker
-            currentTimePeriod={currentTimePeriod}
-            setCurrentTimePeriod={setCurrentTimePeriod}
-            color={switcherColor}
-            disabled={disabled}
-            className="bg-canvas-0 border-0"
-            toggleClassName="grow justify-center"
-            ignoreLabels={['1H', '6H']}
-          />
-        )}
+        <TimeRangePicker
+          currentTimePeriod={currentTimePeriod}
+          setCurrentTimePeriod={setCurrentTimePeriod}
+          color={switcherColor}
+          className="bg-canvas-0 border-0"
+          toggleClassName="grow justify-center"
+          ignoreLabels={['1H', '6H']}
+        />
       </Col>
     </Col>
   )
