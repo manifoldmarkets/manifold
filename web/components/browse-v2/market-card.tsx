@@ -500,8 +500,13 @@ function YesNoButtons(props: { contract: BinaryContract; compact?: boolean }) {
 
 // Trade button for everything that isn't a plain yes/no market, styled to
 // match the Yes and No buttons.
-export function TradeButton(props: { contract: Contract; compact?: boolean }) {
-  const { contract, compact } = props
+export function TradeButton(props: {
+  contract: Contract
+  compact?: boolean
+  answerId?: string
+  location?: string
+}) {
+  const { contract, compact, location = 'browse card' } = props
   const user = useUser()
   const [open, setOpen] = useState(false)
   const isMulti = isMultiCpmm(contract)
@@ -521,7 +526,7 @@ export function TradeButton(props: { contract: Contract; compact?: boolean }) {
           e.preventDefault()
           e.stopPropagation()
           track('bet intent', {
-            location: 'browse card',
+            location,
             token: contract.token,
             contractId: contract.id,
             signedOut: !user,
@@ -529,8 +534,11 @@ export function TradeButton(props: { contract: Contract; compact?: boolean }) {
           if (!user) {
             onSignedOutBetPress({
               contractId: contract.id,
-              location: 'browse card',
+              location,
               surface: 'button',
+              ...(props.answerId
+                ? { answerId: props.answerId, outcome: 'YES' }
+                : {}),
             })
             return
           }
@@ -555,7 +563,7 @@ export function TradeButton(props: { contract: Contract; compact?: boolean }) {
             contract={contract as BinaryContract}
             open={open}
             setOpen={setOpen}
-            trackingLocation="browse card"
+            trackingLocation={location}
           />
         ))}
     </StopClicks>

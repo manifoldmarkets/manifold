@@ -4,7 +4,6 @@
 // node --test backend/scripts/tests/signed-out-bet-track.test.cjs
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const lodash = require('lodash')
 const { load } = require('./load-ts.cjs')
 const random = load('common/src/util/random.ts', {})
 const rules = load('common/src/signed-out-bet.ts', {
@@ -15,12 +14,17 @@ const rules = load('common/src/signed-out-bet.ts', {
 function analytics({ insert, api, user = null, pathname = '/browse' }) {
   const inserts = []
   const calls = []
+  const enrollment = load('web/lib/util/home-enrollment.ts', {})
   const { track } = load(
     'web/lib/service/analytics.ts',
     {
       'common/envs/constants': { ENV: 'PROD' },
-      'common/util/object': load('common/src/util/object.ts', { lodash }),
-      'common/stat-surfaces': load('common/src/stat-surfaces.ts', { lodash }),
+      'common/util/object': load('common/src/util/object.ts', {
+        lodash: require('lodash'),
+      }),
+      'common/stat-surfaces': load('common/src/stat-surfaces.ts', {
+        lodash: require('lodash'),
+      }),
       // The same few lines as common/src/supabase/utils.ts.
       'common/supabase/utils': {
         run: async (query) => {
@@ -50,11 +54,21 @@ function analytics({ insert, api, user = null, pathname = '/browse' }) {
           }),
         },
       },
-      'web/lib/util/device-token': { ensureDeviceToken: () => 'device-1' },
+      'web/lib/util/device-token': {
+        ensureDeviceToken: () => 'device-1',
+      },
+      'web/lib/util/home-enrollment': enrollment,
+      'web/lib/util/event-environment': {
+        getEventEnvironment: () => 'production',
+      },
     },
-    { window: { location: { pathname } }, console: { log() {} } }
+    {
+      window: { location: { pathname } },
+      process: { env: { NEXT_PUBLIC_HOME_EXPERIMENT_START: 'set' } },
+      console: { log() {} },
+    }
   )
-  return { track, inserts, calls }
+  return { track, inserts, calls, enrollment }
 }
 
 const exposure = () => ({
@@ -137,4 +151,44 @@ test('events that go through the API answer the same way', async () => {
     },
   })
   assert.equal(await failed.track('view market', { contractId: 'c1' }), false)
+})
+
+test('an environment setting alone does not attach a Home browser id', async () => {
+  const { track, inserts } = analytics({
+    pathname: '/',
+    insert: async () => ({}),
+  })
+  for (const event of ['bet intent', 'click browse contract']) {
+    await track(event, { contractId: 'c' })
+    const { data } = inserts.at(-1).row
+    assert.equal(data.browserId, undefined)
+    assert.equal(data.environment, undefined)
+    assert.equal(data.path, undefined)
+  }
+})
+
+test('signed-out Browse presses and clicks on / carry the browser and environment', async () => {
+  const { track, inserts, enrollment } = analytics({
+    pathname: '/',
+    insert: async () => ({}),
+  })
+  for (const variant of ['control', 'treatment']) {
+    enrollment.setHomeEnrollment({
+      variant,
+      experiment: 'home-landing-v1',
+      browserId: 'browser-1',
+    })
+    for (const event of ['bet intent', 'click browse contract']) {
+      await track(event, { contractId: 'c' })
+      const { data } = inserts.at(-1).row
+      assert.equal(data.environment, 'production')
+      assert.equal(data.browserId, 'browser-1')
+      assert.equal(data.path, '/')
+    }
+    await track('click browse contract', {
+      contractId: 'c',
+      section: 'home grid',
+    })
+    assert.equal(inserts.at(-1).row.data.path, undefined)
+  }
 })

@@ -43,10 +43,19 @@ const handle = (error: unknown) => {
 }
 
 describe('apiErrorHandler cache headers', () => {
-  it.each([401, 403] as const)('marks a %i as no-store', (code) => {
+  it.each([401, 403, 500, 503] as const)('marks a %i as no-store', (code) => {
     const res = handle(new APIError(code, 'refused'))
     expect(res.set).toHaveBeenCalledWith('Cache-Control', 'no-store')
     expect(res.status).toHaveBeenCalledWith(code)
+  })
+
+  it.each([
+    [{ code: '40001' }, 503],
+    [new Error('unexpected'), 500],
+  ] as const)('overrides public caching for %p', (error, status) => {
+    const res = handle(error)
+    expect(res.set).toHaveBeenCalledWith('Cache-Control', 'no-store')
+    expect(res.status).toHaveBeenCalledWith(status)
   })
 
   it.each([400, 404] as const)('leaves a %i alone', (code) => {

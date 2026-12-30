@@ -4,6 +4,7 @@ const { JSDOM } = require('./runtime/node_modules/jsdom')
 const React = require('react')
 const { createRoot } = require('react-dom/client')
 const { load } = require('./load-ts.cjs')
+const { liveContracts } = require('./live-contract.cjs')
 const { act } = React
 const dom = new JSDOM('<body></body>', {
   url: 'https://preview.vercel.app/browse',
@@ -449,6 +450,11 @@ function browseFixture() {
     {
       react: React,
       'common/browse-rollout': rules,
+      'web/lib/util/event-environment': load(
+        'web/lib/util/event-environment.ts',
+        {},
+        globals
+      ),
       'next/router': { useRouter: () => ({ pathname: '/home' }) },
       'web/components/auth-context': { AuthContext },
       'web/hooks/use-persistent-local-state': persistent,
@@ -1076,4 +1082,1572 @@ test('the sidebar links Sports right after Browse, signed in or out, and first i
   assert.equal(signedOut.listScrolls, true)
   assert.equal(signedIn.listScrolls, true)
   assert.equal(phone.listScrolls, false)
+})
+
+const homeRules = load('common/src/home/home-rollout.ts', { '../ab-test': ab })
+const homeLaunch = '2026-01-01T00:00:00Z'
+const startTime = Date.parse(homeLaunch)
+const homeHistory = Array.from({ length: 20 }, (_, i) => ({
+  firstSeenTime: startTime,
+  browserId: 'test-' + i,
+})).find(
+  (history) =>
+    homeRules.getHomeLandingAssignment({
+      preview: false,
+      signedIn: false,
+      experimentStart: startTime,
+      now: startTime,
+      history,
+    }).showHome
+)
+
+function homeFixture(options = {}) {
+  const events = []
+  const router = { query: options.query ?? {} }
+  const state = { reads: 0, signedIn: options.signedIn }
+  const context = {
+    window: {
+      innerWidth: 400,
+      location: { hostname: options.hostname ?? 'manifold.markets' },
+    },
+    process: {
+      env: {
+        NEXT_PUBLIC_HOME_EXPERIMENT_START: options.off
+          ? undefined
+          : options.start ?? homeLaunch,
+        NEXT_PUBLIC_BROWSE_EXPERIMENT_START: options.browseStart,
+      },
+    },
+  }
+  const services = {
+    react: React,
+    'web/lib/util/event-environment': load(
+      'web/lib/util/event-environment.ts',
+      {},
+      context
+    ),
+    'web/lib/service/analytics': {
+      track: (name, data) => events.push({ name, ...data }),
+    },
+  }
+  const enrollment = load('web/lib/util/home-enrollment.ts', {})
+  const tracking = load(
+    'web/components/home-landing/home-tracking.ts',
+    services,
+    context
+  )
+  const { useHomeLanding } = load(
+    'web/hooks/use-home-landing.ts',
+    {
+      ...services,
+      'common/home/home-rollout': homeRules,
+      'web/lib/util/home-enrollment': enrollment,
+      'next/router': { useRouter: () => router },
+      'web/hooks/use-user': { useIsAuthorized: () => state.signedIn },
+      'web/lib/firebase/users': { auth: { currentUser: null } },
+      'web/lib/util/device-token': {
+        getDeviceHistory: () => {
+          state.reads++
+          return 'history' in options ? options.history : homeHistory
+        },
+      },
+    },
+    context
+  )
+  return { useHomeLanding, state, router, events, tracking, enrollment }
+}
+
+test('Home off renders Browse immediately without reading history or logging', async () => {
+  const f = homeFixture({ off: true })
+  const unavailable = () => assert.fail('Home must stay unloaded')
+  const { default: Index } = load('web/pages/index.tsx', {
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    'next/dynamic': { default: () => unavailable },
+    'web/components/home-landing/home-skeleton': { HomeSkeleton: unavailable },
+    'web/hooks/use-home-landing': f,
+    'web/lib/firebase/server-auth': { redirectIfLoggedIn: () => unavailable },
+    './browse': { default: () => 'Browse' },
+  })
+  assert.equal(
+    require('react-dom/server').renderToString(React.createElement(Index)),
+    'Browse'
+  )
+  await mount(() => React.createElement(Index), true)
+  assert.equal(document.body.textContent, 'Browse')
+  assert.equal(f.state.reads, 0)
+  assert.deepEqual(f.events, [])
+})
+
+test('Home decides ineligible visits before auth, waits for eligible ones and remembers the assignment', async () => {
+  for (const history of [
+    undefined,
+    { ...homeHistory, firstSeenTime: startTime - 1 },
+  ]) {
+    const f = homeFixture({ history })
+    const probe = await mount(f.useHomeLanding)
+    assert.equal(probe.value.showHome, false)
+    assert.equal(f.events.length, 0)
+  }
+  const f = homeFixture()
+  const probe = await mount(f.useHomeLanding)
+  assert.equal(probe.value, undefined)
+  assert.equal(f.events.length, 0)
+  f.state.signedIn = false
+  await probe.rerender()
+  assert.equal(probe.value.showHome, true)
+  const renders = []
+  await mount(() => renders.push(f.useHomeLanding()?.showHome))
+  assert.equal(renders[0], true)
+  assert.equal(
+    f.events.filter((e) => e.name === homeRules.HOME_EXPOSURE_EVENT).length,
+    2
+  )
+})
+
+test('Browse tracking requires a live Home enrollment outside preview', async () => {
+  for (const options of [
+    { start: 'invalid' },
+    { start: '2099-01-01T00:00:00Z' },
+    { browseStart: homeLaunch },
+    { signedIn: true },
+    { query: { home: 'preview' } },
+  ]) {
+    const f = homeFixture({ signedIn: false, ...options })
+    await mount(f.useHomeLanding)
+    assert.equal(f.enrollment.getHomeEnrollment(), undefined)
+  }
+  const f = homeFixture({ signedIn: false, query: { q: 'term' } })
+  const probe = await mount(f.useHomeLanding)
+  const enrolled = probe.value.enrollment
+  assert.equal(f.enrollment.getHomeEnrollment(), enrolled)
+  f.router.query = { home: 'preview' }
+  await probe.rerender()
+  assert.equal(f.enrollment.getHomeEnrollment(), undefined)
+  f.router.query = {}
+  await probe.rerender()
+  assert.equal(f.enrollment.getHomeEnrollment(), enrolled)
+  assert.equal(f.events.length, 2)
+})
+
+test('Home honors Browse params without changing the assignment or counting another exposure', async () => {
+  const f = homeFixture({ signedIn: false, query: { q: 'term' } })
+  const probe = await mount(f.useHomeLanding)
+  assert.equal(f.events[0].browseParams, true)
+  assert.equal(f.events[0].variant, 'treatment')
+  for (const key of [
+    'q',
+    's',
+    'f',
+    'ct',
+    't',
+    'p',
+    'fy',
+    'tf',
+    'topic',
+    'sw',
+    'gids',
+    'li',
+    'hb',
+  ]) {
+    f.router.query = { [key]: '' }
+    await probe.rerender()
+    assert.equal(probe.value.showHome, false, key)
+  }
+  f.router.query = { utm_source: 'newsletter' }
+  await probe.rerender()
+  assert.equal(probe.value.showHome, true)
+  assert.equal(f.events.length, 2)
+})
+
+test('Home exposure, view and interactions carry the same environment and browser', async () => {
+  for (const [hostname, expected] of [
+    ['manifold.markets', 'production'],
+    ['www.manifold.markets', 'production'],
+    ['localhost', 'local'],
+    ['127.0.0.1', 'local'],
+    ['preview.vercel.app', 'preview'],
+  ]) {
+    const f = homeFixture({ signedIn: false, hostname })
+    const probe = await mount(f.useHomeLanding)
+    const { HomeTracking, useTrackHome } = f.tracking
+    let send
+    const Child = () => {
+      send = useTrackHome()
+      return null
+    }
+    await mount(
+      () =>
+        React.createElement(
+          HomeTracking.Provider,
+          { value: probe.value.enrollment },
+          React.createElement(Child)
+        ),
+      true
+    )
+    send('home bet press', { contractId: 'one' })
+    assert.deepEqual(
+      f.events.map((e) => e.name),
+      ['home landing exposure', 'home view', 'home bet press']
+    )
+    for (const e of f.events) {
+      assert.equal(e.environment, expected)
+      assert.equal(e.browserId, homeHistory.browserId)
+    }
+  }
+})
+
+function homeContract(hooks) {
+  return load(
+    'web/components/home-landing/use-home-contract.ts',
+    {
+      react: React,
+      'common/envs/constants': { HIDE_FROM_NEW_USER_SLUGS: ['hidden'] },
+      'web/hooks/use-contract': hooks,
+    },
+    globals
+  )
+}
+
+test('Home drops unavailable live contracts and keeps valid ones', async () => {
+  const { useHomeContract } = homeContract({
+    useLiveContractFrom: (contract) => ({ contract, hasLoaded: true }),
+  })
+  const market = { id: 'one', visibility: 'public' }
+  let live = market
+  const probe = await mount(() => useHomeContract(live))
+  assert.equal(probe.value, market)
+  for (const update of [
+    { isResolved: true },
+    { deleted: true },
+    { visibility: 'unlisted' },
+    { closeTime: Date.now() },
+    { groupSlugs: ['hidden'] },
+    {
+      homePageScoreAdjustment: -1,
+      homePageScoreAdjustmentExpiresAt: Date.now() + 60000,
+    },
+  ]) {
+    live = { ...market, ...update }
+    await probe.rerender()
+    assert.equal(probe.value, undefined)
+  }
+})
+
+const homeHour = 3600000
+const homeCacheMs = 120_000
+const homeContracts = (day, lastUpdatedTime = 1) =>
+  Object.fromEntries(
+    ['a', 'b', 'c'].map((id) => [
+      id,
+      {
+        id,
+        question: id,
+        visibility: 'public',
+        lastUpdatedTime,
+        probChanges: { day },
+      },
+    ])
+  )
+
+async function homePage(clockOffset = 0, strict = false, persisted) {
+  const builtTime = Date.now()
+  let now = builtTime + clockOffset
+  let mono = 0
+  const timers = new Set()
+  const nextTimer = () => require('lodash').minBy([...timers], 'at')
+  const page = new window.EventTarget()
+  const browser = new window.EventTarget()
+  browser.setTimeout = (run, delay) => {
+    const timer = { run, at: mono + delay }
+    timers.add(timer)
+    return timer
+  }
+  browser.clearTimeout = (timer) => timers.delete(timer)
+
+  const requests = []
+  const api = (_path, _props, options) => {
+    const request = deferred()
+    requests.push({ ...request, cache: options?.cache })
+    return request.promise
+  }
+  // Back restores a JSON copy before the getter returns the cached object.
+  const live = liveContracts(persisted, undefined, {
+    performance: { now: () => mono },
+  })
+  const { memory } = live
+  const getter = load('client-common/src/hooks/use-api-getter.ts', {
+    react: React,
+    './use-persistent-in-memory-state': memory,
+    './use-event': useEvent,
+  })
+  const empty = () => null
+  const home = homeContract(live.hooks)
+  const { PerpTrade } = load('web/components/home-landing/perp-trade.tsx', {
+    react: React,
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    clsx: { default: require('clsx') },
+    'next/dynamic': { default: () => empty },
+    'web/components/buttons/button': { Button: 'button' },
+    'web/components/layout/modal': {
+      Modal: ({ children }) =>
+        React.createElement('dialog', { open: true }, children),
+    },
+  })
+  const Card = ({ contract, market }) => {
+    const current = home.useHomeContract(contract ?? market.contract)
+    if (!current) return null
+    return React.createElement(
+      React.Fragment,
+      null,
+      React.createElement(
+        'output',
+        { 'data-id': current.id },
+        current.probChanges.day
+      ),
+      current.mechanism === 'perp' &&
+        React.createElement(PerpTrade, { contract: current })
+    )
+  }
+  const shared = {
+    react: React,
+    lodash: require('lodash'),
+    clsx: { default: require('clsx') },
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    'common/home/home-config': {
+      HOME_CACHE_MS: homeCacheMs,
+      HOME_MAX_AGE_MS: homeHour,
+      HOME_FEATURED_COUNT: 3,
+      HOME_MOVERS_COUNT: 4,
+      HOME_CARDS_PER_TAB: 12,
+    },
+    './home-tracking': {
+      HomeTracking: React.createContext(),
+      useTrackHome: () => empty,
+    },
+    './use-home-contract': home,
+  }
+  let tabs
+  const { HomeLanding } = load(
+    'web/components/home-landing/home-landing.tsx',
+    {
+      ...shared,
+      'client-common/hooks/use-persistent-in-memory-state': memory,
+      'client-common/hooks/use-event': useEvent,
+      'client-common/hooks/use-api-getter': getter,
+      'web/lib/api/api': { api },
+      'web/hooks/use-save-referral': { useSaveReferral: empty },
+      'web/hooks/use-user': { useUser: empty },
+      'web/components/layout/page': { Page: ({ children }) => children },
+      'web/components/nav/manifold-logo': { ManifoldLogo: empty },
+      'web/components/onboarding/verification-result-modal': {
+        VerificationResultModal: empty,
+      },
+      'web/components/onboarding/welcome': { Welcome: empty },
+      './featured': load(
+        'web/components/home-landing/featured.tsx',
+        {
+          ...shared,
+          dayjs: { default: require('dayjs') },
+          'web/hooks/use-page-visible': { useIsPageVisible: () => true },
+          './featured-market': { FeaturedMarket: Card },
+        },
+        globals
+      ),
+      './home-search': { HomeSearch: empty },
+      './home-skeleton': { HomeSkeleton: () => 'loading' },
+      './home-tabs': {
+        HomeTabs: (props) => {
+          tabs = props
+          return null
+        },
+      },
+      './live-now': load('web/components/home-landing/live-now.tsx', {
+        ...shared,
+        './mover-row': { MoverRow: Card },
+        './tracked-market': { TrackedMarket: empty },
+        'web/components/sports/game-row': { GameRow: empty },
+        'web/hooks/use-sports-schedule': { useSportsSchedule: () => ({}) },
+      }),
+      './market-grid': load('web/components/home-landing/market-grid.tsx', {
+        ...shared,
+        'next/link': { default: empty },
+        './grid-card': { GridCard: Card },
+      }),
+    },
+    {
+      ...globals,
+      Date: { now: () => now },
+      performance: { now: () => mono },
+      document: page,
+      window: browser,
+    }
+  )
+  let key = 0
+  let show = true
+  const renders = []
+  const probe = await mount(
+    () =>
+      show &&
+      React.createElement(
+        React.Profiler,
+        { id: 'home', onRender: () => renders.push(document.body.textContent) },
+        React.createElement(
+          strict ? React.StrictMode : React.Fragment,
+          null,
+          React.createElement(HomeLanding, { key, fallback: 'fallback' })
+        )
+      ),
+    true
+  )
+  const payload = {
+    builtTime,
+    featured: [{ contractId: 'a' }, { contractId: 'b' }],
+    movers: ['a', 'b', 'c'],
+    contracts: homeContracts(0.1),
+    tabs: [
+      { key: 'trending', contractIds: [] },
+      { key: 'ai', contractIds: ['a'] },
+    ],
+  }
+  const elapse = (ms) => {
+    now += ms
+    mono += ms
+  }
+  const advance = async (ms) => {
+    const end = mono + ms
+    let timer = nextTimer()
+    while (timer && timer.at <= end) {
+      assert.ok(timer.at > mono, 'timer must advance the clock')
+      elapse(timer.at - mono)
+      timers.delete(timer)
+      await act(async () => timer.run())
+      timer = nextTimer()
+    }
+    elapse(end - mono)
+  }
+  return {
+    requests,
+    renders,
+    live,
+    builtTime,
+    advance,
+    elapse,
+    shiftWall: (ms) => (now += ms),
+    visibility: (state) =>
+      act(async () => {
+        page.visibilityState = state
+        page.dispatchEvent(new window.Event('visibilitychange'))
+      }),
+    online: () =>
+      act(async () => browser.dispatchEvent(new window.Event('online'))),
+    get tabs() {
+      return tabs
+    },
+    get delay() {
+      return nextTimer()?.at - mono
+    },
+    receive: (fields) =>
+      act(async () => requests.at(-1).resolve({ ...payload, ...fields })),
+    receiveAt: (index, fields) =>
+      act(async () => requests[index].resolve({ ...payload, ...fields })),
+    fail: (error = Object.assign(new Error('unavailable'), { status: 503 })) =>
+      act(async () => requests.at(-1).reject(error)),
+    leave: () => {
+      show = false
+      return probe.rerender()
+    },
+    back: (elapsed) => {
+      elapse(elapsed)
+      show = true
+      key++
+      renders.length = 0
+      return probe.rerender()
+    },
+    expire: () => advance(nextTimer().at - mono),
+    rerender: probe.rerender,
+  }
+}
+
+test('Home shows a skeleton on first load and Browse if that load fails', async () => {
+  const f = await homePage()
+  assert.equal(document.body.textContent, 'loading')
+  await f.fail()
+  assert.equal(document.body.textContent, 'fallback')
+})
+
+test('Home shows a new response on a fast clock', async () => {
+  const f = await homePage(2 * homeHour)
+  await f.receive()
+  assert.match(document.body.textContent, /Bet on the future/)
+  assert.equal(f.tabs.tabs.length, 1)
+  assert.equal(f.tabs.active, 'ai')
+  assert.equal(f.requests.length, 1)
+  assert.equal(f.delay, homeHour)
+})
+
+test('Home expires after one monotonic hour despite a 26-day clock rollback', async () => {
+  const slow = -26 * 24 * homeHour
+  const f = await homePage(slow)
+  await f.receive()
+  f.shiftWall(slow)
+  await f.advance(homeHour - 1)
+  assert.equal(f.requests.length, 1)
+  await f.advance(1)
+  assert.equal(f.requests[1]?.cache, 'no-store')
+})
+
+test('Home checks wall time on becoming visible after sleep', async () => {
+  const f = await homePage()
+  await f.receive()
+  f.shiftWall(180_000)
+  await f.visibility('visible')
+  assert.equal(f.requests.length, 1)
+  f.shiftWall(2 * homeHour)
+  await f.visibility('hidden')
+  assert.equal(f.requests.length, 1)
+  await f.visibility('visible')
+  assert.equal(f.requests[1]?.cache, 'no-store')
+  assert.equal(f.delay, homeCacheMs)
+  await f.visibility('visible')
+  assert.equal(f.requests.length, 2)
+})
+
+async function answerRetry(f, response) {
+  const count = f.requests.length
+  await f.advance(14_999)
+  assert.equal(f.requests.length, count)
+  await f.advance(1)
+  assert.equal(f.requests[count]?.cache, 'no-store')
+  await f.receive(response)
+}
+
+test('Home expires a 50-minute-old response in ten minutes', async () => {
+  const f = await homePage()
+  await f.receive({ ageMs: 50 * 60_000 })
+  assert.equal(f.delay, 10 * 60_000)
+  assert.equal(f.requests[1]?.cache, 'no-store')
+  await f.receive({ ageMs: 0 })
+  await answerRetry(f, { ageMs: 0 })
+  await answerRetry(f, { ageMs: 0 })
+  await answerRetry(f, { ageMs: 0 })
+  await f.advance(10 * 60_000 - 3 * 15_000 - 1)
+  assert.equal(f.requests.length, 5)
+  await f.advance(1)
+  assert.equal(f.requests[5]?.cache, 'no-store')
+})
+
+test('Home counts a missing ageMs from first receipt across a JSON remount', async () => {
+  const f = await homePage(2 * homeHour)
+  await f.receive()
+  assert.equal(f.delay, homeHour)
+  await f.back(60_000)
+  assert.equal(f.delay, homeHour - 60_000)
+  assert.equal(f.requests.length, 1)
+})
+
+test('Home keeps the receipt of a response that arrived while unmounted', async () => {
+  const f = await homePage()
+  await f.leave()
+  await f.receive()
+  await f.back(2 * homeHour)
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.requests[1].cache, 'no-store')
+  assert.equal(f.delay, homeCacheMs)
+})
+
+test('Home renders a refresh completed while away on the first render back', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.back(homeCacheMs + 1)
+  assert.equal(f.requests[1]?.cache, 'no-store')
+  await f.leave()
+  await f.receive({
+    builtTime: f.builtTime + homeCacheMs,
+    contracts: homeContracts(0.25, 2),
+  })
+  await f.back(1000)
+  assert.match(f.renders[0], /0\.25/)
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.delay, homeHour - 1000)
+})
+
+test('Home remount after a failed refresh issues just one no-store request', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.back(homeCacheMs + 1)
+  await f.fail()
+  await f.leave()
+  await f.back(1)
+  assert.deepEqual(
+    f.requests.map((request) => request.cache),
+    [undefined, 'no-store', 'no-store']
+  )
+})
+
+test('Home shows a refresh that finishes after a later one fails', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.back(homeCacheMs + 1)
+  assert.equal(f.requests[1]?.cache, 'no-store')
+  await f.leave()
+  await f.back(1)
+  assert.equal(f.requests[2]?.cache, 'no-store')
+  await f.fail()
+  await f.receiveAt(1, {
+    builtTime: f.builtTime + homeCacheMs,
+    contracts: homeContracts(0.25, 2),
+  })
+  assert.match(document.body.textContent, /0\.25/)
+})
+
+test('Home takes a newer build over an earlier fetch when lastUpdatedTime is unchanged', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.live.receive(homeContracts(0.1).a)
+  const price = () => document.querySelector('output[data-id="a"]').textContent
+  assert.equal(price(), '0.1')
+  await f.expire()
+  await f.receive({
+    builtTime: f.builtTime + homeHour,
+    contracts: homeContracts(0.3),
+  })
+  assert.equal(price(), '0.3')
+})
+
+test('Home refreshes the expired JSON copy on the first run after Back', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.leave()
+  await f.back(2 * homeHour)
+  assert.match(f.renders[0], /Bet on the future/)
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.requests[1].cache, 'no-store')
+  assert.equal(f.delay, homeCacheMs)
+})
+
+test('Home refreshes once per stale remount and never on a tab change', async () => {
+  const f = await homePage()
+  await f.receive({
+    tabs: [
+      { key: 'trending', contractIds: ['a'] },
+      { key: 'ai', contractIds: ['a'] },
+    ],
+  })
+  await f.advance(homeCacheMs + 1)
+  await act(async () => f.tabs.onSelect('ai'))
+  assert.equal(f.tabs.active, 'ai')
+  assert.equal(f.requests.length, 1)
+
+  await f.back(1)
+  await f.rerender()
+  assert.equal(f.requests.length, 2)
+  assert.equal(f.requests[1].cache, 'no-store')
+  await f.receive()
+  await f.back(1)
+  assert.equal(f.requests[2]?.cache, 'no-store')
+  await f.advance(15_000)
+  assert.equal(f.requests.length, 3)
+})
+
+test('Home retries a stale mount 15 seconds after the same build returns in Strict Mode', async () => {
+  const f = await homePage(0, true)
+  await f.receive()
+  await f.back(180_000)
+  assert.equal(f.requests[1]?.cache, 'no-store')
+  await f.advance(5_000)
+  await f.receive()
+  await answerRetry(f, { builtTime: f.builtTime + 200_000 })
+  await f.advance(homeHour - 1)
+  assert.equal(f.requests.length, 3)
+  await f.advance(1)
+  assert.equal(f.requests[3]?.cache, 'no-store')
+})
+
+test('Home retries different stale builds at most three times per mount', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.back(180_000)
+  const stale = (i) => ({ builtTime: f.builtTime + i, ageMs: 180_000 })
+  await f.receive(stale(1))
+  await answerRetry(f, stale(2))
+  await answerRetry(f, stale(3))
+  await answerRetry(f, stale(4))
+  await f.advance(homeCacheMs)
+  assert.equal(f.requests.length, 5)
+  assert.equal(f.delay, homeHour - 180_000 - homeCacheMs)
+  await f.expire()
+  assert.equal(f.requests[5]?.cache, 'no-store')
+  await f.receive(stale(5))
+  await f.advance(15_000)
+  assert.equal(f.requests.length, 6)
+  await f.back(1)
+  await f.receive()
+  await f.advance(15_000)
+  assert.equal(f.requests[7]?.cache, 'no-store')
+})
+
+test('Home retries a still-stale expiry refresh and stops on a fresh build', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.expire()
+  await f.receive({ builtTime: f.builtTime + 30 * 60_000, ageMs: 30 * 60_000 })
+  await answerRetry(f, { builtTime: f.builtTime + homeHour })
+  await f.advance(homeCacheMs)
+  assert.equal(f.requests.length, 3)
+  assert.equal(f.delay, homeHour - homeCacheMs)
+})
+
+test('Home rejects older builds without looping between API instances', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.expire()
+  const newer = {
+    builtTime: f.builtTime + homeHour,
+    contracts: homeContracts(0.25, 2),
+  }
+  await f.receive(newer)
+  await f.expire()
+  const current = document.querySelector('output')
+  assert.equal(current.textContent, '0.25')
+  await f.receive()
+  assert.ok(document.querySelector('output') === current)
+  assert.equal(f.requests.length, 3)
+
+  await answerRetry(f, newer)
+  await answerRetry(f)
+  await answerRetry(f, newer)
+  await f.advance(homeCacheMs - 3 * 15_000 - 1)
+  assert.ok(document.querySelector('output') === current)
+  assert.equal(current.textContent, '0.25')
+  assert.equal(f.requests.length, 6)
+  assert.ok(
+    f.requests.slice(1).every((request) => request.cache === 'no-store')
+  )
+})
+
+test('Home keeps the monotonic expiry deadline after three rebuild retries', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.expire()
+  assert.equal(f.requests[1]?.cache, 'no-store')
+  await f.advance(500)
+  await f.receive({ ageMs: homeHour - 1 })
+  await answerRetry(f)
+  await answerRetry(f)
+  await answerRetry(f)
+
+  // Neither a clock jump nor a visibility check should move the deadline.
+  f.shiftWall(homeHour)
+  await f.visibility('visible')
+  await f.advance(homeCacheMs - 500 - 3 * 15_000 - 1)
+  assert.equal(f.requests.length, 5)
+  await f.advance(1)
+  assert.equal(f.requests.length, 6)
+  assert.equal(f.requests[5].cache, 'no-store')
+
+  await f.receive({ builtTime: f.builtTime + homeHour })
+  assert.equal(f.delay, homeHour)
+  await f.advance(homeCacheMs)
+  assert.equal(f.requests.length, 6)
+})
+
+test('Home keeps the page after a server error and retries at the next check', async () => {
+  const f = await homePage()
+  await f.receive()
+  await f.back(180_000)
+  const heading = document.querySelector('h1')
+  assert.ok(heading)
+  await f.fail()
+  assert.ok(document.querySelector('h1') === heading)
+  await f.advance(15_000)
+  assert.equal(f.requests.length, 2)
+  await f.expire()
+  assert.equal(f.requests[2]?.cache, 'no-store')
+  await f.fail()
+  assert.ok(document.querySelector('h1') === heading)
+  assert.ok(f.renders.every((view) => view.includes('Bet on the future')))
+  await f.advance(homeCacheMs)
+  assert.equal(f.requests[3]?.cache, 'no-store')
+})
+
+test('Home survives a network error after wake and retries when online within the expiry limit', async () => {
+  const f = await homePage()
+  await f.receive()
+  f.renders.length = 0
+  f.shiftWall(2 * homeHour)
+  await f.visibility('visible')
+  assert.equal(f.requests[1]?.cache, 'no-store')
+  await f.fail(new TypeError('offline'))
+  assert.match(document.body.textContent, /Bet on the future/)
+  await f.online()
+  assert.equal(f.requests.length, 2)
+  // The online event can arrive before a suspended timer runs.
+  f.elapse(homeCacheMs)
+  await f.online()
+  assert.equal(f.requests[2]?.cache, 'no-store')
+  await f.receive({ builtTime: f.builtTime + 2 * homeHour })
+  assert.equal(f.delay, homeHour)
+  assert.ok(f.renders.every((view) => view.includes('Bet on the future')))
+})
+
+test('Home never renders an older persisted card or stale batch', async () => {
+  const f = await homePage(0, false, homeContracts(0.45, 1).a)
+  await f.receive({ contracts: homeContracts(0.25, 3) })
+  await f.live.receive(homeContracts(0.35, 2).a)
+  assert.ok(f.renders.every((view) => !/0\.(35|45)/.test(view)))
+  assert.equal(document.querySelector('output').textContent, '0.25')
+})
+
+test('Home keeps a broadcast ahead of a late batch and merges the next update into it', async () => {
+  const f = await homePage()
+  await f.receive()
+  const price = () => document.querySelector('output').textContent
+  await f.live.broadcast('contract/a', {
+    contract: { lastUpdatedTime: 3, probChanges: { day: 0.3 } },
+  })
+  assert.equal(price(), '0.3')
+  await f.live.receive(homeContracts(0.2, 2).a)
+  assert.equal(price(), '0.3')
+  await f.live.broadcast('contract/a', { contract: { lastUpdatedTime: 4 } })
+  assert.equal(price(), '0.3')
+})
+
+test('Home hides every copy on resolution even when the batch never loads', async () => {
+  const f = await homePage()
+  await f.receive()
+  const copies = () => document.querySelectorAll('output[data-id="a"]').length
+  assert.equal(copies(), 3)
+  await f.live.broadcast('contract/a', { contract: { isResolved: true } })
+  assert.equal(copies(), 0)
+  assert.equal(document.querySelector('output').dataset.id, 'b')
+})
+
+test('Home updates cards without remounting or losing an open trade dialog and focus', async () => {
+  const f = await homePage()
+  const contracts = (day, time) => {
+    const rows = homeContracts(day, time)
+    rows.a.mechanism = 'perp'
+    return rows
+  }
+  await f.receive({ contracts: contracts(0.1, 1) })
+  const click = (selector) =>
+    act(async () => document.querySelector(selector).click())
+  const cards = () => Array.from(document.querySelectorAll('output'))
+  await click('[aria-label^="Show featured market 2"]')
+  await click('[aria-label="Pause featured markets"]')
+  await click('[aria-controls="home-today"]')
+  const trade = '#home-markets [aria-haspopup="dialog"]'
+  const button = document.querySelector(trade)
+  button.focus()
+  await click(trade)
+  const dialog = document.querySelector('dialog[open]')
+  assert.ok(dialog)
+  const first = cards()
+  assert.deepEqual(
+    first.map((card) => card.dataset.id),
+    ['b', 'a', 'b', 'c', 'a']
+  )
+  await f.expire()
+  first.forEach((card, i) => assert.equal(cards()[i], card))
+  await f.receive({
+    builtTime: f.builtTime + homeHour,
+    contracts: contracts(0.25, 2),
+  })
+  assert.ok(document.querySelector('dialog[open]') === dialog)
+  assert.ok(document.activeElement === button)
+  assert.ok(document.querySelector('[aria-label="Play featured markets"]'))
+  assert.ok(document.querySelector('[aria-expanded="true"]'))
+  assert.equal(cards()[0].dataset.id, 'b')
+  assert.equal(cards().length, first.length)
+  cards().forEach((card, i) => {
+    assert.ok(card === first[i])
+    assert.equal(card.textContent, '0.25')
+  })
+})
+
+test('Home keeps the paused third market when the first hides and falls back when the third hides', async () => {
+  const f = await homePage()
+  await f.receive({
+    featured: ['a', 'b', 'c'].map((contractId) => ({ contractId })),
+  })
+  const click = (selector) =>
+    act(async () => document.querySelector(selector).click())
+  await click('[aria-label^="Show featured market 3"]')
+  await click('[aria-label="Pause featured markets"]')
+  const slide = () => document.querySelector('output')
+  const third = slide()
+  assert.equal(third.dataset.id, 'c')
+  await f.live.broadcast('contract/a', { contract: { isResolved: true } })
+  assert.equal(slide().dataset.id, 'c')
+  assert.ok(slide() === third)
+  assert.match(
+    document.querySelector('[aria-pressed="true"]').getAttribute('aria-label'),
+    /market 2: c/
+  )
+  assert.ok(document.querySelector('[aria-label="Play featured markets"]'))
+  await f.live.broadcast('contract/c', { contract: { isResolved: true } })
+  assert.equal(slide().dataset.id, 'b')
+})
+
+test('Home buttons pass the answer and distinguish grid and featured presses from Browse', async () => {
+  let pressed
+  const button = (props) =>
+    React.createElement('button', {
+      onClick: () => {
+        pressed = props
+      },
+    })
+  const { FeaturedAnswerBet, BinaryBetButtons, GridTradeButton } = load(
+    'web/components/home-landing/home-bet-buttons.tsx',
+    {
+      'react/jsx-runtime': require('react/jsx-runtime'),
+      clsx: { default: require('clsx') },
+      'common/contract': { tradingAllowed: () => true },
+      'web/components/answers/answer-components': {},
+      'web/components/bet/feed-bet-button': { BetButton: button },
+      'web/components/browse-v2/market-card': { TradeButton: button },
+      'web/hooks/use-user': { useUser: () => null },
+      'web/lib/service/analytics': { track() {} },
+    },
+    { Element: window.Element }
+  )
+  const answers = [
+    { id: 'one', text: 'First' },
+    { id: 'two', text: 'Second' },
+  ]
+  await mount(
+    () =>
+      React.createElement(FeaturedAnswerBet, {
+        contract: { answers },
+        answer: answers[1],
+      }),
+    true
+  )
+  document.querySelector('button').click()
+  assert.equal(pressed.answerId, 'two')
+  assert.equal(pressed.location, 'home featured')
+  for (const Component of [GridTradeButton, BinaryBetButtons]) {
+    await mount(() => React.createElement(Component, { contract: {} }), true)
+    document.querySelector('body > div:last-child button').click()
+    assert.equal(pressed.location, 'home card')
+  }
+})
+
+test('Home carousel pauses and logs manual changes only', async () => {
+  const events = []
+  const timers = new Map()
+  const { Featured } = load(
+    'web/components/home-landing/featured.tsx',
+    {
+      react: React,
+      'react/jsx-runtime': require('react/jsx-runtime'),
+      clsx: { default: require('clsx') },
+      dayjs: { default: require('dayjs') },
+      'web/hooks/use-page-visible': { useIsPageVisible: () => true },
+      './featured-market': {
+        FeaturedMarket: ({ market }) => market.contract.id,
+      },
+      './home-tracking': {
+        useTrackHome: () => (name, fields) => events.push(fields.action),
+      },
+    },
+    {
+      window: {
+        setTimeout: (fn, ms) => {
+          timers.set(ms, fn)
+          return ms
+        },
+        clearTimeout: (id) => timers.delete(id),
+      },
+      document: { hidden: false },
+      localStorage: window.localStorage,
+    }
+  )
+  let markets = ['a', 'b', 'c'].map((id) => ({
+    contract: { id, question: id },
+  }))
+  const probe = await mount(
+    () => React.createElement(Featured, { markets }),
+    true
+  )
+  const rotate = () =>
+    act(async () =>
+      document
+        .querySelector('[style]')
+        .dispatchEvent(new window.Event('animationend', { bubbles: true }))
+    )
+  await rotate()
+  assert.match(document.body.textContent, /b$/)
+  assert.deepEqual(events, [])
+  const toggle = document.querySelector('[aria-label="Pause featured markets"]')
+  await act(async () => toggle.click())
+  assert.equal(toggle.getAttribute('aria-label'), 'Play featured markets')
+  await rotate()
+  assert.match(document.body.textContent, /b$/)
+  markets = [markets[0], markets[2]]
+  await probe.rerender()
+  assert.match(document.body.textContent, /a$/)
+  await act(async () => toggle.click())
+  await act(async () =>
+    document.querySelector('[aria-label^="Show featured market 2"]').click()
+  )
+  assert.deepEqual(events, ['pause', 'play', 'select'])
+
+  await act(async () =>
+    document
+      .querySelector('section')
+      .dispatchEvent(new window.Event('touchstart', { bubbles: true }))
+  )
+  markets = [markets[1], { contract: { id: 'd', question: 'd' } }]
+  await probe.rerender()
+  const animation = () =>
+    document.querySelector('[style]').style.animationPlayState
+  assert.equal(animation(), 'paused')
+  await act(async () => timers.get(12000)?.())
+  assert.equal(animation(), 'running')
+})
+
+test('Home category links use a hub or a slug both Browse views read', async () => {
+  let href
+  const { MarketGrid } = load('web/components/home-landing/market-grid.tsx', {
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    'next/link': {
+      default: (props) => {
+        href = props.href
+        return null
+      },
+    },
+    'common/home/home-config': { HOME_CARDS_PER_TAB: 12 },
+    './grid-card': {},
+  })
+  for (const [key, hubHref, expected] of [
+    ['trending', undefined, '/browse'],
+    ['sports', '/sports', '/sports'],
+    ['ai', undefined, 'ai'],
+    ['culture', undefined, 'culture-default'],
+    ['business', undefined, 'business'],
+    ['tech-science', undefined, 'technology-default'],
+  ]) {
+    await mount(
+      () =>
+        React.createElement(MarketGrid, {
+          tab: { key, hubHref, contractIds: [] },
+        }),
+      true
+    )
+    assert.equal(typeof href === 'string' ? href : href.query.tf, expected)
+  }
+})
+
+function loadLiveNow(games, useLiveContractFrom) {
+  const shared = {
+    react: React,
+    'react/jsx-runtime': require('react/jsx-runtime'),
+    clsx: { default: require('clsx') },
+    lodash: require('lodash'),
+    './tracked-market': { TrackedMarket: ({ children }) => children },
+    './use-home-contract': homeContract({ useLiveContractFrom }),
+    'common/home/home-config': {
+      HOME_MIN_MOVER_CHANGE: 0.05,
+      HOME_MOVERS_COUNT: 4,
+    },
+  }
+  const mover = load('web/components/home-landing/mover-row.tsx', {
+    ...shared,
+    'next/link': { default: ({ children }) => children },
+    'common/calculate': { getDisplayProbability: () => 0.5 },
+    'common/contract': {
+      dayProbChange: (market) => Math.round(market.probChanges.day * 100),
+      contractPath: () => '/test',
+      clampChange: (_, change) => change,
+    },
+    'common/home/select-home': load('common/src/home/select-home.ts', {
+      'common/util/math': load('common/src/util/math.ts', {
+        lodash: require('lodash'),
+      }),
+      lodash: require('lodash'),
+      './home-config': {
+        ...shared['common/home/home-config'],
+        HOME_PERSONAL_QUESTION_PATTERN: 'i',
+      },
+    }),
+    'common/sports-price': { formatSportsPrice: () => '50%' },
+    'web/components/browse-v2/market-card': { BoostedTag: () => 'Boosted' },
+  })
+  const { LiveNow } = load('web/components/home-landing/live-now.tsx', {
+    ...shared,
+    './mover-row': mover,
+    'web/components/sports/game-row': { GameRow: ({ game }) => game.id },
+    'web/hooks/use-sports-schedule': {
+      useSportsSchedule: () => ({ schedule: { games } }),
+    },
+  })
+  return LiveNow
+}
+
+test('Home keeps a fresh mover over a persisted flat copy and resets flat rows per build', async () => {
+  let snapshot = {
+    id: 'a',
+    lastUpdatedTime: 2,
+    visibility: 'public',
+    outcomeType: 'BINARY',
+    probChanges: { day: 0.15 },
+  }
+  const flat = { ...snapshot, lastUpdatedTime: 1, probChanges: { day: 0 } }
+  const live = liveContracts(flat)
+  let builtTime = 1
+  const LiveNow = loadLiveNow([], live.hooks.useLiveContractFrom)
+  const probe = await mount(
+    () => React.createElement(LiveNow, { movers: [snapshot], builtTime }),
+    true
+  )
+  assert.match(document.body.textContent, /15 pts/)
+  await live.receive({
+    ...snapshot,
+    lastUpdatedTime: 3,
+    probChanges: { day: 0.12 },
+  })
+  assert.match(document.body.textContent, /12 pts/)
+  await live.broadcast('contract/a', { contract: { probChanges: { day: 0 } } })
+  assert.equal(document.body.textContent, '')
+
+  await probe.rerender()
+  assert.equal(document.body.textContent, '')
+  builtTime++
+  snapshot = { ...snapshot, lastUpdatedTime: 4 }
+  await probe.rerender()
+  assert.match(document.body.textContent, /15 pts/)
+})
+
+test('Home never writes its cut-down copy into the cache the market page reads', async () => {
+  const full = {
+    id: 'a',
+    lastUpdatedTime: 1,
+    description: 'Full text',
+    answers: [
+      { id: 'x', index: 0, resolution: 'YES' },
+      { id: 'y', index: 1, prob: 0.4 },
+    ],
+  }
+  const snapshot = {
+    id: 'a',
+    lastUpdatedTime: 2,
+    answers: [{ id: 'y', index: 1, prob: 0.6 }],
+  }
+  const live = liveContracts(full)
+  const home = await mount(() => live.hooks.useLiveContractFrom(snapshot))
+  assert.equal(home.value.contract, snapshot)
+  await live.broadcast('contract/a', {
+    contract: { lastUpdatedTime: 3, prob: 0.7 },
+  })
+  assert.equal(home.value.contract.prob, 0.7)
+  assert.equal(home.value.contract.description, undefined)
+  const page = await mount(() =>
+    live.hooks.useLiveContractWithStatus({ ...full, description: 'Props' })
+  )
+  // The cached full copy is left as it was.
+  assert.equal(page.value.contract.description, 'Full text')
+  assert.deepEqual(
+    Array.from(page.value.contract.answers, (a) => a.id),
+    ['x', 'y']
+  )
+  assert.equal(page.value.contract.lastUpdatedTime, 1)
+
+  // With nothing cached, a broadcast leaves the cache empty.
+  const fresh = liveContracts(undefined)
+  await mount(() => fresh.hooks.useLiveContractFrom(snapshot))
+  await fresh.broadcast('contract/a', {
+    contract: { lastUpdatedTime: 3, prob: 0.7 },
+  })
+  const props = { ...full, description: 'Props' }
+  const empty = await mount(() => fresh.hooks.useLiveContractWithStatus(props))
+  assert.equal(empty.value.contract, props)
+})
+
+test('Home applies each broadcast once, however many arrive', async () => {
+  const live = liveContracts(undefined)
+  const snapshot = { id: 'a', lastUpdatedTime: 1 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(snapshot))
+  let reads = 0
+  for (let i = 1; i <= 100; i++) {
+    const contract = {}
+    Object.defineProperty(contract, 'prob', {
+      enumerable: true,
+      get: () => (reads++, i / 100),
+    })
+    await live.broadcast('contract/a', { contract })
+  }
+  assert.equal(probe.value.contract.prob, 1)
+  assert.ok(reads <= 300, `${reads} reads for 100 broadcasts`)
+})
+
+test("Home's live copy never reads the wall clock", async () => {
+  const live = liveContracts(undefined, undefined, {
+    Date: {
+      now: () => {
+        throw new Error('wall clock')
+      },
+    },
+  })
+  const snapshot = { id: 'a', lastUpdatedTime: 1 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(snapshot))
+  await live.broadcast('contract/a', {
+    contract: { isResolved: true, lastUpdatedTime: 2 },
+  })
+  await live.receive(snapshot)
+  assert.equal(probe.value.contract.isResolved, true)
+})
+
+test('Home takes a later perp copy even when its lastUpdatedTime is lower', async () => {
+  const live = liveContracts(undefined)
+  const snapshot = { id: 'a', mechanism: 'perp', lastUpdatedTime: 5, price: 1 }
+  const probe = await mount(() =>
+    live.hooks.useLiveContractFrom(snapshot, performance.now() - 10_000)
+  )
+  await live.receive({ ...snapshot, lastUpdatedTime: 4, price: 2 })
+  assert.equal(probe.value.contract.price, 2)
+})
+
+test('a live copy starts again when its caller passes another market', async () => {
+  const live = liveContracts(undefined)
+  let initial = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(initial))
+  await live.broadcast('contract/a', {
+    contract: { lastUpdatedTime: 6, prob: 0.3 },
+  })
+  initial = { id: 'b', lastUpdatedTime: 1, prob: 0.9 }
+  await probe.rerender()
+  assert.equal(probe.value.contract.id, 'b')
+  assert.equal(probe.value.contract.prob, 0.9)
+  await live.broadcast('contract/b', {
+    contract: { lastUpdatedTime: 2, prob: 0.8 },
+  })
+  assert.equal(probe.value.contract.prob, 0.8)
+})
+
+test('a live copy keeps a broadcast that lands after its fetch but before React renders', async () => {
+  const live = liveContracts(undefined)
+  const snapshot = { id: 'a', lastUpdatedTime: 1, prob: 0.5 }
+  const probe = await mount(() =>
+    live.hooks.useLiveContractFrom(snapshot, performance.now() - 1000)
+  )
+  // Closing a market leaves lastUpdatedTime as it was.
+  await live.receiveThenBroadcast(
+    [{ ...snapshot, lastUpdatedTime: 2, prob: 0.6 }],
+    [['contract/a', { contract: { closeTime: 5 } }]]
+  )
+  assert.equal(probe.value.contract.prob, 0.6)
+  assert.equal(probe.value.contract.closeTime, 5)
+  assert.equal(probe.value.hasLoaded, true)
+})
+
+test("a live copy ignores the old market's broadcasts after a switch", async () => {
+  const live = liveContracts(undefined)
+  let initial = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(initial))
+  const [oldMarket] = live.subscribers('contract/a')
+  initial = { id: 'b', lastUpdatedTime: 1, prob: 0.9 }
+  await probe.rerender()
+  await oldMarket({ contract: { lastUpdatedTime: 6, prob: 0.3 } })
+  assert.equal(probe.value.contract.id, 'b')
+  assert.equal(probe.value.contract.prob, 0.9)
+})
+
+test("a live copy ignores the old market's fetch after a switch", async () => {
+  const live = liveContracts(undefined)
+  let initial = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(initial))
+  const [oldFetch] = live.waitingFor('a')
+  initial = { id: 'b', lastUpdatedTime: 1, prob: 0.9 }
+  await probe.rerender()
+  await oldFetch({ id: 'a', lastUpdatedTime: 6, prob: 0.3 })
+  // A row for another market never stands in for this one.
+  const [newFetch] = live.waitingFor('b')
+  await newFetch({ id: 'a', lastUpdatedTime: 6, prob: 0.3 })
+  assert.equal(probe.value.contract.id, 'b')
+  assert.equal(probe.value.contract.prob, 0.9)
+  assert.equal(probe.value.hasLoaded, false)
+})
+
+test('the same build delivered again as a new object keeps live updates', async () => {
+  const live = liveContracts(undefined)
+  const builtAt = performance.now() - 1000
+  let snapshot = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() =>
+    live.hooks.useLiveContractFrom(snapshot, builtAt)
+  )
+  await live.broadcast('contract/a', { contract: { closeTime: 9 } })
+  snapshot = { ...snapshot }
+  await probe.rerender()
+  assert.equal(probe.value.contract.closeTime, 9)
+})
+
+test("a batch subscription takes only its own request's answer", async () => {
+  const batch = load('client-common/src/hooks/use-batched-getter.ts', {
+    react: React,
+    lodash: require('lodash'),
+    'client-common/hooks/use-persistent-in-memory-state': {},
+  })
+  const requests = []
+  const handlers = {
+    markets: () => new Promise((resolve) => requests.push(resolve)),
+  }
+  const answers = []
+  const stopFirst = batch.subscribeToBatch(handlers, 'markets', 'a', (row) =>
+    answers.push(['first', row.v])
+  )
+  const first = batch.executeBatchQuery.flush()
+  // The tab is hidden and shown again while the first request is in flight.
+  stopFirst()
+  batch.subscribeToBatch(handlers, 'markets', 'a', (row) =>
+    answers.push(['second', row.v])
+  )
+  const second = batch.executeBatchQuery.flush()
+  assert.equal(requests.length, 2)
+  requests[0]([{ id: 'a', v: 1 }])
+  await first
+  assert.deepEqual(answers, [])
+  requests[1]([{ id: 'a', v: 2 }])
+  await second
+  assert.deepEqual(answers, [['second', 2]])
+})
+
+test('stopping one batch subscription leaves the others, even with the same callback', async () => {
+  const batch = load('client-common/src/hooks/use-batched-getter.ts', {
+    react: React,
+    lodash: require('lodash'),
+    'client-common/hooks/use-persistent-in-memory-state': {},
+  })
+  let respond
+  const handlers = {
+    markets: () => new Promise((resolve) => (respond = resolve)),
+  }
+  const answers = []
+  const onLoad = (row) => answers.push(row.v)
+  batch.subscribeToBatch(handlers, 'markets', 'a', onLoad)
+  const stop = batch.subscribeToBatch(handlers, 'markets', 'a', onLoad)
+  stop()
+  // One callback stops another while the answer is being handed out.
+  let stopOther
+  batch.subscribeToBatch(handlers, 'markets', 'b', () => stopOther())
+  stopOther = batch.subscribeToBatch(handlers, 'markets', 'b', onLoad)
+  const sent = batch.executeBatchQuery.flush()
+  respond([
+    { id: 'a', v: 1 },
+    { id: 'b', v: 2 },
+  ])
+  await sent
+  assert.deepEqual(answers, [1])
+})
+
+test("an earlier subscription-only batch doesn't answer a later useBatchedGetter", async () => {
+  const batch = load('client-common/src/hooks/use-batched-getter.ts', {
+    react: React,
+    lodash: require('lodash'),
+    'client-common/hooks/use-persistent-in-memory-state': {
+      usePersistentInMemoryState: (initial) => React.useState(initial),
+    },
+  })
+  const requests = []
+  const handlers = {
+    markets: () => new Promise((resolve) => requests.push(resolve)),
+  }
+  batch.subscribeToBatch(handlers, 'markets', 'a', () => {})
+  const first = batch.executeBatchQuery.flush()
+  const getter = await mount(() =>
+    batch.useBatchedGetter(handlers, 'markets', 'a', undefined)
+  )
+  const second = batch.executeBatchQuery.flush()
+  assert.equal(requests.length, 2)
+  await act(async () => {
+    requests[0]([{ id: 'a', v: 1 }])
+    await first
+  })
+  assert.equal(getter.value[0], undefined)
+  await act(async () => {
+    requests[1]([{ id: 'a', v: 2 }])
+    await second
+  })
+  assert.equal(getter.value[0].v, 2)
+  assert.equal(getter.value[2], true)
+})
+
+test("Home's live cards ask for markets past the browser cache", async () => {
+  const calls = []
+  const { queryHandlers } = load('web/lib/supabase/batch-query-handlers.ts', {
+    'common/supabase/utils': {},
+    'web/lib/supabase/db': {},
+    'web/lib/api/api': { api: async (...args) => (calls.push(args), []) },
+    'common/supabase/contract-metrics': {},
+    'web/lib/supabase/users': {},
+    'client-common/hooks/use-batched-getter': {},
+  })
+  await queryHandlers['markets-fresh']({ ids: new Set(['a']) })
+  await queryHandlers.markets({ ids: new Set(['a']) })
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ['markets-by-ids', { ids: ['a'] }, { cache: 'no-store' }],
+    ['markets-by-ids', { ids: ['a'] }],
+  ])
+  const live = liveContracts(undefined)
+  await mount(() => live.hooks.useLiveContractFrom({ id: 'a' }))
+  assert.deepEqual([...live.queryTypes], ['markets-fresh'])
+})
+
+test("the resumed ticket's market is read fresh, keeping only the current answer", async () => {
+  const requests = []
+  const live = liveContracts(
+    undefined,
+    undefined,
+    {},
+    {
+      api: (...args) =>
+        new Promise((resolve) => requests.push({ args, resolve })),
+    }
+  )
+  const element = document.createElement('div')
+  document.body.appendChild(element)
+  const root = createRoot(element)
+  mounted.push(root)
+  let value
+  function Probe() {
+    value = live.hooks.useFreshContract('a')
+    return null
+  }
+  // Strict Mode runs the effect twice; the first run is discarded.
+  await act(async () =>
+    root.render(
+      React.createElement(React.StrictMode, null, React.createElement(Probe))
+    )
+  )
+  assert.equal(requests.length, 2)
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[1].args)), [
+    'markets-by-ids',
+    { ids: ['a'] },
+    { cache: 'no-store' },
+  ])
+  assert.equal(value, undefined)
+  await act(async () => requests[1].resolve([{ id: 'a', v: 2 }]))
+  await act(async () => requests[0].resolve([{ id: 'a', v: 1 }]))
+  assert.equal(value.v, 2)
+
+  const missing = await mount(() => live.hooks.useFreshContract('gone'))
+  await act(async () => requests.at(-1).resolve([]))
+  assert.equal(missing.value, null)
+})
+
+test("the resumed ticket's market read gives up on failure and never shows another id's market or an earlier read", async () => {
+  const requests = []
+  const live = liveContracts(
+    undefined,
+    undefined,
+    {},
+    {
+      api: () =>
+        new Promise((resolve, reject) => requests.push({ resolve, reject })),
+    }
+  )
+  const errors = console.error
+  console.error = () => {}
+  try {
+    let id = 'a'
+    const probe = await mount(() => live.hooks.useFreshContract(id))
+    await act(async () => requests[0].resolve([{ id: 'a', v: 1 }]))
+    assert.equal(probe.value.id, 'a')
+    id = 'b'
+    await probe.rerender()
+    assert.equal(probe.value, undefined)
+    // Back to a while b is still loading: a's earlier read doesn't return.
+    id = 'a'
+    await probe.rerender()
+    assert.equal(probe.value, undefined)
+    await act(async () => requests[1].reject(new Error('503')))
+    assert.equal(probe.value, undefined)
+    await act(async () => requests[2].resolve([{ id: 'a', v: 2 }]))
+    assert.equal(probe.value.v, 2)
+    id = 'b'
+    await probe.rerender()
+    await act(async () => requests[3].reject(new Error('503')))
+    assert.equal(probe.value, null)
+  } finally {
+    console.error = errors
+  }
+})
+
+test('a fetch older than the copy shown still counts as loaded', async () => {
+  const live = liveContracts(undefined)
+  const snapshot = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(snapshot))
+  await live.receive({ ...snapshot, lastUpdatedTime: 4, prob: 0.1 })
+  assert.equal(probe.value.contract.prob, 0.2)
+  assert.equal(probe.value.hasLoaded, true)
+})
+
+test('a live copy fetches only while the page is visible', async () => {
+  let visible = false
+  const live = liveContracts(
+    undefined,
+    undefined,
+    {},
+    {
+      isPageVisible: () => visible,
+    }
+  )
+  const snapshot = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(snapshot))
+  assert.equal(live.waitingFor('a').length, 0)
+  visible = true
+  await probe.rerender()
+  await live.receive({ ...snapshot, lastUpdatedTime: 6, prob: 0.4 })
+  assert.equal(probe.value.contract.prob, 0.4)
+  assert.equal(probe.value.hasLoaded, true)
+})
+
+test('a live copy times the fetch of a market it switched to from the switch', async () => {
+  let mono = 0
+  const live = liveContracts(undefined, undefined, {
+    performance: { now: () => mono },
+  })
+  let initial = { id: 'a', lastUpdatedTime: 5, prob: 0.2 }
+  const probe = await mount(() => live.hooks.useLiveContractFrom(initial))
+  mono = 100
+  initial = { id: 'b', lastUpdatedTime: 1, prob: 0.9 }
+  await probe.rerender()
+  // Same lastUpdatedTime, fetched after the switch: the fetch wins the tie.
+  await live.receive({ ...initial, prob: 0.7 })
+  assert.equal(probe.value.contract.prob, 0.7)
+  assert.equal(probe.value.hasLoaded, true)
+})
+
+test('Home filters live games and drops the movers section when a move reverses', async () => {
+  const now = Date.now()
+  const game = { id: 'live', status: 'live', closeTime: now + 60000 }
+  const games = [
+    game,
+    { ...game, id: 'closed', closeTime: now - 1 },
+    { ...game, id: 'hidden', groupSlugs: ['hidden'] },
+    { ...game, id: 'canceled', isCanceled: true },
+    { ...game, id: 'resolved', isResolved: true },
+  ]
+  const LiveNow = loadLiveNow(games, (contract) => ({
+    contract,
+    hasLoaded: true,
+  }))
+  const contract = {
+    id: 'a',
+    visibility: 'public',
+    boosted: true,
+    outcomeType: 'BINARY',
+    probChanges: { day: 0.06 },
+  }
+  const probe = await mount(
+    () => React.createElement(LiveNow, { movers: [contract] }),
+    true
+  )
+  assert.match(
+    document.body.textContent,
+    /Live nowliveBiggest moves todayBoosted/
+  )
+  contract.probChanges.day = 0
+  await probe.rerender()
+  assert.equal(document.body.textContent, 'Live nowlive')
 })

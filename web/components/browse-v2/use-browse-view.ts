@@ -20,6 +20,7 @@ import {
   setPersistentLocalState,
 } from 'web/hooks/use-persistent-local-state'
 import { auth } from 'web/lib/firebase/users'
+import { getEventEnvironment } from 'web/lib/util/event-environment'
 import { track } from 'web/lib/service/analytics'
 import { ensureDeviceToken, getDeviceHistory } from 'web/lib/util/device-token'
 
@@ -102,13 +103,7 @@ export function useBrowseView({ enabled = true }: { enabled?: boolean } = {}) {
     path: router.pathname,
     mobile: window.innerWidth < 640,
     // Preview and localhost events must never enter the production scorecard.
-    environment: ['manifold.markets', 'www.manifold.markets'].includes(
-      window.location.hostname
-    )
-      ? 'production'
-      : ['localhost', '127.0.0.1'].includes(window.location.hostname)
-      ? 'local'
-      : 'preview',
+    environment: getEventEnvironment(),
   })
 
   useEffect(() => {

@@ -12,6 +12,15 @@ export const queryHandlers: QueryHandlers = {
   markets: async ({ ids }: BatchQueryParams) => {
     return await api('markets-by-ids', { ids: Array.from(ids) })
   },
+  // For a live copy that has to be read after it was asked for: the browser
+  // may otherwise answer from its cache of the last second.
+  'markets-fresh': async ({ ids }: BatchQueryParams) => {
+    return await api(
+      'markets-by-ids',
+      { ids: Array.from(ids) },
+      { cache: 'no-store' }
+    )
+  },
   'comment-reactions': async ({ ids }: BatchQueryParams) => {
     const { data: reactionsData } = await run(
       db
