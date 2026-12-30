@@ -75,7 +75,7 @@ export function ElectionLeaderboards(props: {
           ))}
         </div>
       )}
-      <div className="flex flex-col gap-4 lg:flex-row">
+      <div className="flex flex-col gap-4 xl:flex-row">
         <LeaderboardPanel
           title="Top traders"
           loading={false}
