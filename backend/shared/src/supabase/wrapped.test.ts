@@ -349,7 +349,11 @@ it('guards the private store, retries failures and only finalizes once', async (
       trades: 2,
     })
     now.mockReturnValue(Date.UTC(2027, 0, 1, 8, 15))
-    const final = await getStoredWrapped(fixturePool('wrapped.full'), 'a', 2026)
+    // The last count is a full one, so it waits for a slot like the first.
+    expect(
+      await getStoredWrapped(fixturePool('wrapped.full'), 'a', 2026)
+    ).toEqual({ status: 'pending' })
+    const final = await getStoredWrapped(pg, 'a', 2026)
     expect(final).toEqual(await recap('a'))
     expect(final).toMatchObject({ trades: 3 })
     await db.exec(
@@ -380,6 +384,58 @@ it('serves the stored snapshot on refresh failure and during cooldown, then retr
     expect(await getStoredWrapped(pg, 'e', 2026)).toMatchObject({
       end: '2026-01-01T08:45:00.000Z',
     })
+  } finally {
+    now.mockRestore()
+  }
+})
+
+it('starts over for the last count, so late limit order fills are in it', async () => {
+  const fill = (id: string, amount: number) =>
+    db.query('update contract_bets set amount = $1 where bet_id = $2', [
+      amount,
+      id,
+    ])
+  await db.exec(`
+    insert into users values ('late-fill','late-fill','2025-01-01Z');
+    insert into contract_bets(user_id,contract_id,created_time,amount,bet_id) values
+      ('late-fill','no','2026-12-01Z',50,'filled'),
+      ('late-fill','no','2026-12-10Z',0,'resting'),
+      ('late-fill','no','2026-12-11Z',40,'partly-filled');
+  `)
+  const pg = fixturePool()
+  const now = jest
+    .spyOn(Date, 'now')
+    .mockReturnValue(Date.UTC(2026, 11, 20, 12))
+  try {
+    expect(
+      await getStoredWrapped(pg, 'late-fill', 2026, 'backfill')
+    ).toMatchObject({ trades: 2, volume: 90, days: 2 })
+    await fill('resting', 1000)
+    await fill('partly-filled', 500)
+
+    // One minute before the last count, a refresh still adds to the snapshot.
+    now.mockReturnValue(Date.UTC(2027, 0, 1, 8, 14))
+    const before = await getStoredWrapped(pg, 'late-fill', 2026)
+    expect(before).toMatchObject({
+      end: '2027-01-01T07:59:00.000Z',
+      trades: 2,
+    })
+
+    // A failed recount keeps showing the snapshot and is tried again later.
+    now.mockReturnValue(Date.UTC(2027, 0, 1, 8, 15))
+    expect(await readWithoutTxns('late-fill')).toEqual(before)
+    expect(await getStoredWrapped(pg, 'late-fill', 2026)).toEqual(before)
+    await db.exec(
+      "update user_wrapped set retry_after = now() where user_id = 'late-fill'"
+    )
+    const final = await getStoredWrapped(pg, 'late-fill', 2026)
+    expect(final).toMatchObject({ trades: 3, volume: 1550, days: 3 })
+    expect(final).toEqual(await recap('late-fill'))
+
+    // Once is enough: a finished year is only read from storage.
+    await fill('resting', 2000)
+    now.mockReturnValue(Date.UTC(2027, 0, 9))
+    expect(await getStoredWrapped(pg, 'late-fill', 2026)).toEqual(final)
   } finally {
     now.mockRestore()
   }
