@@ -2,6 +2,7 @@ import { PencilIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
 import { Answer } from 'common/answer'
 import { CPMMMultiContract, getMainBinaryMCAnswer } from 'common/contract'
+import { readableTextColor } from 'common/sports-team-colors'
 import { formatPercent } from 'common/util/format'
 import { useState } from 'react'
 import { BuyPanelBody } from 'web/components/bet/bet-panel'
@@ -120,8 +121,12 @@ const BetButton = (props: {
         color="none"
         aria-label={`Bet ${outcome} on ${answer.text}`}
         aria-haspopup="dialog"
-        style={{ backgroundColor: color }}
-        className={'flex w-full items-center justify-between gap-1 text-white'}
+        style={
+          color
+            ? { backgroundColor: color, color: readableTextColor(color) }
+            : undefined
+        }
+        className={'flex w-full items-center justify-between gap-1'}
         onClick={() => {
           onAnswerBetPress(contract, answer, outcome, user)
           setOutcome(outcome)
