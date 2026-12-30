@@ -192,6 +192,125 @@ describe('multiple choice OG metadata', () => {
   })
 })
 
+describe('resolved market descriptions', () => {
+  const describeResolved = (contract: Contract) => {
+    const [resolved] = getSeoDescription(contract).split(' Free to play')
+    return resolved
+  }
+  const answers: [string, number][] = [
+    ['Alpha', 0.2],
+    ['Bravo', 0.5],
+    ['Charlie', 0.3],
+  ]
+
+  it('names the winning answer instead of its id', () => {
+    const contract = getMultiContract(answers, {
+      resolution: 'answer-1',
+      resolutions: { 'answer-1': 100 },
+    })
+    expect(getSeoDescription(contract)).toBe(
+      'Resolved Bravo. Free to play with play money. A multiple choice market.'
+    )
+  })
+
+  it('names the winner of a split that all went to one answer', () => {
+    const contract = getMultiContract(answers, {
+      resolution: 'CHOOSE_MULTIPLE',
+      resolutions: { 'answer-1': 0, 'answer-2': 100 },
+    })
+    expect(describeResolved(contract)).toBe('Resolved Charlie.')
+  })
+
+  it('never shows a resolution code or an id', () => {
+    expect(
+      describeResolved(
+        getMultiContract(answers, {
+          resolution: 'CHOOSE_MULTIPLE',
+          resolutions: { 'answer-1': 60, 'answer-2': 40 },
+        })
+      )
+    ).toBe('Resolved to multiple answers.')
+    // Independent answers each have their own resolution
+    expect(
+      describeResolved(
+        getMultiContract(answers, {
+          resolution: 'MKT',
+          shouldAnswersSumToOne: false,
+        })
+      )
+    ).toBe('Resolved.')
+    expect(
+      describeResolved(getMultiContract(answers, { resolution: 'gone' }))
+    ).toBe('Resolved.')
+    expect(
+      describeResolved(getMultiContract(answers, { resolution: 'CANCEL' }))
+    ).toBe('Resolved N/A.')
+  })
+
+  it('shows the range of a numeric market', () => {
+    const buckets: [string, number][] = [
+      ['0-1000', 0],
+      ['1000-2000', 0.5],
+      ['2000-3000', 0.5],
+    ]
+    const numeric = { outcomeType: 'NUMBER', min: 0, max: 3000 }
+    const resolvedTo = (resolution: string, resolutions: object) =>
+      describeResolved({
+        ...getMultiContract(buckets),
+        ...numeric,
+        resolution,
+        resolutions,
+      } as unknown as Contract)
+
+    expect(resolvedTo('answer-1', { 'answer-1': 100 })).toBe(
+      'Resolved 1,000-2,000.'
+    )
+    expect(
+      resolvedTo('CHOOSE_MULTIPLE', { 'answer-1': 50, 'answer-2': 50 })
+    ).toBe('Resolved 1,000-3,000.')
+  })
+
+  it('shows the value of a multi-numeric or date market', () => {
+    const contract = (outcomeType: string, midpoints: number[]) => {
+      const base = getMultiContract(answers)
+      base.answers.forEach((a, i) =>
+        Object.assign(a, { midpoint: midpoints[i] })
+      )
+      return {
+        ...base,
+        outcomeType,
+        unit: 'people',
+        timezone: 'UTC',
+        isResolved: true,
+        resolution: 'CHOOSE_MULTIPLE',
+        resolutions: { 'answer-0': 20, 'answer-1': 50, 'answer-2': 30 },
+      } as unknown as Contract
+    }
+    expect(describeResolved(contract('MULTI_NUMERIC', [100, 200, 300]))).toBe(
+      'Resolved 210 people.'
+    )
+    const noon = Date.UTC(2026, 0, 10, 12)
+    const day = 24 * 60 * 60 * 1000
+    expect(
+      describeResolved(contract('DATE', [noon - day, noon, noon + day]))
+    ).toBe('Resolved January 10, 2026.')
+  })
+
+  it.each([
+    ['YES', 'Resolved YES.'],
+    ['MKT', 'Resolved as 62%.'],
+    ['CANCEL', 'Resolved N/A.'],
+  ])('describes a binary market resolved %s', (resolution, expected) => {
+    expect(
+      describeResolved({
+        ...getBinaryContract(),
+        resolution,
+        resolutionProbability: 0.62,
+      } as Contract)
+    ).toBe(expected)
+  })
+})
+
 function getMultiContract(
   answers: [text: string, prob: number][],
   overrides: Partial<MultiContract> = {}
