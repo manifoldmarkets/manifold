@@ -27,8 +27,12 @@ jest.mock('shared/supabase/init', () => ({
   createSupabaseDirectClient: () => ({
     none: jest.fn(),
     // Each user made a market this week, so each gets the email.
-    map: async (_query: string, _values: unknown, f: (row: unknown) => void) =>
-      ['user1', 'user2'].forEach((id) =>
+    map: async (
+      _query: string,
+      _values: unknown,
+      f: (row: unknown) => unknown
+    ) =>
+      ['user1', 'user2'].map((id) =>
         f({ creator_id: id, user_id: id, content_owner_id: id, count: 1 })
       ),
   }),
