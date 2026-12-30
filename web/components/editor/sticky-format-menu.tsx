@@ -35,6 +35,7 @@ export function StickyFormatMenu(props: {
       <DropdownMenu
         withinOverflowContainer
         anchor={{ to: 'bottom start', gap: 8, padding: 4 }}
+        buttonClass="-m-0.5 p-0.5"
         buttonContent={
           <PlusCircleIcon
             className=" hover:text-ink-700 text-ink-500 h-5 w-5"

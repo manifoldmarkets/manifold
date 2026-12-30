@@ -52,6 +52,7 @@ export function ContractSummaryStats(props: {
               contentCreatorId={creatorId}
               contentText={question}
               trackingLocation={'contract page'}
+              className="-m-1 p-1"
             />
           )}
           <Tooltip

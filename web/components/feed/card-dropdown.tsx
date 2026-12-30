@@ -71,6 +71,7 @@ export function FeedDropdown(props: {
     <DropdownMenu
       items={feedCardOptions}
       buttonContent={<DotsVerticalIcon className={clsx('h-5 w-5')} />}
+      buttonClass="-m-0.5 p-0.5"
       menuWidth={'w-60'}
       menuItemsClass="bg-canvas-50"
     />

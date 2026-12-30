@@ -80,6 +80,7 @@ export const ChatMessageItem = memo(function ChatMessageItem(props: {
                 buttonContent={
                   <DotsHorizontalIcon className="text-ink-400 h-4 w-4" />
                 }
+                buttonClass="-m-1 p-1"
               />
             )}
           </Row>
