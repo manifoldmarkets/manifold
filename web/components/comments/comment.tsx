@@ -296,7 +296,7 @@ export const ParentFeedComment = memo(function ParentFeedComment(props: {
         contractId: playContract.id,
         commentId: comment.id,
       } as CommentView),
-    false
+    true
   )
 
   // Don't render deleted comments at all
