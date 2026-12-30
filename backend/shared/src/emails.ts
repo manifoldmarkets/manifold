@@ -558,7 +558,8 @@ export const sendNewAnswerEmail = async (
 export const sendInterestingMarketsEmail = async (
   userName: string,
   privateUser: PrivateUser,
-  contractsToSend: Contract[]
+  contractsToSend: Contract[],
+  version: string = CURRENT_EMAIL_VERSION
 ): Promise<EmailOutcome> => {
   if (isSportsBdlEnabled() && contractsToSend.length < 6) return 'skipped'
   if (!privateUser || !privateUser.email) {
@@ -576,11 +577,7 @@ export const sendInterestingMarketsEmail = async (
 
   const firstName = userName.split(' ')[0]
   const marketLink = (contract: Contract) =>
-    withEmailCampaign(
-      contractUrl(contract),
-      TRENDING_EMAIL_CAMPAIGN,
-      CURRENT_EMAIL_VERSION
-    )
+    withEmailCampaign(contractUrl(contract), TRENDING_EMAIL_CAMPAIGN, version)
 
   const sent = await sendTemplateEmail(
     privateUser.email,

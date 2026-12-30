@@ -1646,6 +1646,24 @@ export type Database = {
         }
         Relationships: []
       }
+      email_test_stops: {
+        Row: {
+          reason: string
+          stopped_time: string
+          test: string
+        }
+        Insert: {
+          reason: string
+          stopped_time?: string
+          test: string
+        }
+        Update: {
+          reason?: string
+          stopped_time?: string
+          test?: string
+        }
+        Relationships: []
+      }
       gidx_receipts: {
         Row: {
           amount: number | null
