@@ -2,6 +2,7 @@ import type { Contract } from 'common/contract'
 import type { MarketDraft } from 'common/drafts'
 import { canInheritLinkedCloseTime } from 'common/market-links'
 import dayjs from 'dayjs'
+import { pick, pickBy } from 'lodash'
 import type { FormState } from '../contextual-editor-panel'
 
 export function getCreateMarketCloseParams(
@@ -170,17 +171,48 @@ export function applySuggestedCloseTime(
   return { ...state, ...closeTimeFields }
 }
 
+const DRAFT_SETTINGS = [
+  'shouldAnswersSumToOne',
+  'addAnswersMode',
+  'answerProbs',
+  'probability',
+  'min',
+  'max',
+  'minString',
+  'maxString',
+  'unit',
+  'includeSeeResults',
+  'pollType',
+  'maxSelections',
+  'liquidityTier',
+] as const
+
+/**
+ * The settings to save with a draft. A number that isn't finite becomes null in
+ * JSON, which the API refuses, so those are left out and the rest still saves.
+ */
+export function getMarketDraftSettings(state: FormState) {
+  return pickBy(pick(state, DRAFT_SETTINGS), (value) =>
+    [value]
+      .flat()
+      .every((v) => (typeof v === 'number' ? Number.isFinite(v) : v != null))
+  )
+}
+
+/** `emptyState` supplies whatever the draft doesn't have. */
 export function restoreMarketDraft(
-  state: FormState,
+  emptyState: FormState,
   data: MarketDraft['data']
 ): FormState {
   return {
-    ...state,
+    ...emptyState,
+    // A new date market starts as Thresholds, so older drafts of one do too.
+    ...(data.outcomeType === 'DATE' && { shouldAnswersSumToOne: false }),
+    ...pick(data, DRAFT_SETTINGS),
     question: data.question,
     description: data.description,
     outcomeType: data.outcomeType,
     answers: data.answers,
-    answerProbs: undefined,
     closeDate: data.closeDate,
     closeHoursMinutes: data.closeHoursMinutes,
     inheritedCloseTimeFrom: data.inheritedCloseTimeFrom,

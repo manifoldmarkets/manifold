@@ -10,6 +10,7 @@ import {
   applySuggestedCloseTime,
   getCloseTimeFields,
   getCreateMarketCloseParams,
+  getMarketDraftSettings,
   restoreMarketDraft,
   selectLinkedMarket,
   getLinkedCloseTimeDescription,
@@ -502,4 +503,63 @@ test('older stored dates without an intent flag are preserved when linking', () 
     applyLinkedMarketCloseTime(linked, { id: 'game', closeTime }),
     linked
   )
+})
+
+// Saved as the form does it: the settings, through JSON and the API's schema.
+const saveDraft = (saved: FormState) => {
+  const { data } = API['save-market-draft'].props.parse(
+    JSON.parse(
+      JSON.stringify({ data: { ...draft, ...getMarketDraftSettings(saved) } })
+    )
+  )
+  return { ...data, visibility: 'public' as const, answers: saved.answers }
+}
+
+test('a draft keeps the settings of its market', () => {
+  const settings = {
+    shouldAnswersSumToOne: false,
+    addAnswersMode: 'ANYONE',
+    answerProbs: [20, 0],
+    probability: 30,
+    min: 0,
+    max: 50,
+    minString: '0',
+    maxString: '50',
+    unit: 'people',
+    includeSeeResults: false,
+    pollType: 'multi-select',
+    maxSelections: 2,
+    liquidityTier: 1000,
+  } as const
+  const saved = { ...state, ...settings } as unknown as FormState
+  const restored = restoreMarketDraft(state, saveDraft(saved))
+  for (const [key, value] of Object.entries(settings))
+    assert.deepEqual(restored[key as keyof FormState], value, key)
+})
+
+test('a number that is not finite does not stop a draft from saving', () => {
+  const form = {
+    ...state,
+    min: NaN,
+    max: 10,
+    answerProbs: [1, NaN],
+    unit: 'km',
+  }
+  // The form itself is kept in local storage, where these are null.
+  const reloaded = JSON.parse(JSON.stringify(form)) as FormState
+  for (const saved of [saveDraft(form), saveDraft(reloaded)]) {
+    assert.equal('min' in saved, false)
+    assert.equal('answerProbs' in saved, false)
+    assert.equal(saved.max, 10)
+    assert.equal(saved.unit, 'km')
+  }
+})
+
+test('an older date draft loads as Thresholds, like a new date market', () => {
+  const date = { ...draft, outcomeType: 'DATE' as const }
+  const empty = { ...state, shouldAnswersSumToOne: true }
+  assert.equal(restoreMarketDraft(empty, date).shouldAnswersSumToOne, false)
+  assert.equal(restoreMarketDraft(empty, draft).shouldAnswersSumToOne, true)
+  const buckets = { ...date, shouldAnswersSumToOne: true }
+  assert.equal(restoreMarketDraft(empty, buckets).shouldAnswersSumToOne, true)
 })
