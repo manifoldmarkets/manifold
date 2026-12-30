@@ -62,6 +62,10 @@ export default function DropdownMenu(props: {
     closeOnClick,
     withinOverflowContainer,
   } = props
+  // Tells screen readers which item is selected.
+  const ariaCurrent = (item: DropdownItem) =>
+    selectedItemName && item.name === selectedItemName ? 'true' : undefined
+
   return (
     <Menu
       as="div"
@@ -101,6 +105,7 @@ export default function DropdownMenu(props: {
                   <MenuItem key={item.name}>
                     {item.isLink && item.linkProps && item.linkProps.href ? (
                       <Link
+                        aria-current={ariaCurrent(item)}
                         href={item.linkProps?.href || '#'}
                         {...item.linkProps}
                         className={clsx(
@@ -116,6 +121,7 @@ export default function DropdownMenu(props: {
                       </Link>
                     ) : (
                       <button
+                        aria-current={ariaCurrent(item)}
                         onClick={(e) => {
                           e.stopPropagation()
                           e.preventDefault()

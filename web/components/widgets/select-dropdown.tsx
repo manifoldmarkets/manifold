@@ -118,6 +118,7 @@ export function SelectDropdown<T extends string | number>(props: {
                   <MenuItem key={String(opt.value)} disabled={opt.disabled}>
                     <button
                       type="button"
+                      aria-current={isSelected ? 'true' : undefined}
                       onClick={() => onChange(opt.value)}
                       disabled={opt.disabled}
                       className={clsx(
