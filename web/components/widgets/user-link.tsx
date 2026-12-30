@@ -152,7 +152,7 @@ export function UserLink(props: {
   if (!user || !user.name || !user.username) {
     // skeleton
     return (
-      <div className="bg-ink-100 dark:bg-ink-800 text-ink-200 dark:text-ink-400 h-5 w-20 animate-pulse rounded-full" />
+      <div className="bg-ink-100 dark:bg-ink-300 text-ink-200 dark:text-ink-400 h-5 w-20 animate-pulse rounded-full" />
     )
   }
 
