@@ -14,10 +14,13 @@ import { FAST_TICK_TX_TAG } from 'shared/perps/oracle-tick-bounds'
 import { DIGEST_TAG } from 'shared/monitoring/log-counts'
 import { METRICS_INTERVAL_MS } from 'shared/monitoring/metric-writer'
 import { LOCAL_ONLY, isProd, log, metrics } from '../utils'
+import { hideQueryValues } from './query-errors'
 export { type SupabaseClient } from 'common/supabase/utils'
 
 export const pgp = pgPromise({
   error(err: any, e: pgPromise.IEventContext) {
+    // First, whatever the error: its caller may log it too.
+    const failed = hideQueryValues(err, e?.query)
     // Read more: https://node-postgres.com/apis/pool#error
     // Serialization failures (40001) are expected contention under the perp
     // engine's advisory-lock + SERIALIZABLE pattern and are retried by
@@ -66,9 +69,11 @@ export const pgp = pgPromise({
     // themselves (a missing ops_log_counts table before its migration runs).
     // A flush's failed pool checkout has no ctx, hence isLogCountFlush.
     if (e?.ctx?.tag === OPS_LOG_COUNTS_TAG || isLogCountFlush()) return
+    // Not the event: it holds the values, and the client's whole state.
     log.error('pgPromise background error', {
       error: err,
-      event: e,
+      ...failed,
+      tag: e?.ctx?.tag,
     })
   },
   disconnect() {

@@ -777,6 +777,7 @@ async function authFixture() {
       },
       'web/lib/native/is-native': {
         clearLocalStoragePreservingNativeInfo: noop,
+        getIsNative: () => false,
       },
       'common/native-message': { streakBonusPerDay: () => 0 },
       'web/lib/util/local': { safeLocalStorage: undefined },
@@ -804,6 +805,7 @@ async function authFixture() {
       'web/lib/util/device-token': { ensureDeviceToken: () => 'device' },
       './layout/row': { Row: noop },
       './widgets/token-number': { TokenNumber: noop },
+      './reset-on-account-change': { forgetAccountData: noop },
       'web/lib/supabase/db': supabase,
       'common/util/api': { setLocalOnlyUserId: noop },
     },
