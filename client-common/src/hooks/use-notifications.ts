@@ -7,7 +7,7 @@ import {
 } from 'common/notification'
 import { User } from 'common/user'
 import { Dictionary, first, groupBy, sortBy } from 'lodash'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import { APIParams, APIResponse } from 'common/api/schema'
@@ -45,13 +45,19 @@ export function useNotifications(
     })
   }
 
+  // The last request failed. `notifications` still holds any cached list.
+  const [error, setError] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const retry = () => setAttempt((n) => n + 1)
+
   useEffect(() => {
     if (userId) {
+      setError(false)
       const params = {
         limit: count,
         after: newOnly ? latestCreatedTime : undefined,
       }
-      api(params).then((newData) => {
+      const load = api(params).then((newData) => {
         setNotifications((oldData) => {
           const byId = new Map<string, Notification>()
 
@@ -99,8 +105,12 @@ export function useNotifications(
           )
         }
       })
+      load.catch((e) => {
+        console.error('Failed to load notifications', e)
+        setError(true)
+      })
     }
-  }, [userId, count, newOnly])
+  }, [userId, count, newOnly, attempt])
 
   useApiSubscription({
     topics: [`user-notifications/${userId}`],
@@ -138,7 +148,7 @@ export function useNotifications(
       }
     },
   })
-  return { notifications, markAllAsSeen }
+  return { notifications, markAllAsSeen, error, retry }
 }
 
 export function useGroupedUnseenNotifications(
@@ -179,7 +189,7 @@ export function useGroupedNotifications(
   selectTypes?: notification_source_types[],
   selectReasons?: NotificationReason[]
 ) {
-  const { notifications, markAllAsSeen } = useNotifications(
+  const { notifications, markAllAsSeen, error, retry } = useNotifications(
     user.id,
     api,
     usePersistentLocalState
@@ -225,7 +235,7 @@ export function useGroupedNotifications(
         !(n.data as CommentNotificationData)?.isReply)
   )
 
-  return useMemo(
+  const grouped = useMemo(
     () => ({
       mostRecentNotification,
       pinnedNotifications,
@@ -236,6 +246,7 @@ export function useGroupedNotifications(
     }),
     [JSON.stringify(notifications)]
   )
+  return { ...grouped, error, retry }
 }
 
 const groupNotifications = (

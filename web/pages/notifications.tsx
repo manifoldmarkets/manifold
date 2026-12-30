@@ -117,6 +117,8 @@ function NotificationsContent(props: {
     groupedNewMarketNotifications,
     groupedMentionNotifications,
     markAllAsSeen,
+    error,
+    retry,
   } = useGroupedNotifications(
     user,
     (params) => api('get-notifications', params),
@@ -181,6 +183,8 @@ function NotificationsContent(props: {
                   pinnedNotifications={pinnedNotifications}
                   mostRecentNotification={mostRecentNotification}
                   markAllAsSeen={markAllAsSeen}
+                  error={error}
+                  retry={retry}
                 />
               ),
             },
@@ -203,6 +207,8 @@ function NotificationsContent(props: {
                     "You don't have any new question notifications from followed users, yet. Try following some users to see more."
                   }
                   markAllAsSeen={markAllAsSeen}
+                  error={error}
+                  retry={retry}
                 />
               ),
             },
@@ -226,6 +232,8 @@ function NotificationsContent(props: {
                 <NotificationsList
                   groupedNotifications={groupedMentionNotifications}
                   markAllAsSeen={markAllAsSeen}
+                  error={error}
+                  retry={retry}
                 />
               ),
             },
@@ -300,6 +308,8 @@ export function NotificationsList(props: {
   mostRecentNotification?: Notification
   emptyTitle?: string
   markAllAsSeen?: () => void
+  error?: boolean
+  retry?: () => void
 }) {
   const {
     privateUser,
@@ -308,6 +318,8 @@ export function NotificationsList(props: {
     mostRecentNotification,
     markAllAsSeen,
     pinnedNotifications,
+    error,
+    retry,
   } = props
   const [page, setPage] = useState(0)
   const user = useUser()
@@ -381,7 +393,9 @@ export function NotificationsList(props: {
         </Col>
       )}
 
-      {groupedNotifications === undefined && user && <LoadingIndicator />}
+      {groupedNotifications === undefined &&
+        user &&
+        (error ? <LoadFailed retry={retry} /> : <LoadingIndicator />)}
       {groupedNotifications &&
         groupedNotifications.length === 0 &&
         (!pinnedNotifications || pinnedNotifications.length === 0) && (
@@ -407,6 +421,27 @@ export function NotificationsList(props: {
           }
         />
       )}
+    </Col>
+  )
+}
+
+// Styled like the same message on /browse.
+function LoadFailed(props: { retry?: () => void }) {
+  return (
+    <Col
+      role="alert"
+      className="border-ink-200 dark:border-ink-300 m-2 items-center gap-3 rounded-xl border border-dashed px-4 py-10 text-center"
+    >
+      <p className="text-ink-600 m-0">
+        Notifications failed to load. Try again in a moment.
+      </p>
+      <button
+        type="button"
+        onClick={props.retry}
+        className="text-primary-700 hover:text-primary-800 text-sm font-medium"
+      >
+        Try again
+      </button>
     </Col>
   )
 }
