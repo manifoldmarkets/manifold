@@ -1,5 +1,13 @@
 import clsx from 'clsx'
-import { memo, ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  memo,
+  ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 
 import { Bet } from 'common/bet'
 import { ContractComment } from 'common/comment'
@@ -21,6 +29,7 @@ import { UserHovercard } from '../user/user-hovercard'
 import { Content } from '../widgets/editor'
 import { CommentActions } from './comment-actions'
 import { CommentReplyHeader, FeedCommentHeader } from './comment-header'
+import { CommentEditsContext } from './edit-comment-modal'
 import { ReplyToggle } from './reply-toggle'
 
 export type ReplyToUserInfo = { id: string; username: string }
@@ -59,9 +68,20 @@ export const FeedComment = memo(function FeedComment(props: {
     showParentLine,
     blockedUserIds,
   } = props
+  // An edit saved from the page this comment is on, by this copy of the
+  // comment or another one (a pinned comment is also shown in its thread).
+  // The list keeps it, so a reply shown again after its thread was collapsed
+  // still has it.
+  const savedEdit = useContext(CommentEditsContext)?.edits[props.comment.id]
   // for optimistic updates
-  const [comment, updateComment] = usePartialUpdater(props.comment)
+  const [comment, updateComment] = usePartialUpdater({
+    ...props.comment,
+    ...savedEdit,
+  })
   useEffect(() => updateComment(props.comment), [props.comment])
+  useEffect(() => {
+    if (savedEdit) updateComment(savedEdit)
+  }, [savedEdit, props.comment])
 
   const groupedBets = useMemo(() => {
     // Sort the bets by createdTime

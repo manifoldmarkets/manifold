@@ -1,10 +1,10 @@
-import { validateComment } from 'api/create-comment'
+import { validateComment, validateCommenter } from 'api/create-comment'
 import { APIError, type APIHandler } from 'api/helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from 'api/helpers/rate-limit'
 import { JSONContent } from '@tiptap/core'
 import { ContractComment } from 'common/comment'
 import { Contract, contractPath } from 'common/contract'
-import { isAdminId } from 'common/envs/constants'
+import { isAdminId, isModId } from 'common/envs/constants'
 import { getComment } from 'shared/supabase/contract-comments'
 import {
   createSupabaseDirectClient,
@@ -17,12 +17,26 @@ import { lockSocialThread } from 'shared/social-posts'
 
 export const editComment: APIHandler<'edit-comment'> =
   onlyUsersWhoCanPerformAction('comment', async (props, auth) => {
-    const { commentId, contractId, content, html, markdown } = props
+    const { commentId, contractId, content, html, markdown, isModComment } =
+      props
+    // Sent with the label and no wording, the edit changes only the label.
+    // The wording stays as it is stored, whatever the page it was sent from
+    // last loaded.
+    const labelOnly =
+      isModComment !== undefined &&
+      content === undefined &&
+      html === undefined &&
+      markdown === undefined
     const {
       you: editor,
       contract,
       contentJson,
-    } = await validateComment(contractId, auth.uid, content, html, markdown)
+    } = labelOnly
+      ? {
+          ...(await validateCommenter(contractId, auth.uid)),
+          contentJson: undefined,
+        }
+      : await validateComment(contractId, auth.uid, content, html, markdown)
 
     const pg = createSupabaseDirectClient()
     await pg.tx(async (tx) => {
@@ -40,15 +54,43 @@ export const editComment: APIHandler<'edit-comment'> =
         'select id from social_posts where market_comment_id=$1 and deleted_time is null',
         [commentId]
       )
+      // The "Mod comment" label is the author's to turn on or off, while
+      // they are a mod or admin. An edit that leaves it out, or sends it as
+      // it already is, keeps it.
+      const modCommentChange =
+        isModComment !== undefined && isModComment !== !!comment.isModComment
+          ? isModComment
+          : undefined
+      if (modCommentChange !== undefined) {
+        if (
+          editor.id !== comment.userId ||
+          (!isModId(editor.id) && !isAdminId(editor.id))
+        )
+          throw new APIError(
+            403,
+            'Only a moderator can change the mod comment label, and only on their own comment'
+          )
+        // Mod comments stay on their market, so one that already has a copy
+        // on Yap can't become one.
+        if (modCommentChange && linked)
+          throw new APIError(
+            400,
+            "This comment is on Yap, so it can't become a mod comment. Post a new mod comment instead."
+          )
+      }
+      // Only the label was sent, and it is already as asked.
+      if (!contentJson && modCommentChange === undefined) return
       if (linked) await lockSocialThread(tx, linked.id)
       await editCommentContentInternal(
         tx,
         contract,
         comment,
         editor.id,
-        contentJson
+        contentJson,
+        modCommentChange
       )
-      if (linked) await syncSocialPostFromComment(tx, linked.id, contentJson)
+      if (linked && contentJson)
+        await syncSocialPostFromComment(tx, linked.id, contentJson)
     })
     await revalidateStaticProps(contractPath(contract))
 
@@ -57,17 +99,22 @@ export const editComment: APIHandler<'edit-comment'> =
 
 // Replaces a comment's content and logs the previous version. Callers
 // revalidate the market page, after any enclosing transaction commits.
+// isModComment sets the "Mod comment" label in the same write; left out, the
+// label stays as it is. The caller checks who may set it. With no content,
+// only the label is written.
 export const editCommentContentInternal = async (
   pg: SupabaseDirectClient,
   contract: Contract,
   comment: ContractComment,
   editorId: string,
-  content: JSONContent
+  content: JSONContent | undefined,
+  isModComment?: boolean
 ) => {
   await updateData(pg, 'contract_comments', 'comment_id', {
     comment_id: comment.id,
-    content,
+    ...(content === undefined ? {} : { content }),
     editedTime: Date.now(),
+    ...(isModComment === undefined ? {} : { isModComment }),
   })
   await pg.none(
     `

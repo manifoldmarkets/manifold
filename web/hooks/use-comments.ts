@@ -136,3 +136,39 @@ export const useCommentThreads = (
 
   return { threads, loadMore, loading, page }
 }
+
+type CommentThread = { parent: ContractComment; replies: ContractComment[] }
+
+// A market's threads that have a mod comment in them, read once `enabled` is
+// set and again each time it is set anew. Undefined until they arrive. The
+// newest 100 threads: a market with more shows the rest as they load.
+export const useModCommentThreads = (contractId: string, enabled: boolean) => {
+  const [threads, setThreads] = useState<CommentThread[]>()
+
+  useEffect(() => {
+    if (!enabled) {
+      // The next read starts clean. If it fails, an old one isn't shown.
+      setThreads(undefined)
+      return
+    }
+    let stale = false
+    api('comment-threads', { contractId, modOnly: true, limit: 100 })
+      .then(({ parentComments, replyComments }) => {
+        if (stale) return
+        const repliesByParent = groupBy(replyComments, 'replyToCommentId')
+        setThreads(
+          parentComments.map((p) => ({
+            parent: p,
+            replies: sortBy(repliesByParent[p.id] ?? [], 'createdTime'),
+          }))
+        )
+      })
+      // The comments already on the page are still sorted.
+      .catch((e) => console.error(e))
+    return () => {
+      stale = true
+    }
+  }, [contractId, enabled])
+
+  return threads
+}
