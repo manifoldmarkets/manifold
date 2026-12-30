@@ -12,6 +12,13 @@ import {
   userIdsToAverageTopicConversionScores,
 } from 'shared/topic-interests'
 import { filterDefined } from 'common/util/array'
+import { CURRENT_EMAIL_VERSION } from 'common/email-campaign'
+import {
+  EmailOutcome,
+  getEmailSendDate,
+  recordEmailOutcomes,
+  recordEmailPicks,
+} from 'shared/email-sends'
 
 // Run every minute on Monday for 3 hours starting at 12pm PT.
 // Should scale until at least 1000 * 120 = 120k users signed up for emails (70k at writing)
@@ -30,6 +37,14 @@ export async function sendWeeklyMarketsEmails() {
     `update private_users set weekly_trending_email_sent = true where id = any($1)`,
     [userIds]
   )
+  const sendDate = getEmailSendDate()
+  await recordEmailPicks(
+    pg,
+    'trending_markets',
+    sendDate,
+    userIds.map((userId) => ({ userId, version: CURRENT_EMAIL_VERSION }))
+  )
+  const outcomes = new Map<string, EmailOutcome>()
   const userIdsSentEmails: string[] = []
 
   const CHUNK_SIZE = 25
@@ -46,15 +61,16 @@ export async function sendWeeklyMarketsEmails() {
             privateUser
           )
           // TODO: bulkify this
-          const sent = await sendInterestingMarketsEmail(
+          const outcome = await sendInterestingMarketsEmail(
             privateUser.name,
             privateUser,
             contractsToSend
           )
+          outcomes.set(privateUser.id, outcome)
           if (userIdsToAverageTopicConversionScores[privateUser.id]) {
             delete userIdsToAverageTopicConversionScores[privateUser.id]
           }
-          if (!isSportsBdlEnabled() || sent)
+          if (!isSportsBdlEnabled() || outcome === 'sent')
             userIdsSentEmails.push(privateUser.id)
         })
       )
@@ -74,6 +90,16 @@ export async function sendWeeklyMarketsEmails() {
   } catch (e) {
     log.error(`Error sending weekly trending emails: ${e}`)
   }
+  // Whoever has no outcome hit an error on the way.
+  await recordEmailOutcomes(
+    pg,
+    'trending_markets',
+    sendDate,
+    userIds.map((userId) => ({
+      userId,
+      outcome: outcomes.get(userId) ?? 'failed',
+    }))
+  )
   const userIdsNotSent = userIds.filter(
     (uid) => !userIdsSentEmails.includes(uid)
   )

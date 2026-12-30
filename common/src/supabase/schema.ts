@@ -1613,6 +1613,39 @@ export type Database = {
         }
         Relationships: []
       }
+      email_sends: {
+        Row: {
+          email: string
+          picked_time: string
+          send_date: string
+          sent_time: string | null
+          status: string
+          test: string | null
+          user_id: string
+          version: string
+        }
+        Insert: {
+          email: string
+          picked_time?: string
+          send_date: string
+          sent_time?: string | null
+          status?: string
+          test?: string | null
+          user_id: string
+          version: string
+        }
+        Update: {
+          email?: string
+          picked_time?: string
+          send_date?: string
+          sent_time?: string | null
+          status?: string
+          test?: string | null
+          user_id?: string
+          version?: string
+        }
+        Relationships: []
+      }
       gidx_receipts: {
         Row: {
           amount: number | null
