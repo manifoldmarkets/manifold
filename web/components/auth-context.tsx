@@ -28,7 +28,14 @@ import { getSavedContractVisitsLocally } from 'web/hooks/use-save-visits'
 import { getSupabaseToken } from 'web/lib/api/api'
 
 import { useWebsocketUser, useWebsocketPrivateUser } from 'web/hooks/use-user'
-import { trackUserChanges } from 'client-common/hooks/use-websocket-user'
+import { useRefreshBalanceAfterOwnTrade } from 'web/hooks/use-refresh-balance-after-own-trade'
+import {
+  trackUserChanges,
+  shareFullRead,
+  userCopyTime,
+  userReadTime,
+} from 'client-common/hooks/use-websocket-user'
+import { useEvent } from 'client-common/hooks/use-event'
 import {
   setWebsocketFirebaseUser,
   setWebsocketLocalUser,
@@ -156,11 +163,38 @@ export function AuthProvider(props: {
     }
   }, [authUser])
 
+  // When the user here was last set from a full read (userReadTime): a copy
+  // the live listener took before then is older, whenever React commits it.
+  const lastRead = useRef(-Infinity)
+  // The balances last taken, and the user shown when they were: until that
+  // user is replaced, later copies (taken before the next commit) change the
+  // balances from these, not from the user shown.
+  const lastTaken = useRef<{
+    from: User
+    balance: number
+    cashBalance: number
+  }>()
+  // A full read of the user (e.g. on a token refresh), about to be set: as
+  // new as any copy the listener took (changes.latest), and the balances
+  // later copies change from (useEvent: the user shown now). The listener
+  // takes it too, so a later change (e.g. a name-only broadcast) applies to
+  // it, not to an older copy the listener held.
+  const takeFullRead = useEvent((read: User) => {
+    lastRead.current = shareFullRead(read)
+    if (user)
+      lastTaken.current = {
+        from: user,
+        balance: read.balance,
+        cashBalance: read.cashBalance,
+      }
+  })
+
   const onAuthLoad = (
     fbUser: FirebaseUser,
     user: User,
     privateUser: PrivateUser
   ) => {
+    takeFullRead(user)
     setUser(user)
     setPrivateUser(privateUser)
     setAuthLoaded(true)
@@ -278,7 +312,7 @@ export function AuthProvider(props: {
             } else {
               // The profile may have been read before changes made while these
               // loaded, e.g. a setting saved during a token refresh.
-              onAuthLoad(fbUser, { ...user, ...changes.since }, privateUser)
+              onAuthLoad(fbUser, changes.latest(user), privateUser)
             }
           } finally {
             changes.stop()
@@ -330,27 +364,54 @@ export function AuthProvider(props: {
   const isSignedInNow = (id: string) =>
     IS_LOCAL_ONLY || auth.currentUser?.uid === id
 
-  const listenUser = useWebsocketUser(uid ?? undefined, true)
-  useEffectCheckEquality(() => {
-    // Only take live updates for the account that's signed in. Right after an
-    // account switch the listener can still hold the previous account;
-    // applying it would put that account back over the new one (and toast the
-    // balance difference as a payment).
+  // Takes a live copy of the user (useEvent: checked against the user shown
+  // now). Only for the account that's signed in. Right after an account switch
+  // the listener can still hold the previous account; applying it would put
+  // that account back over the new one (and toast the balance difference as a
+  // payment).
+  // Whether it took the copy.
+  const takeLiveUser = useEvent((liveUser: User | null | undefined) => {
     if (
       !authLoaded ||
-      !listenUser ||
+      !liveUser ||
       !user ||
-      listenUser.id !== user.id ||
+      liveUser.id !== user.id ||
       !isSignedInNow(user.id)
     )
-      return
-    const balanceChange = listenUser.balance - user.balance
-    const cashBalanceChange = listenUser.cashBalance - user.cashBalance
-
-    if (balanceChange > 0 || cashBalanceChange > 0) {
-      showToast(balanceChange, cashBalanceChange)
+      return false
+    const taken = lastTaken.current
+    const base = taken?.from === user ? taken : user
+    // Once per change: the read's callback and the sync below can both take
+    // the same copy before the context's user is updated.
+    const balanceChange = liveUser.balance - base.balance
+    const cashBalanceChange = liveUser.cashBalance - base.cashBalance
+    lastTaken.current = {
+      from: user,
+      balance: liveUser.balance,
+      cashBalance: liveUser.cashBalance,
     }
-    setUser(listenUser)
+    if (balanceChange > 0 || cashBalanceChange > 0)
+      showToast(balanceChange, cashBalanceChange)
+    setUser(liveUser)
+    return true
+  })
+  // Each full read the listener makes is taken too, even one that changed
+  // nothing in the listener: the user here can be set from other reads (e.g.
+  // on a token refresh), so it can still differ.
+  const takeRead = useEvent((liveUser: User) => {
+    if (takeLiveUser(liveUser)) lastRead.current = userReadTime()
+  })
+  const listenUser = useWebsocketUser(uid ?? undefined, true, takeRead)
+  // A trade's balance change shows even if its broadcast never arrives.
+  useRefreshBalanceAfterOwnTrade(uid ?? undefined)
+  // Every new copy, even one equal to the copy before: the context can hold a
+  // different one since (e.g. from an own-trade reload). Not one the listener
+  // took before a full read set here (that read is newer), however late React
+  // commits it: a read's own copy was taken by its callback.
+  useEffect(() => {
+    const takenAt = userCopyTime(listenUser)
+    if (takenAt !== undefined && takenAt <= lastRead.current) return
+    takeLiveUser(listenUser)
   }, [authLoaded, listenUser])
 
   const listenPrivateUser = useWebsocketPrivateUser(uid ?? undefined)

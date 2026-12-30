@@ -2,7 +2,8 @@ import { useBetsOnce, useUnfilledBets } from 'client-common/hooks/use-bets'
 import { Bet, LimitBet } from 'common/bet'
 import { Contract } from 'common/contract'
 import { ContractMetric } from 'common/contract-metric'
-import { sortBy, uniqBy } from 'lodash'
+import { sortBy } from 'lodash'
+import { unionCopies } from 'common/live-reads'
 import { ContractBetsTable } from 'web/components/bet/contract-bets-table'
 import { LoanButton } from 'web/components/bet/loan-button'
 import { YourOrders } from 'web/components/bet/order-book'
@@ -26,8 +27,10 @@ export function YourTrades(props: {
     order: 'asc',
   })
 
+  // A bet in both is its copies combined: a read after the user's trade can
+  // hold an older copy than the one loaded here (e.g. before a fill).
   const userBets = sortBy(
-    uniqBy([...yourNewBets, ...(staticBets ?? [])], 'id'),
+    unionCopies(yourNewBets, staticBets ?? []),
     'createdTime'
   )
   const visibleUserBets = userBets.filter(
