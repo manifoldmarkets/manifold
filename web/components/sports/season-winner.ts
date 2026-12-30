@@ -97,13 +97,13 @@ export function winnerMarkets(
   return markets
 }
 
-export function pickWinnerMarket(
+export function openWinners(
   markets: WinnerMarket[],
   contracts: Contract[],
   hides: HidesBlocked,
   now: number
 ) {
-  for (const market of markets) {
+  return markets.flatMap((market) => {
     const c = contracts.find((c) => c.id === market.id)
     if (
       !c ||
@@ -123,7 +123,7 @@ export function pickWinnerMarket(
       c.resolutions ||
       !Array.isArray(c.answers)
     )
-      continue
+      return []
     const answers = c.answers.filter(
       (a) => !a.resolution && a.resolutionTime == null
     )
@@ -137,16 +137,18 @@ export function pickWinnerMarket(
           a.prob > 1
       )
     )
-      continue
-    return {
-      market,
-      contract: c,
-      leaders: answers.sort((a, b) => b.prob - a.prob).slice(0, 3),
-    }
-  }
+      return []
+    return [
+      {
+        market,
+        contract: c,
+        leaders: answers.sort((a, b) => b.prob - a.prob).slice(0, 3),
+      },
+    ]
+  })
 }
 
-export type Winner = NonNullable<ReturnType<typeof pickWinnerMarket>>
+export type Winner = ReturnType<typeof openWinners>[number]
 
 /** The next distinct fixture on this board, independent of its sort order. */
 export function nextFixture(

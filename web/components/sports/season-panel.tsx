@@ -24,15 +24,15 @@ import { useHidesBlocked } from './blocked-topics'
 import { TeamBadge } from './game-row'
 import {
   nextFixture,
-  pickWinnerMarket,
+  openWinners,
   Winner,
   winnerMarkets,
 } from './season-winner'
 import { SportNavIcon } from './sport-nav-icon'
 import { FixtureTime } from './sports-spotlight'
 
-// Off-season pages include the community lists under the feature. Don't
-// repeat the featured contract in Closing this week, Trending or Futures.
+// Reserve the whole slate before off-season discovery rows mount. Moving IDs
+// between the feature and a list can unmount a row with an open trade ticket.
 export const HiddenWinnerIds = createContext<ReadonlySet<string>>(new Set())
 
 function useWinner(sport: string, league?: BdlLeagueKey) {
@@ -41,16 +41,17 @@ function useWinner(sport: string, league?: BdlLeagueKey) {
   const hides = useHidesBlocked()
   const visible = useIsPageVisible()
   const [contracts, setContracts] = useState<Contract[]>()
-  const revision = useRef(0)
+  const changed = useRef(new Set<string>())
 
-  // The socket updates the displayed contract. Recheck availability and
-  // queued tournaments on return and periodically in case an update was missed.
+  // Recheck on return and periodically for missed updates. Keep any newer
+  // socket state received during a read, including a queued title resolving.
   useEffect(() => {
     if (!key || !visible) return
     const ids = key.split(',')
     let controller: AbortController | undefined
     const refresh = async () => {
-      const request = ++revision.current
+      const duringRead = new Set<string>()
+      changed.current = duringRead
       const read = new AbortController()
       controller = read
       const timeout = setTimeout(() => read.abort(), 10_000)
@@ -63,44 +64,51 @@ function useWinner(sport: string, league?: BdlLeagueKey) {
         }
       ).catch(() => [])
       clearTimeout(timeout)
-      if (request === revision.current) setContracts(data)
+      if (duringRead !== changed.current) return
+      changed.current = new Set()
+      setContracts((current) =>
+        ids.flatMap((id) => {
+          const source = duringRead.has(id) ? current : data
+          return source?.find((c) => c.id === id) ?? []
+        })
+      )
     }
     void refresh()
     const timer = setInterval(refresh, 60_000)
     return () => {
-      revision.current++
+      changed.current = new Set()
       controller?.abort()
       clearInterval(timer)
     }
   }, [key, visible])
 
   const now = Date.now()
-  const winner = pickWinnerMarket(markets, contracts ?? [], hides, now)
-  // Cached discovery lists can predate a resolution, deletion or close.
-  const excluded = new Set(
-    contracts &&
-      markets
-        .filter(
-          (m) =>
-            m.id === winner?.contract.id ||
-            !pickWinnerMarket([m], contracts, hides, now)
-        )
-        .map((m) => m.id)
-  )
-  const update = (value: SetStateAction<Contract>) => {
-    // A response already in flight mustn't bring a resolved market back.
-    revision.current++
+  const winners = openWinners(markets, contracts ?? [], hides, now)
+  const update = (id: string, value: SetStateAction<Contract>) => {
+    changed.current.add(id)
     setContracts((current) =>
       current?.map((c) =>
-        c.id !== winner?.contract.id
-          ? c
-          : typeof value === 'function'
-          ? value(c)
-          : value
+        c.id !== id ? c : typeof value === 'function' ? value(c) : value
       )
     )
   }
-  return { winner, update, excluded, loading: !!key && !contracts }
+  const subscriptions = winners.map(({ contract }) => (
+    <WinnerUpdates
+      key={contract.id}
+      contract={contract}
+      update={(value) => update(contract.id, value)}
+    />
+  ))
+  const excluded = new Set(markets.map((m) => m.id))
+  return { winners, subscriptions, excluded, loading: !!key && !contracts }
+}
+
+function WinnerUpdates(props: {
+  contract: Contract
+  update: (value: SetStateAction<Contract>) => void
+}) {
+  useContractUpdates(props.contract, props.update)
+  return null
 }
 
 export function SeasonFeature(props: {
@@ -112,17 +120,20 @@ export function SeasonFeature(props: {
   children: ReactNode
 }) {
   const { sport, league, games, featuredId, wide, children } = props
-  const { winner, update, excluded, loading } = useWinner(sport, league)
+  const { winners, subscriptions, excluded, loading } = useWinner(sport, league)
+  const [winner, ...others] = winners
+  // Base the split on the schedule alone. Without a fallback, the winner
+  // goes below the game, so late reads and expiry never shift its buttons.
   const next =
-    wide && featuredId && !winner
-      ? nextFixture(games, featuredId, Date.now())
-      : undefined
-  const expires =
-    winner?.contract.closeTime ??
-    (next && Math.min(next.startTime, next.closeTime))
+    wide && featuredId ? nextFixture(games, featuredId, Date.now()) : undefined
+  const expires = Math.min(
+    ...winners.map((w) => w.contract.closeTime ?? Infinity),
+    next?.startTime ?? Infinity,
+    next?.closeTime ?? Infinity
+  )
   const [ticks, tick] = useState(0)
   useEffect(() => {
-    if (expires == null) return
+    if (!Number.isFinite(expires)) return
     // The schedule and market don't necessarily get an update at close.
     const timer = setTimeout(
       () => tick((n) => n + 1),
@@ -131,8 +142,8 @@ export function SeasonFeature(props: {
     return () => clearTimeout(timer)
   }, [expires, ticks])
   const card = winner ? (
-    <WinnerCard key={winner.contract.id} winner={winner} update={update} />
-  ) : loading && wide ? (
+    <WinnerCard key={winner.contract.id} winner={winner} />
+  ) : loading && next ? (
     <div
       aria-hidden
       className="bg-ink-50 rounded-2xl motion-safe:animate-pulse"
@@ -144,7 +155,28 @@ export function SeasonFeature(props: {
   if (!featuredId)
     return (
       <HiddenWinnerIds.Provider value={excluded}>
-        {card && <div className="@container/winner">{card}</div>}
+        {subscriptions}
+        {card && (
+          <div className="@container/winner">
+            {card}
+            {others.length > 0 && (
+              <details className="text-ink-700 mt-2 text-sm">
+                <summary className="hover:text-primary-700 cursor-pointer py-1 font-medium">
+                  More winner markets ({others.length})
+                </summary>
+                {others.map(({ contract: c }) => (
+                  <Link
+                    key={c.id}
+                    href={contractPath(c)}
+                    className="text-primary-700 block py-2 hover:underline"
+                  >
+                    {c.question}
+                  </Link>
+                ))}
+              </details>
+            )}
+          </div>
+        )}
         {children}
       </HiddenWinnerIds.Provider>
     )
@@ -152,10 +184,13 @@ export function SeasonFeature(props: {
     <div
       className={clsx(
         'grid min-w-0 gap-3.5',
-        wide && card ? 'grid-cols-[minmax(0,5fr)_minmax(0,3fr)]' : 'grid-cols-1'
+        next
+          ? 'grid-cols-[minmax(0,5fr)_minmax(0,3fr)]'
+          : '@container/winner grid-cols-1'
       )}
     >
-      <div className="flex min-w-0 flex-col">{children}</div>
+      <div className="flex min-w-0 flex-col self-start">{children}</div>
+      {subscriptions}
       {card}
     </div>
   )
@@ -176,12 +211,8 @@ function Footer({ children }: { children: ReactNode }) {
   )
 }
 
-function WinnerCard(props: {
-  winner: Winner
-  update: (value: SetStateAction<Contract>) => void
-}) {
-  const { market, contract, leaders } = props.winner
-  useContractUpdates<Contract>(contract, props.update)
+function WinnerCard({ winner }: { winner: Winner }) {
+  const { market, contract, leaders } = winner
   const teams = market.teams && !contract.answers.some((a) => a.isOther)
   return (
     <Link

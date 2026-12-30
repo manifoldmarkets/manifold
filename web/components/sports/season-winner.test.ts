@@ -3,8 +3,10 @@ import { test } from 'node:test'
 import { BDL_LEAGUE_KEYS } from 'common/bdl/leagues'
 import { Contract, CPMMMultiContract } from 'common/contract'
 import { ScheduleGame } from 'common/sports-schedule'
-import { winnerMarkets, pickWinnerMarket, nextFixture } from './season-winner'
+import { winnerMarkets, openWinners, nextFixture } from './season-winner'
 
+const pickWinnerMarket = (...args: Parameters<typeof openWinners>) =>
+  openWinners(...args)[0]
 const nba = winnerMarkets('nba')
 const now = 100
 const show = () => false
@@ -63,6 +65,21 @@ test('both tours advance in order regardless of API order, without crossing leag
     men[1].id
   )
   assert.equal(pickWinnerMarket(women, contracts, show, now + 10), undefined)
+})
+
+test('a queued winner resolving before the leader is not promoted', () => {
+  const markets = winnerMarkets('tennis')
+  const contracts = markets.map((m) => winner(m.id))
+  const queue = () =>
+    openWinners(markets, contracts, show, now).map((w) => w.contract.id)
+  assert.deepEqual(
+    queue(),
+    markets.map((m) => m.id)
+  )
+  contracts[1].isResolved = true
+  assert.equal(queue()[0], contracts[0].id)
+  contracts[0].resolution = 'MKT'
+  assert.equal(queue()[0], contracts[2].id)
 })
 
 test('missing, closed, hidden, resolved and unsuitable markets drop out', () => {
