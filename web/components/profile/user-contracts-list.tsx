@@ -65,6 +65,7 @@ export function UserContractsList(props: {
     contracts,
     loading,
     searchError,
+    loadMoreError,
     retrySearch,
     shouldLoadMore,
     loadMoreContracts,
@@ -81,6 +82,12 @@ export function UserContractsList(props: {
   const setQuery = (query: string) => updateParams({ [QUERY_KEY]: query })
 
   const seeClosed = () => updateParams({ [FILTER_KEY]: 'closed' })
+
+  const searchErrorNotice = searchError && (
+    <SearchErrorNotice onRetry={retrySearch} loading={loading} />
+  )
+  const showErrorBelowResults =
+    loadMoreError && (!!contracts?.length || !!posts?.length)
 
   return (
     <Col className={'w-full'}>
@@ -166,9 +173,7 @@ export function UserContractsList(props: {
         />
       </Col>
       <Col className="w-full">
-        {searchError && (
-          <SearchErrorNotice onRetry={retrySearch} loading={loading} />
-        )}
+        {!showErrorBelowResults && searchErrorNotice}
         {searchError && !contracts?.length && !posts?.length ? null : loading &&
           !contracts &&
           !posts ? (
@@ -193,6 +198,7 @@ export function UserContractsList(props: {
               searchParams={params}
               hideAvatars={true}
             />
+            {showErrorBelowResults && searchErrorNotice}
             {!searchError && (
               <LoadMoreUntilNotVisible loadMore={loadMoreContracts} />
             )}
