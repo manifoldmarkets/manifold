@@ -119,7 +119,7 @@ export function CreatePostForm(props: {
               </label>
               <ExpandingInput
                 autoFocus
-                maxLength={480}
+                maxLength={160} // the API's limit for a new post
                 value={title}
                 onChange={(e) => setTitle(e.target.value || '')}
               />
@@ -186,6 +186,7 @@ export function CreatePostForm(props: {
             disabled={!isValid || editor.storage.upload.mutation.isLoading}
             onClick={async () => {
               setIsSubmitting(true)
+              setError('')
               await savePost(title)
               setIsSubmitting(false)
             }}

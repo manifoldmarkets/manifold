@@ -37,7 +37,7 @@ import { UserAvatarAndBadge } from 'web/components/widgets/user-link'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useUser } from 'web/hooks/use-user'
-import { api, report as reportContent } from 'web/lib/api/api'
+import { api, APIError, report as reportContent } from 'web/lib/api/api'
 import { buildPostDiscussion } from 'web/lib/json-ld'
 import { getCommentsOnPost } from 'web/lib/supabase/comments'
 import { getPostBySlug } from 'web/lib/supabase/posts'
@@ -393,6 +393,7 @@ function RichEditPost(props: {
   const user = useUser()
   const canEdit = user?.id === post.creatorId
   const [editableTitle, setEditableTitle] = useState(post.title)
+  const [isSaving, setIsSaving] = useState(false)
 
   const editor = useTextEditor({
     defaultValue: post.content,
@@ -403,6 +404,7 @@ function RichEditPost(props: {
   return editing ? (
     <>
       <ExpandingInput
+        maxLength={480} // the API's limit for an edit
         value={editableTitle}
         onChange={(e) => setEditableTitle(e.target.value || '')}
         placeholder="Post title"
@@ -422,15 +424,28 @@ function RichEditPost(props: {
           Cancel
         </Button>
         <Button
+          loading={isSaving}
+          disabled={!editableTitle}
           onClick={async () => {
             if (!editor) return
-            const { post: updatedPost } = await api('update-post', {
-              id: post.id,
-              title: editableTitle,
-              content: editor.getJSON(),
-            })
-            onUpdate?.(updatedPost)
-            setEditing(false)
+            setIsSaving(true)
+            try {
+              const { post: updatedPost } = await api('update-post', {
+                id: post.id,
+                title: editableTitle,
+                content: editor.getJSON(),
+              })
+              onUpdate?.(updatedPost)
+              setEditing(false)
+            } catch (e) {
+              console.error(e)
+              toast.error(
+                e instanceof APIError
+                  ? e.message
+                  : 'There was an error saving the post, please try again'
+              )
+            }
+            setIsSaving(false)
           }}
         >
           Save
