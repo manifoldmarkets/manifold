@@ -19,7 +19,7 @@ import {
 } from 'react-icons/tb'
 import { usePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { formatJustTime } from 'client-common/lib/time'
-import { RaceSessionEvent } from 'common/race-weekends'
+import { raceDisplayName, RaceSessionEvent } from 'common/race-weekends'
 import { getGameDisplayTeams } from 'common/sports-game-feed'
 import { formatFeedPrice } from 'common/sports-price'
 import { gameScoreLabel } from 'common/sports-scoreboard'
@@ -114,9 +114,31 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
     if (focused && (!current || current === document.body)) setFocused(false)
   }, [itemsKey, activeId, showPicker, cards])
 
+  const moves = useRef<Animation[]>([])
+  useEffect(
+    () => () => {
+      for (const move of moves.current) move.cancel()
+      moves.current = []
+    },
+    [itemsKey, cards, reducedMotion]
+  )
+
   const pick = (index: number) => {
     const item = items[index]
     if (!item) return
+    if (
+      cards &&
+      neighbors &&
+      index !== activeIndex &&
+      !reducedMotion &&
+      rootRef.current
+    ) {
+      for (const move of moves.current) move.cancel()
+      moves.current = moveCards(
+        rootRef.current,
+        index === neighbors.next ? 1 : -1
+      )
+    }
     setActiveId(item.id)
     setHeld(true)
     clearTimeout(holdTimer.current)
@@ -212,7 +234,7 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
                 aria-live="polite"
               >
                 {activeIndex + 1} / {items.length}
-                {cards && <span> · {spotlightLabel(active).title}</span>}
+                {cards && <span> · {eventLabel(active).title}</span>}
               </span>
               {list &&
                 ([ChevronLeftIcon, ChevronRightIcon] as const).map(
@@ -320,9 +342,11 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
         </div>
       )}
       <div
+        data-spotlight-center
         className={clsx(
           'grid min-w-0 grow',
-          cards && 'col-start-2 row-start-2 rounded-2xl shadow-md',
+          cards &&
+            'relative z-[1] col-start-2 row-start-2 origin-[50%_9rem] rounded-2xl shadow-md',
           list && 'col-start-1 row-start-1',
           phone && carousel && 'items-start overflow-hidden'
         )}
@@ -367,6 +391,59 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
   )
 }
 
+// All three slots stay mounted. Animate the incoming game from its preview,
+// the outgoing game toward the other side and the last preview in at the edge.
+// Only explicit desktop picks move, never a live refresh or hover.
+function moveCards(root: HTMLElement, direction: 1 | -1) {
+  const center = root.querySelector<HTMLElement>('[data-spotlight-center]')
+  const left = root.querySelector<HTMLElement>('[data-preview="previous"]')
+  const right = root.querySelector<HTMLElement>('[data-preview="next"]')
+  if (!center?.animate || !left || !right) return []
+  const [from, to] = direction === 1 ? [right, left] : [left, right]
+  const timing = { duration: 380, easing: 'cubic-bezier(.22,.75,.22,1)' }
+  // Transform relative to the matchup, even when props are open below it.
+  // Moving controls must not receive pointer clicks while crossing columns.
+  return [
+    center.animate(
+      [
+        {
+          transform: `translateX(${direction * 75}%) scale(.52)`,
+          opacity: 0.65,
+          pointerEvents: 'none',
+        },
+        { transform: 'none', opacity: 1, pointerEvents: 'none' },
+      ],
+      timing
+    ),
+    to.animate(
+      [
+        {
+          transform: `translateX(${direction * 150}%) scale(1.46)`,
+          opacity: 0.9,
+        },
+        { transform: 'none', opacity: 1 },
+      ],
+      timing
+    ),
+    from.animate(
+      [
+        { transform: `translateX(${direction * 10}%) scale(.78)`, opacity: 0 },
+        { transform: 'none', opacity: 1 },
+      ],
+      { ...timing, delay: 90, fill: 'backwards' }
+    ),
+  ]
+}
+
+// The mounted F1 hero remembers the chosen session. When multiple sessions
+// are available, a selector opens that weekend, not necessarily the race.
+function eventLabel(item: SpotlightItem) {
+  const label = spotlightLabel(item)
+  if ('session' in item && item.weekend.sessions.length > 1)
+    return { ...label, title: raceDisplayName(item.weekend.name), live: false }
+  return label
+}
+
 /** A segment: the sport's icon, the league and the matchup, and its turn. */
 function SpotlightTab(props: {
   item: SpotlightItem
@@ -382,7 +459,7 @@ function SpotlightTab(props: {
   progress: ReactNode
 }) {
   const { item, selected, progress, list, cards } = props
-  const { family, league, title, live } = spotlightLabel(item)
+  const { family, league, title, live } = eventLabel(item)
   return (
     <button
       type="button"
@@ -469,7 +546,7 @@ function SpotlightPreview(props: {
   controls: string
 }) {
   const { direction, item, onPick, controls } = props
-  const { family, league, title } = spotlightLabel(item)
+  const { family, league, title } = eventLabel(item)
   const previous = direction === 'previous'
   const Arrow = previous ? ChevronLeftIcon : ChevronRightIcon
   const teams = 'session' in item ? [] : getGameDisplayTeams(item)
@@ -479,7 +556,7 @@ function SpotlightPreview(props: {
       aria-controls={controls}
       onClick={onPick}
       className={clsx(
-        '@container/preview bg-canvas-0 border-ink-200 hover:border-primary-300 focus-visible:ring-primary-500 group relative isolate row-start-2 mt-10 min-w-0 self-start overflow-hidden rounded-2xl border text-left opacity-[0.84] saturate-50 hover:opacity-100 hover:shadow-lg hover:saturate-100 focus-visible:opacity-100 focus-visible:shadow-lg focus-visible:ring-2 focus-visible:saturate-100',
+        '@container/preview focus-visible:ring-primary-500 group relative row-start-2 mt-10 min-w-0 self-start rounded-2xl text-left opacity-[0.84] saturate-50 hover:opacity-100 hover:saturate-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:saturate-100',
         'motion-safe:transition motion-safe:duration-200 motion-safe:hover:scale-[1.035] motion-safe:focus-visible:scale-[1.035]',
         previous ? 'col-start-1' : 'col-start-3'
       )}
@@ -488,65 +565,70 @@ function SpotlightPreview(props: {
         {previous ? 'Previous' : 'Next'} featured event,{' '}
       </span>
       <span
-        aria-hidden
-        className="absolute inset-0 -z-10 opacity-[0.08] group-hover:opacity-[0.17] group-focus-visible:opacity-[0.17] motion-safe:transition-opacity"
+        data-preview={direction}
+        className="bg-canvas-0 border-ink-200 group-hover:border-primary-300 group-focus-visible:border-primary-300 pointer-events-none relative isolate block overflow-hidden rounded-2xl border group-hover:shadow-lg group-focus-visible:shadow-lg"
       >
-        {teams.map(({ team }, i) => (
-          <span
-            key={team.answerId}
-            className={clsx(
-              'text-primary-500 absolute inset-y-0 w-3/4 bg-gradient-to-r from-current to-transparent',
-              i ? 'right-0 -scale-x-100' : 'left-0'
-            )}
-            style={{ color: team.color ?? undefined }}
-          />
-        ))}
-      </span>
-      <span className="@[14rem]/preview:px-5 flex min-h-[13.5rem] flex-col justify-between gap-3 px-3 py-4">
-        <span className="text-ink-700 flex items-center gap-1.5 text-xs font-semibold">
-          <SportNavIcon sport={family} className="h-4 w-4 shrink-0" />
-          <span className="truncate">{league}</span>
-          <span className="bg-canvas-0 text-ink-700 group-hover:bg-primary-600 group-focus-visible:bg-primary-600 ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-full shadow-sm group-hover:text-white group-focus-visible:text-white motion-safe:transition-colors">
-            <Arrow className="h-4 w-4" aria-hidden />
-          </span>
+        <span
+          aria-hidden
+          className="absolute inset-0 -z-10 opacity-[0.08] group-hover:opacity-[0.17] group-focus-visible:opacity-[0.17] motion-safe:transition-opacity"
+        >
+          {teams.map(({ team }, i) => (
+            <span
+              key={team.answerId}
+              className={clsx(
+                'text-primary-500 absolute inset-y-0 w-3/4 bg-gradient-to-r from-current to-transparent',
+                i ? 'right-0 -scale-x-100' : 'left-0'
+              )}
+              style={{ color: team.color ?? undefined }}
+            />
+          ))}
         </span>
-        {'session' in item ? (
-          <span className="text-ink-900 font-semibold">{title}</span>
-        ) : (
-          <span className="text-ink-800 group-hover:text-ink-1000 group-focus-visible:text-ink-1000 grid gap-3 text-sm font-semibold">
-            {teams.map(({ team }) => (
-              <span
-                key={team.answerId}
-                className="flex min-w-0 items-center gap-2"
-              >
-                <span aria-hidden className="@[13rem]/preview:block hidden">
-                  <TeamBadge team={team} />
-                </span>
-                <span
-                  aria-hidden
-                  className="bg-ink-300 @[13rem]/preview:hidden h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: team.color ?? undefined }}
-                />
-                <span className="line-clamp-2 min-w-0 break-words leading-tight">
-                  {team.name}
-                </span>
-                <span className="ml-auto tabular-nums">
-                  {formatFeedPrice(team.prob)}
-                </span>
-              </span>
-            ))}
-            {item.draw && (
-              <span className="text-ink-700 @[13rem]/preview:pl-10 flex justify-between gap-2 pl-4 text-xs font-medium">
-                {item.draw.label ?? 'Draw'}
-                <span className="tabular-nums">
-                  {formatFeedPrice(item.draw.prob)}
-                </span>
-              </span>
-            )}
+        <span className="@[14rem]/preview:px-5 flex min-h-[13.5rem] flex-col justify-between gap-3 px-3 py-4">
+          <span className="text-ink-700 flex items-center gap-1.5 text-xs font-semibold">
+            <SportNavIcon sport={family} className="h-4 w-4 shrink-0" />
+            <span className="truncate">{league}</span>
+            <span className="bg-canvas-0 text-ink-700 group-hover:bg-primary-600 group-focus-visible:bg-primary-600 ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-full shadow-sm group-hover:text-white group-focus-visible:text-white motion-safe:transition-colors">
+              <Arrow className="h-4 w-4" aria-hidden />
+            </span>
           </span>
-        )}
-        <span className="text-ink-700 text-xs tabular-nums">
-          <FixtureTime item={item} />
+          {'session' in item ? (
+            <span className="text-ink-900 font-semibold">{title}</span>
+          ) : (
+            <span className="text-ink-800 group-hover:text-ink-1000 group-focus-visible:text-ink-1000 grid gap-3 text-sm font-semibold">
+              {teams.map(({ team }) => (
+                <span
+                  key={team.answerId}
+                  className="flex min-w-0 items-center gap-2"
+                >
+                  <span aria-hidden className="@[13rem]/preview:block hidden">
+                    <TeamBadge team={team} />
+                  </span>
+                  <span
+                    aria-hidden
+                    className="bg-ink-300 @[13rem]/preview:hidden h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: team.color ?? undefined }}
+                  />
+                  <span className="line-clamp-2 min-w-0 break-words leading-tight">
+                    {team.name}
+                  </span>
+                  <span className="ml-auto tabular-nums">
+                    {formatFeedPrice(team.prob)}
+                  </span>
+                </span>
+              ))}
+              {item.draw && (
+                <span className="text-ink-700 @[13rem]/preview:pl-10 flex justify-between gap-2 pl-4 text-xs font-medium">
+                  {item.draw.label ?? 'Draw'}
+                  <span className="tabular-nums">
+                    {formatFeedPrice(item.draw.prob)}
+                  </span>
+                </span>
+              )}
+            </span>
+          )}
+          <span className="text-ink-700 text-xs tabular-nums">
+            <FixtureTime item={item} />
+          </span>
         </span>
       </span>
     </button>
@@ -554,8 +636,10 @@ function SpotlightPreview(props: {
 }
 
 function FixtureTime({ item }: { item: SpotlightItem }) {
-  const { live } = spotlightLabel(item)
+  const { live } = eventLabel(item)
   const race = 'session' in item
+  if (race && item.weekend.sessions.length > 1)
+    return <>{item.weekend.sessions.length} sessions</>
   // A live clock belongs on the scoreboard with its freshness indicator.
   // Keep exceptions such as a postponement or a result being checked.
   const status =
@@ -586,7 +670,7 @@ function FixtureTime({ item }: { item: SpotlightItem }) {
 /** The whole row selects a fixture. Only the scoreboard has trade buttons. */
 function FixtureSummary(props: { item: SpotlightItem; selected: boolean }) {
   const { item, selected } = props
-  const { family, league, title } = spotlightLabel(item)
+  const { family, league, title } = eventLabel(item)
   const race = 'session' in item
   return (
     <>

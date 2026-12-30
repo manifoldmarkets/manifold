@@ -283,7 +283,9 @@ function GameCard(props: GameRowProps) {
         spotlight ? '!text-primary-700' : 'w-8 !px-0'
       )}
     >
-      {spotlight && 'Open game'}
+      {spotlight && (
+        <span className="@[27rem]/matchup:inline hidden">Open game</span>
+      )}
       <ChevronRightIcon className="h-4 w-4" aria-hidden />
     </Link>
   )
@@ -405,7 +407,7 @@ function GameCard(props: GameRowProps) {
           matchup={
             <div
               className={clsx(
-                'relative isolate flex min-w-0 flex-col overflow-hidden',
+                '@container/matchup relative isolate flex min-w-0 flex-col overflow-hidden',
                 fill && 'flex-1'
               )}
             >
@@ -418,7 +420,10 @@ function GameCard(props: GameRowProps) {
                 <div className="@container flex min-w-[1rem] flex-1 items-center gap-2">
                   <SportsMarketBadge market={game} />
                   {spotlight ? (
-                    <GameLeagueLink game={game} className="text-sm" />
+                    <GameLeagueLink
+                      game={game}
+                      className="min-w-0 !shrink truncate text-sm"
+                    />
                   ) : (
                     <span className="text-primary-700 @[5rem]:not-sr-only sr-only whitespace-nowrap text-[10px] font-bold uppercase tracking-wide">
                       Featured
