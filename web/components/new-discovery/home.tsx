@@ -92,8 +92,8 @@ function Spotlight({
               className={clsx(
                 'flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 font-bold tabular-nums hover:brightness-110',
                 side === 'Yes'
-                  ? 'bg-teal-700 text-white dark:bg-teal-800'
-                  : 'bg-scarlet-700 dark:bg-scarlet-800 text-white'
+                  ? 'text-ink-0 bg-teal-700 dark:bg-teal-800'
+                  : 'bg-scarlet-700 text-ink-0 dark:bg-scarlet-800'
               )}
             >
               {side}{' '}
