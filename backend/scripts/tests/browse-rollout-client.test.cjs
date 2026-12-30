@@ -15,6 +15,10 @@ function fixture(entries = {}, prefix = 'new-token') {
     setItem: (key, value) => values.set(key, value),
     removeItem: (key) => values.delete(key),
     clear: () => values.clear(),
+    key: (i) => [...values.keys()][i] ?? null,
+    get length() {
+      return values.size
+    },
   }
   let nextToken = 0
   const token = load('web/lib/util/device-token.ts', {
@@ -54,7 +58,7 @@ function logout(store, window = browserWindow()) {
         NATIVE_INFO_LOCAL_KEYS: ['is-native'],
       },
       'common/browse-rollout': rules,
-      lodash: { uniq: (items) => [...new Set(items)] },
+      lodash: require('lodash'),
       'web/lib/util/local': {
         safeLocalStorage: store,
         safeSessionStorage: store,

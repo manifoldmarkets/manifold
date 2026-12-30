@@ -21,7 +21,11 @@ function getNumericResolveButtonLabel(
   outcomeMode: 'NUMBER' | 'CANCEL' | undefined,
   value: number | undefined
 ) {
-  return outcomeMode === 'CANCEL' ? 'N/A' : value ? String(value) : ''
+  return outcomeMode === 'CANCEL'
+    ? 'N/A'
+    : value !== undefined
+    ? String(value)
+    : ''
 }
 
 export function NumericResolutionPanel(props: {
@@ -41,6 +45,7 @@ export function NumericResolutionPanel(props: {
 
   const resolve = async () => {
     setIsSubmitting(true)
+    setError(undefined)
 
     const boundedValue = Math.max(Math.min(max, value ?? 0), min)
 
@@ -56,6 +61,7 @@ export function NumericResolutionPanel(props: {
         outcome,
         contractId: contract.id,
       })
+      onClose()
     } catch (e) {
       if (e instanceof APIError) {
         const message = e.message.toString()
@@ -89,10 +95,9 @@ export function NumericResolutionPanel(props: {
           setError('Error resolving market')
         }
       }
+    } finally {
+      setIsSubmitting(false)
     }
-
-    setIsSubmitting(false)
-    onClose()
   }
   const buttonDisabled =
     outcomeMode === undefined ||
@@ -112,7 +117,7 @@ export function NumericResolutionPanel(props: {
       <Spacer h={4} />
 
       <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-sm">
+        <div className="flex flex-col items-start gap-2 text-sm sm:flex-row sm:items-center">
           {
             outcomeMode === 'CANCEL' ? (
               <>Cancel all trades and return mana back to {BETTORS}.</>
@@ -155,7 +160,11 @@ export function NumericResolutionPanel(props: {
           />
         )}
       </div>
-      {!!error && <div className="text-scarlet-500">{error}</div>}
+      {!!error && (
+        <div className="text-scarlet-500" role="alert">
+          {error}
+        </div>
+      )}
 
       <Spacer h={4} />
       <ResolutionExplainer pseudoNumeric />

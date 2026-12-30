@@ -1,13 +1,28 @@
 import { Contract } from 'common/contract'
 import { DashboardLinkItem, DashboardQuestionItem } from 'common/dashboard'
-import { fetchLinkPreviews } from 'common/link-preview'
 import { getContracts } from 'common/supabase/contracts'
+import { filterDefined } from 'common/util/array'
 import { removeUndefinedProps } from 'common/util/object'
-import { capitalize, omit } from 'lodash'
+import { capitalize, keyBy, omit } from 'lodash'
 import { DashboardEndpoints } from 'web/components/dashboard/dashboard-page'
 import { api } from 'web/lib/api/api'
 import { db } from 'web/lib/supabase/db'
 import { NewsDashboardPageProps } from 'web/public/data/elections-data'
+
+// Anyone can put any link on a dashboard, so don't read the page here: the API
+// only connects to public addresses.
+export const getLinkPreviews = async (urls: string[]) => {
+  const previews = await Promise.all(
+    // The browser loads the rest.
+    urls.slice(0, 20).map((url) =>
+      api('fetch-link-preview', { url }).catch((e) => {
+        console.error('No preview for', url, e)
+        return undefined
+      })
+    )
+  )
+  return keyBy(filterDefined(previews), 'url')
+}
 
 export const getDashboardProps = async (
   slug: string,
@@ -26,7 +41,7 @@ export const getDashboardProps = async (
     .map((item) => item.slug)
     .slice(0, 20) // preload just the first n questions
 
-  const previews = await fetchLinkPreviews(links)
+  const previews = await getLinkPreviews(links)
   const fullContracts = await getContracts(db, questionSlugs, 'slug')
   const contracts = fullContracts.map((c) =>
     // remove some heavy fields that are not needed for the cards
