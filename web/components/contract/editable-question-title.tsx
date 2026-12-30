@@ -70,7 +70,7 @@ export const EditableQuestionTitle = (props: {
       {prefix && (
         <span className="mr-2 inline-flex align-baseline">{prefix}</span>
       )}
-      {contract.question}
+      <h1 className="inline">{contract.question}</h1>
       {canEdit && (
         <button
           type="button"
