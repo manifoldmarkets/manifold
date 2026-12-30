@@ -20,6 +20,9 @@ module.exports = {
   transpilePackages: ['common'],
   experimental: {
     scrollRestoration: true,
+    // Some pages load their data during the build. By default one failed
+    // request there fails the whole deploy.
+    staticGenerationRetryCount: 3,
   },
   images: {
     dangerouslyAllowSVG: true,
