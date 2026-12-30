@@ -1017,10 +1017,12 @@ export const getOptimalTickValues = (
   if (start > min) start -= step
   if (end < max) end += step
 
+  // Count the steps rather than adding up to `end`: a step too small to change
+  // `start` (a range of 1e-4 around a date in ms) would never get there.
   const ticks = []
-  const epsilon = step / 1e6 // To handle floating point precision issues
-  for (let i = start; i <= end + epsilon; i += step) {
-    const tick = Number((Math.round(i / step) * step).toFixed(10))
+  const stepCount = Math.round((end - start) / step)
+  for (let i = 0; i <= stepCount; i++) {
+    const tick = Number((Math.round(start / step + i) * step).toFixed(10))
     ticks.push(tick)
   }
 
