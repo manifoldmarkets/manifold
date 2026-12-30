@@ -102,7 +102,7 @@ export function SelectDropdown<T extends string | number>(props: {
               anchor={anchor ?? { to: 'bottom start', gap: 4, padding: 4 }}
               className={clsx(
                 'bg-canvas-0 ring-ink-1000/10 dark:ring-ink-1000/20',
-                'z-30 min-w-[var(--button-width)] overflow-auto rounded-md py-1 shadow-lg ring-1 focus:outline-none',
+                'z-[60] min-w-[var(--button-width)] overflow-auto rounded-md py-1 shadow-lg ring-1 focus:outline-none',
                 'max-h-80',
                 menuClassName
               )}
