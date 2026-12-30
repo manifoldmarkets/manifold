@@ -8,7 +8,6 @@ import type { GetServerSideProps } from 'next'
 import Head from 'next/head'
 import { useState, useEffect } from 'react'
 import { AuthContext } from 'web/components/auth-context'
-import { ContractRow } from 'web/components/contract/contracts-table'
 import {
   traderColumn,
   probColumn,
@@ -209,27 +208,32 @@ function ClassicFeed({ source, member }: Props) {
             }
             return (
               <div key={m.id} className="flex min-w-0 items-start gap-1">
-                <span className="mt-2">
-                  <Creator m={m} />
-                </span>
-                <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                  <ContractRow
-                    contract={m}
-                    columns={[
-                      { ...traderColumn, width: 'w-[55px]' },
-                      { ...probColumn, width: 'w-[72px]' },
-                      { ...liquidityColumn, width: 'hidden sm:flex sm:w-8' },
-                    ]}
-                    hideAvatar
-                    onClick={() =>
-                      window.open(
-                        marketUrl(m, source),
-                        '_blank',
-                        'noopener,noreferrer'
-                      )
-                    }
-                  />
-                </div>
+                <a
+                  href={marketUrl(m, source)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:bg-primary-100 focus-visible:bg-primary-100 flex min-w-0 flex-1 flex-col gap-1 rounded-md px-1 py-2 sm:flex-row sm:items-start sm:gap-3"
+                >
+                  <span className="flex min-w-0 flex-1 items-start gap-2 sm:gap-4">
+                    <Creator m={m} />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      {m.question}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center justify-end">
+                    <span className="flex w-[55px]">
+                      {traderColumn.content({ contract: m })}
+                    </span>
+                    <span className="flex w-[72px]">
+                      {probColumn.content({ contract: m })}
+                    </span>
+                    {m.outcomeType !== 'POLL' && (
+                      <span className="hidden sm:flex sm:w-8">
+                        {liquidityColumn.content({ contract: m })}
+                      </span>
+                    )}
+                  </span>
+                </a>
                 <div className="flex shrink-0 flex-col items-end pt-1 sm:flex-row sm:items-center">
                   <MarketMenu
                     {...controls}

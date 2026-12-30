@@ -312,11 +312,12 @@ function PracticeTicket({
                 ? (m.options ?? []).map((o) => ({
                     id: o.id,
                     text: o.text,
-                    stat: ranked
-                      ? choices.includes(o.id)
+                    // A practice vote never grants access to live results.
+                    stat: choices.includes(o.id)
+                      ? ranked
                         ? '#' + (choices.indexOf(o.id) + 1)
-                        : ''
-                      : o.votes + ' votes',
+                        : '✓'
+                      : '',
                   }))
                 : answers.map((a) => ({
                     id: a.id,
@@ -379,15 +380,17 @@ function PracticeTicket({
                 Amount <span className="ml-auto">Ṁ</span>
                 <input
                   inputMode="numeric"
-                  maxLength={6}
                   value={amount}
                   aria-invalid={!validAmount}
-                  onChange={(e) =>
-                    setAmount(e.target.value.replace(/[^0-9]/g, ''))
-                  }
+                  onChange={(e) => setAmount(e.target.value)}
                   className="bg-canvas-0 w-24 text-right text-base font-bold tabular-nums"
                 />
               </label>
+              {!validAmount && (
+                <p className="text-scarlet-700 mt-1 text-xs" role="alert">
+                  Enter a whole amount from Ṁ1 to Ṁ999,999.
+                </p>
+              )}
               <div className="my-2 grid grid-cols-4 gap-1">
                 {[10, 50, 100, 500].map((v) => (
                   <button
