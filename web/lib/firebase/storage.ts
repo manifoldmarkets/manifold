@@ -30,7 +30,8 @@ export const uploadPublicImage = async (
   return await uploadImage(
     await removePhotoDetails(file),
     storageRef,
-    onProgress
+    onProgress,
+    GIVE_UP_AFTER_MS
   )
 }
 
