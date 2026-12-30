@@ -35,7 +35,7 @@ export const getChannelMemberships: APIHandler<
   } else {
     channels = await pg.map(
       `with latest_channels as (
-         select distinct on (pumc.id) pumc.id as channel_id, notify_after_time, pumc.created_time, 
+         select pumc.id as channel_id, notify_after_time, pumc.created_time, 
            (select created_time 
             from private_user_messages 
             where channel_id = pumc.id 
@@ -46,13 +46,15 @@ export const getChannelMemberships: APIHandler<
             pumc.last_updated_time as last_updated_channel_time -- last_updated_channel_time is the last time the channel was updated
          from private_user_message_channels pumc
          join private_user_message_channel_members pumcm on pumcm.channel_id = pumc.id
-         inner join private_user_messages pum on pumc.id = pum.channel_id
-             and (pum.visibility != 'introduction' or pum.user_id != $1)
          where pumcm.user_id = $1
+         and exists (
+           select 1 from private_user_messages pum
+           where pum.channel_id = pumc.id
+           and (pum.visibility != 'introduction' or pum.user_id != $1)
+         )
          and not status = 'left'
          and ($2 is null or pumcm.created_time > $2)
          and ($4 is null or pumc.last_updated_time > $4)
-         order by pumc.id, pumc.last_updated_time desc
        )
        select * from latest_channels
        order by last_updated_channel_time desc
