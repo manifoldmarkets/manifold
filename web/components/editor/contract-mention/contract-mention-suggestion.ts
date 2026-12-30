@@ -10,9 +10,12 @@ export const contractMentionSuggestion: Suggestion = {
   char: '%',
   allowSpaces: true,
   allowedPrefixes: [' '],
-  // exit if space right after % symbol
-  allow: ({ state, range }) => {
-    return state.doc.textBetween(range.from + 1, range.from + 2) !== ' '
+  // exit if space right after % symbol, or if it is a percentage, like "50 %."
+  allow: ({ state, range: { from } }) => {
+    const before = state.doc.textBetween(Math.max(0, from - 2), from)
+    const after = state.doc.textBetween(from + 1, from + 2)
+    if (/\d $/.test(before)) return /[\p{L}\p{N}]/u.test(after)
+    return after !== ' '
   },
   pluginKey: new PluginKey('contract-mention'),
   items: async ({ query }) =>

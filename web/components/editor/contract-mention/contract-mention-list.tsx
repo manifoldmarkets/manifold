@@ -37,7 +37,7 @@ const MentionList = forwardRef((props: SuggestionProps<Contract>, ref) => {
         onDown()
         return true
       }
-      if (event.key === 'Enter') {
+      if (event.key === 'Enter' && contracts.length) {
         onEnter()
         return true
       }
