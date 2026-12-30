@@ -30,10 +30,7 @@ import {
   SortBar,
   tool,
 } from 'web/components/new-discovery/browse-controls'
-import {
-  CompactMarket,
-  MarketSheet,
-} from 'web/components/new-discovery/browse-market'
+import { CompactMarket } from 'web/components/new-discovery/browse-market'
 import {
   BrowseRequest,
   channelNames,
@@ -117,7 +114,6 @@ function Browse({ source, member, startInCards }: Props) {
   const [filters, setFilters] = useState<BrowseFilters>(DEFAULT_FILTERS)
   const [cards, setCards] = useState(startInCards)
   const [onlySaved, setOnlySaved] = useState(false)
-  const [current, open] = useState<Contract>()
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const handle = setInterval(() => setNow(Date.now()), 30000)
@@ -318,7 +314,7 @@ function Browse({ source, member, startInCards }: Props) {
                     saved={saved}
                     hidden={hidden}
                     save={toggleSave}
-                    open={open}
+                    hide={(slug) => hide([...hidden, slug])}
                     browse={(target) => {
                       reset()
                       if (target === 'saved') setOnlySaved(true)
@@ -347,7 +343,7 @@ function Browse({ source, member, startInCards }: Props) {
                           cards={cards}
                           saved={saved.includes(m.id)}
                           save={() => toggleSave(m)}
-                          open={() => open(m)}
+                          hide={(slug) => hide([...hidden, slug])}
                         />
                       ))}
                     </ul>
@@ -360,7 +356,7 @@ function Browse({ source, member, startInCards }: Props) {
                       {noTopics
                         ? 'Choose topics under Topics → Your topics to use For you.'
                         : onlySaved
-                        ? 'No visible saved markets. Bookmark a market to keep it here.'
+                        ? 'No visible saved markets. Try a practice bet or save a market from its ••• menu.'
                         : result.hasNextPage
                         ? 'No visible markets on this page.'
                         : 'No markets match these filters.'}
@@ -424,17 +420,6 @@ function Browse({ source, member, startInCards }: Props) {
           </div>
         </main>
       </div>
-      {current && (
-        <MarketSheet
-          m={current}
-          source={source}
-          now={now}
-          saved={saved.includes(current.id)}
-          save={() => toggleSave(current)}
-          close={() => open(undefined)}
-          hide={(slug) => hide([...hidden, slug])}
-        />
-      )}
     </div>
   )
 }

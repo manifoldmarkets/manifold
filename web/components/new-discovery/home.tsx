@@ -3,9 +3,9 @@ import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import type { Contract } from 'common/contract'
 import { formatPercent } from 'common/util/format'
-import { useState } from 'react'
-import { CompactMarket, Save, Trend } from './browse-market'
-import { primary, Sheet, tool } from './browse-controls'
+import { CompactMarket, Trend } from './browse-market'
+import { tool } from './browse-controls'
+import { BetControl, MarketMenu, marketUrl } from './market-actions'
 import { Change, Metadata } from './price-meta'
 import { homeSelection, quote } from './prices'
 import { marketParams, readPage, Source } from './public-feed'
@@ -18,18 +18,17 @@ type Props = {
   saved: string[]
   hidden: string[]
   save: (m: Contract) => void
-  open: (m: Contract) => void
+  hide: (slug: string) => void
   browse: (target: 'best' | 'daily-score' | 'saved') => void
 }
 function Spotlight({
   market,
   source,
   now,
-  open,
+  hide,
   saved,
   save,
 }: Omit<Props, 'markets' | 'hidden' | 'browse'> & { market: Contract }) {
-  const [pick, setPick] = useState<'Yes' | 'No'>()
   const price = quote(market, now)
   if (!price || market.outcomeType !== 'BINARY') return null
   return (
@@ -52,13 +51,20 @@ function Spotlight({
           </span>
         </div>
         <h2 className="text-ink-1000 hover:text-primary-700 text-balance text-2xl font-bold leading-tight tracking-tight [overflow-wrap:anywhere] md:text-3xl lg:text-4xl">
-          <button className="text-left" onClick={() => open(market)}>
+          <a
+            className="text-left"
+            href={marketUrl(market, source)}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             {market.question}
-          </button>
+          </a>
         </h2>
         <div className="flex w-full items-center gap-2">
           <Metadata contract={market} />
-          <Save
+          <MarketMenu
+            source={source}
+            hide={hide}
             m={market}
             saved={saved.includes(market.id)}
             save={() => save(market)}
@@ -84,63 +90,24 @@ function Spotlight({
         <p className="text-ink-700 text-sm [text-wrap:balance]">
           Higher than {formatPercent(price.p)}? Pick Yes. Lower? Pick No.
         </p>
-        <div className="grid max-w-md grid-cols-2 gap-3">
-          {(['Yes', 'No'] as const).map((side) => (
-            <button
-              key={side}
-              onClick={() => setPick(side)}
-              className={clsx(
-                'flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 font-bold tabular-nums hover:brightness-110',
-                side === 'Yes'
-                  ? 'text-ink-0 bg-teal-700 dark:bg-teal-800'
-                  : 'bg-scarlet-700 text-ink-0 dark:bg-scarlet-800'
-              )}
-            >
-              {side}{' '}
-              <span className="font-medium">
-                {formatPercent(side === 'Yes' ? price.p : 1 - price.p)}
-              </span>
-            </button>
-          ))}
-        </div>
+        <BetControl
+          style="hero"
+          m={market}
+          now={now}
+          source={source}
+          saved={saved.includes(market.id)}
+          save={() => save(market)}
+        />
         <span className="text-ink-600 text-xs">
           Practice prediction · no money or account needed
         </span>
       </div>
-      {pick && (
-        <Sheet title="Practice prediction" close={() => setPick(undefined)}>
-          <p className="mb-3 text-sm">{market.question}</p>
-          <strong>
-            You picked {pick} at{' '}
-            {formatPercent(pick === 'Yes' ? price.p : 1 - price.p)}.
-          </strong>
-          <p className="text-ink-700 my-3 text-sm">
-            That’s the market’s current estimate for {pick}. If the market
-            resolves {pick}, a share pays Ṁ1. This is a preview. No order was
-            placed.
-          </p>
-          <div className="flex items-center justify-between">
-            <button className={tool} onClick={() => setPick(undefined)}>
-              Change my pick
-            </button>
-            <button
-              className={primary}
-              onClick={() => {
-                setPick(undefined)
-                open(market)
-              }}
-            >
-              Market details
-            </button>
-          </div>
-        </Sheet>
-      )}
     </section>
   )
 }
 
 export function Home(props: Props) {
-  const { markets, now, saved, save, source, hidden, open, browse } = props
+  const { markets, now, saved, save, source, hidden, hide, browse } = props
   const { lead, movers, explore } = homeSelection(markets, now)
   const ids = saved.slice(0, 3)
   const watch = useQuery({
@@ -178,7 +145,7 @@ export function Home(props: Props) {
           saved={saved.includes(m.id)}
           cards={cards}
           save={() => save(m)}
-          open={() => open(m)}
+          hide={hide}
         />
       ))}
     </ul>

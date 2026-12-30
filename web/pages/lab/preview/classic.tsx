@@ -3,7 +3,6 @@ import {
   QueryClientProvider,
   useInfiniteQuery,
 } from '@tanstack/react-query'
-import type { Contract } from 'common/contract'
 import { uniqBy } from 'lodash'
 import type { GetServerSideProps } from 'next'
 import Head from 'next/head'
@@ -23,10 +22,12 @@ import {
   STATUSES,
 } from 'web/components/browse-v2/lens-bar'
 import { FilterPill } from 'web/components/search/filter-pills'
+import { Creator } from 'web/components/new-discovery/browse-market'
 import {
-  Creator,
-  MarketSheet,
-} from 'web/components/new-discovery/browse-market'
+  BetControl,
+  MarketMenu,
+  marketUrl,
+} from 'web/components/new-discovery/market-actions'
 import { primary, tool } from 'web/components/new-discovery/browse-controls'
 import { canPreview } from 'web/components/new-discovery/preview-access'
 import {
@@ -80,7 +81,11 @@ function ClassicFeed({ source, member }: Props) {
   const key = 'preview-compact-' + source + (member ? '-member-' : '-guest-')
   const [saved, save] = useNames(key + 'saved', [], validId)
   const [hidden, hide] = useNames(key + 'hidden', [], (s) => s.length <= 200)
-  const [current, open] = useState<Contract>()
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30000)
+    return () => clearInterval(t)
+  }, [])
   const [input, setInput] = useState('')
   const [term, setTerm] = useState('')
   const [lens, setLens] = useState<Lens>('best')
@@ -189,21 +194,52 @@ function ClassicFeed({ source, member }: Props) {
         <p role="status">Loading markets…</p>
       ) : (
         <>
-          {markets.map((m) => (
-            <div key={m.id} className="flex min-w-0 items-start gap-1">
-              <span className="mt-2">
-                <Creator m={m} />
-              </span>
-              <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                <ContractRow
-                  contract={m}
-                  columns={[traderColumn, probColumn, liquidityColumn]}
-                  hideAvatar
-                  onClick={() => open(m)}
-                />
+          {markets.map((m) => {
+            const controls = {
+              m,
+              source,
+              now,
+              saved: saved.includes(m.id),
+              save: () =>
+                save(
+                  saved.includes(m.id)
+                    ? saved.filter((id) => id !== m.id)
+                    : [m.id, ...saved]
+                ),
+            }
+            return (
+              <div key={m.id} className="flex min-w-0 items-start gap-1">
+                <span className="mt-2">
+                  <Creator m={m} />
+                </span>
+                <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  <ContractRow
+                    contract={m}
+                    columns={[
+                      { ...traderColumn, width: 'w-[55px]' },
+                      { ...probColumn, width: 'w-[72px]' },
+                      { ...liquidityColumn, width: 'hidden sm:flex sm:w-8' },
+                    ]}
+                    hideAvatar
+                    onClick={() =>
+                      window.open(
+                        marketUrl(m, source),
+                        '_blank',
+                        'noopener,noreferrer'
+                      )
+                    }
+                  />
+                </div>
+                <div className="flex shrink-0 flex-col items-end pt-1 sm:flex-row sm:items-center">
+                  <MarketMenu
+                    {...controls}
+                    hide={(slug) => hide([...hidden, slug])}
+                  />
+                  <BetControl {...controls} />
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
           {!markets.length && !results.isError && (
             <p role="status">No markets found.</p>
           )}
@@ -229,23 +265,6 @@ function ClassicFeed({ source, member }: Props) {
             </button>
           )}
         </>
-      )}
-      {current && (
-        <MarketSheet
-          m={current}
-          source={source}
-          now={Date.now()}
-          saved={saved.includes(current.id)}
-          save={() =>
-            save(
-              saved.includes(current.id)
-                ? saved.filter((id) => id !== current.id)
-                : [current.id, ...saved]
-            )
-          }
-          close={() => open(undefined)}
-          hide={(slug) => hide([...hidden, slug])}
-        />
       )}
     </main>
   )
