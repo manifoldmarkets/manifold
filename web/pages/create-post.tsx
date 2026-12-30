@@ -7,6 +7,7 @@ import { removeUndefinedProps } from 'common/util/object'
 import clsx from 'clsx'
 import Link from 'next/link'
 import Router from 'next/router'
+import { SEO } from 'web/components/SEO'
 import { Button } from 'web/components/buttons/button'
 import { BackButton } from 'web/components/contract/back-button'
 import { Page } from 'web/components/layout/page'
@@ -39,6 +40,11 @@ export default function CreatePostPage(props: {
 }) {
   return (
     <Page trackPageView={'create post page'}>
+      <SEO
+        title="Create a post"
+        description="Write a post for the Manifold community."
+        url="/create-post"
+      />
       <CreatePostForm
         defaultTitle={props.title}
         defaultContent={props.content}
