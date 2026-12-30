@@ -299,8 +299,10 @@ describe('interesting-market selection for the weekly and onboarding templates',
         expect.any(String),
         'interesting-markets',
         expect.objectContaining({
-          question1Link: 'https://example.invalid/community1',
-          question6Link: 'https://example.invalid/community6',
+          question1Link:
+            'https://example.invalid/community1?c=email-trending&cr=current',
+          question6Link:
+            'https://example.invalid/community6?c=email-trending&cr=current',
         })
       )
       expect(

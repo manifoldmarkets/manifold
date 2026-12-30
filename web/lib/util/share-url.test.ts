@@ -52,6 +52,17 @@ test("someone else's referral and campaign tags are not passed on", () => {
   )
 })
 
+test('the names of the email a visitor came from are not passed on', () => {
+  assert.equal(
+    buildShareUrl({
+      domain,
+      pathname: '/jo/will-it-rain',
+      search: '?c=email-trending&cr=current&play=true',
+    }),
+    'https://manifold.markets/jo/will-it-rain?play=true'
+  )
+})
+
 test("the sharer's referral replaces an incoming one", () => {
   const url = buildShareUrl({
     domain,

@@ -1,6 +1,11 @@
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { formatOraclePrice } from 'common/perps/oracle-display'
 import { DOMAIN, ENV_CONFIG } from 'common/envs/constants'
+import {
+  CURRENT_EMAIL_VERSION,
+  TRENDING_EMAIL_CAMPAIGN,
+  withEmailCampaign,
+} from 'common/email-campaign'
 import { Bet } from 'common/bet'
 import { getProbability } from 'common/calculate'
 import {
@@ -569,6 +574,12 @@ export const sendInterestingMarketsEmail = async (
   if (!sendToEmail) return
 
   const firstName = userName.split(' ')[0]
+  const marketLink = (contract: Contract) =>
+    withEmailCampaign(
+      contractUrl(contract),
+      TRENDING_EMAIL_CAMPAIGN,
+      CURRENT_EMAIL_VERSION
+    )
 
   const sent = await sendTemplateEmail(
     privateUser.email,
@@ -578,22 +589,22 @@ export const sendInterestingMarketsEmail = async (
       name: firstName,
       unsubscribeUrl,
       question1Title: contractsToSend[0].question,
-      question1Link: contractUrl(contractsToSend[0]),
+      question1Link: marketLink(contractsToSend[0]),
       question1ImgSrc: imageSourceUrl(contractsToSend[0]),
       question2Title: contractsToSend[1].question,
-      question2Link: contractUrl(contractsToSend[1]),
+      question2Link: marketLink(contractsToSend[1]),
       question2ImgSrc: imageSourceUrl(contractsToSend[1]),
       question3Title: contractsToSend[2].question,
-      question3Link: contractUrl(contractsToSend[2]),
+      question3Link: marketLink(contractsToSend[2]),
       question3ImgSrc: imageSourceUrl(contractsToSend[2]),
       question4Title: contractsToSend[3].question,
-      question4Link: contractUrl(contractsToSend[3]),
+      question4Link: marketLink(contractsToSend[3]),
       question4ImgSrc: imageSourceUrl(contractsToSend[3]),
       question5Title: contractsToSend[4].question,
-      question5Link: contractUrl(contractsToSend[4]),
+      question5Link: marketLink(contractsToSend[4]),
       question5ImgSrc: imageSourceUrl(contractsToSend[4]),
       question6Title: contractsToSend[5].question,
-      question6Link: contractUrl(contractsToSend[5]),
+      question6Link: marketLink(contractsToSend[5]),
       question6ImgSrc: imageSourceUrl(contractsToSend[5]),
     }
   )
