@@ -4,7 +4,7 @@ import {
   BETTING_STREAK_BONUS_AMOUNT,
   BETTING_STREAK_BONUS_MAX,
 } from 'common/economy'
-import { formatMoney } from 'common/util/format'
+import { formatMoneyToDecimal } from 'common/util/format'
 import { getEffectiveTier, User } from 'common/user'
 import { getEffectiveBonusMultiplier } from 'common/supporter-config'
 import dayjs from 'dayjs'
@@ -33,8 +33,8 @@ export function BettingStreakModal(props: {
   // subscription). Free: 1x, subscribers higher, flagged/blocked accounts less.
   const effectiveTier = currentUser ? getEffectiveTier(currentUser) : 'free'
   const streakMultiplier = getEffectiveBonusMultiplier(effectiveTier, 'streak')
-  const bonusAmount = Math.floor(BETTING_STREAK_BONUS_AMOUNT * streakMultiplier)
-  const bonusMax = Math.floor(BETTING_STREAK_BONUS_MAX * streakMultiplier)
+  const bonusAmount = BETTING_STREAK_BONUS_AMOUNT * streakMultiplier
+  const bonusMax = BETTING_STREAK_BONUS_MAX * streakMultiplier
 
   // Determine emoji visual state:
   // - Normal (colored): streak completed today
@@ -81,9 +81,9 @@ export function BettingStreakModal(props: {
         <Col className={'gap-2'}>
           <span className={'text-primary-700'}>• What are they?</span>
           <span className={'ml-2'}>
-            You get {formatMoney(bonusAmount)} for each consecutive day of
-            predicting, up to {formatMoney(bonusMax)}. The more days you predict
-            in a row, the more you earn!
+            You get {formatMoneyToDecimal(bonusAmount)} for each consecutive day
+            of predicting, up to {formatMoneyToDecimal(bonusMax)}. The more days
+            you predict in a row, the more you earn!
             {streakMultiplier > 1 && (
               <span className="text-primary-600">
                 {' '}
@@ -154,4 +154,11 @@ export function wasStreakFrozenRecently(user: User) {
 
   // Freeze was used if it happened after the reset time
   return user.lastStreakFreezeTime > resetTime.valueOf()
+}
+
+// The streak day that today's prediction counts as, made or not. Until it is
+// made, currentBettingStreak only runs up to yesterday.
+export function getTodaysStreakDay(user: User) {
+  const streak = user.currentBettingStreak ?? 0
+  return hasCompletedStreakToday(user) ? streak : streak + 1
 }
