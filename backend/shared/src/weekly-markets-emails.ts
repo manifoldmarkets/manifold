@@ -12,13 +12,12 @@ import {
   userIdsToAverageTopicConversionScores,
 } from 'shared/topic-interests'
 import { filterDefined } from 'common/util/array'
-import { CURRENT_EMAIL_VERSION } from 'common/email-campaign'
 import {
   EmailOutcome,
   getEmailSendDate,
   recordEmailOutcomes,
-  recordEmailPicks,
 } from 'shared/email-sends'
+import { pickEmailVersions } from 'shared/email-tests'
 
 // Run every minute on Monday for 3 hours starting at 12pm PT.
 // Should scale until at least 1000 * 120 = 120k users signed up for emails (70k at writing)
@@ -38,11 +37,11 @@ export async function sendWeeklyMarketsEmails() {
     [userIds]
   )
   const sendDate = getEmailSendDate()
-  await recordEmailPicks(
+  const picks = await pickEmailVersions(
     pg,
     'trending_markets',
     sendDate,
-    userIds.map((userId) => ({ userId, version: CURRENT_EMAIL_VERSION }))
+    userIds
   )
   const outcomes = new Map<string, EmailOutcome>()
   const userIdsSentEmails: string[] = []
@@ -64,7 +63,8 @@ export async function sendWeeklyMarketsEmails() {
           const outcome = await sendInterestingMarketsEmail(
             privateUser.name,
             privateUser,
-            contractsToSend
+            contractsToSend,
+            picks.get(privateUser.id)?.version
           )
           outcomes.set(privateUser.id, outcome)
           if (userIdsToAverageTopicConversionScores[privateUser.id]) {
