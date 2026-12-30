@@ -60,3 +60,27 @@ export const sendTemplateEmail = async (
   }
   return result
 }
+
+// For emails built in the code rather than from a Mailgun template.
+export const sendHtmlEmail = async (
+  to: string,
+  // What Mailgun's reports call this email.
+  tag: string,
+  email: { subject: string; html: string; text: string },
+  options?: Partial<mailgun.messages.SendData>
+) => {
+  const data: mailgun.messages.SendData = {
+    ...options,
+    from: options?.from ?? 'Manifold <info@manifold.markets>',
+    to,
+    ...email,
+    'o:tag': tag,
+    'o:tracking': true,
+  }
+  const mg = initMailgun().messages()
+  const result = await tryOrLogError(mg.send(data))
+  if (result != null) {
+    log(`Sent html email ${tag}`, { mailgunId: result.id })
+  }
+  return result
+}
