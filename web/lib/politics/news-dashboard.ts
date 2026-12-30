@@ -42,7 +42,7 @@ export const getDashboardProps = async (
     .slice(0, 20) // preload just the first n questions
 
   const [previews, fullContracts, headlines] = await Promise.all([
-    fetchLinkPreviews(links),
+    getLinkPreviews(links),
     getContracts(db, questionSlugs, 'slug'),
     api('headlines', removeUndefinedProps({ slug: endpointProps?.slug })),
   ])
