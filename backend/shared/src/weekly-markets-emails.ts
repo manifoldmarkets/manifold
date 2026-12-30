@@ -1,5 +1,5 @@
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
-import { chunk, first } from 'lodash'
+import { chunk, first, partition } from 'lodash'
 
 import { getPrivateUsersNotSent, isProd, log } from 'shared/utils'
 import { sendInterestingMarketsEmail } from 'shared/emails'
@@ -12,6 +12,7 @@ import {
   userIdsToAverageTopicConversionScores,
 } from 'shared/topic-interests'
 import { filterDefined } from 'common/util/array'
+import { getBouncedEmails } from 'shared/mailgun-bounces'
 
 // Run every minute on Monday for 3 hours starting at 12pm PT.
 // Should scale until at least 1000 * 120 = 120k users signed up for emails (70k at writing)
@@ -30,13 +31,22 @@ export async function sendWeeklyMarketsEmails() {
     `update private_users set weekly_trending_email_sent = true where id = any($1)`,
     [userIds]
   )
-  const userIdsSentEmails: string[] = []
+  // Mailgun drops emails to addresses that bounced before. These people count as
+  // done for the week, so they don't take a turn in the queue again.
+  const bouncedEmails = await getBouncedEmails()
+  const [bouncedUsers, reachableUsers] = partition(
+    privateUsers,
+    (u) => !!u.email && bouncedEmails.has(u.email.toLowerCase())
+  )
+  if (bouncedUsers.length > 0)
+    log(`Skipping ${bouncedUsers.length} users whose address bounced before`)
+  const userIdsSentEmails = bouncedUsers.map((u) => u.id)
 
   const CHUNK_SIZE = 25
   let i = 0
   try {
-    const chunks = chunk(privateUsers, CHUNK_SIZE)
-    await buildUserInterestsCache(privateUsers.map((u) => u.id))
+    const chunks = chunk(reachableUsers, CHUNK_SIZE)
+    await buildUserInterestsCache(reachableUsers.map((u) => u.id))
     for (const chunk of chunks) {
       const results = await Promise.allSettled(
         chunk.map(async (privateUser) => {
@@ -67,7 +77,7 @@ export async function sendWeeklyMarketsEmails() {
       i++
       log(
         `Sent ${i * CHUNK_SIZE} of ${
-          privateUsers.length
+          reachableUsers.length
         } weekly trending emails in this batch`
       )
     }
