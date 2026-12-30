@@ -12,8 +12,12 @@ import { initSupabaseAdmin } from 'web/lib/supabase/admin-db'
 import Custom404 from '../404'
 import ContractEmbedPage from '../embed/[username]/[contractSlug]'
 
+// How soon a page that was built without its chart or a count is built again.
+const MISSING_PARTS_REVALIDATE_SECONDS = 5 * 60
+
 export async function getStaticProps(ctx: {
   params: { username: string; contractSlug: string }
+  revalidateReason?: 'on-demand' | 'build' | 'stale'
 }) {
   const { contractSlug } = ctx.params
   const adminDb = await initSupabaseAdmin()
@@ -43,7 +47,12 @@ export async function getStaticProps(ctx: {
 
   let props
   try {
-    props = await getContractParams(contract, adminDb)
+    props = await getContractParams(contract, adminDb, {
+      // On-demand rebuilds replace a page that is already up: if a part can't be
+      // read, throw and keep that page. Otherwise a visitor may be waiting with
+      // no page to fall back on, and one without its chart beats an error.
+      allowMissingParts: ctx.revalidateReason !== 'on-demand',
+    })
   } catch (error) {
     console.error('DB error fetching contract params:', contractSlug, error)
     // Throw so ISR serves the previous static page and retries later.
@@ -55,6 +64,9 @@ export async function getStaticProps(ctx: {
       state: 'authed',
       params: removeUndefinedProps(props),
     },
+    ...(props.isMissingParts && {
+      revalidate: MISSING_PARTS_REVALIDATE_SECONDS,
+    }),
   }
 }
 

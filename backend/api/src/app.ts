@@ -98,6 +98,14 @@ const RETRYABLE_PG_ERROR_CODES = new Set([
 const isRetryablePgError = (error: any) =>
   typeof error?.code === 'string' && RETRYABLE_PG_ERROR_CODES.has(error.code)
 
+// Routes add their public cache policy before the handler runs, so an error
+// response carries it too unless it is replaced. A 401 or 403 depends on the
+// caller's credentials, which the policy doesn't key on. A 429 or a server error
+// is about this moment: kept by the CDN under a policy of a day, one slow query
+// is everyone's answer for a day.
+const mustNotBeCached = (status: number) =>
+  status === 401 || status === 403 || status === 429 || status >= 500
+
 export const apiErrorHandler: ErrorRequestHandler = (
   error,
   _req,
@@ -107,11 +115,7 @@ export const apiErrorHandler: ErrorRequestHandler = (
   if (error instanceof APIError) {
     log.info(error)
     if (!res.headersSent) {
-      // A 401 or 403 depends on the caller's credentials, which the route's
-      // public cache policy doesn't key on. Never let a cache keep one.
-      if (error.code === 401 || error.code === 403) {
-        res.set('Cache-Control', 'no-store')
-      }
+      if (mustNotBeCached(error.code)) res.set('Cache-Control', 'no-store')
       const output: { [k: string]: unknown } = { message: error.message }
       if (error.details != null) {
         output.details = error.details
@@ -124,6 +128,7 @@ export const apiErrorHandler: ErrorRequestHandler = (
     // a stack trace to the client.
     log.info(`Transaction conflict (${error.code}); returning 503.`)
     if (!res.headersSent) {
+      res.set('Cache-Control', 'no-store')
       res
         .status(503)
         .json({ message: 'Transaction conflict. Please try again.' })
@@ -134,6 +139,7 @@ export const apiErrorHandler: ErrorRequestHandler = (
     // indecipherable wall of text in place of an error message.
     log.error(error)
     if (!res.headersSent) {
+      res.set('Cache-Control', 'no-store')
       res.status(500).json({
         message:
           'An unexpected error occurred. Please try again, and report it if it persists.',

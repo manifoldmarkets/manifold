@@ -812,6 +812,8 @@ export type ContractParams = {
   totalBets: number
   /** Set when the trade count could not be read. totalBets is then only a floor: 1 if the market has a trade, otherwise 0 */
   totalBetsUnknown?: boolean
+  /** Set when the page was built without a part that could not be read in time: the chart points, the comment count or the holder count. The page is then built again a few minutes later */
+  isMissingParts?: boolean
   /** How many answers the market has. A big market's contract holds only its top answers until the live contract loads */
   totalAnswers?: number
   topContractMetrics: ContractMetric[]
