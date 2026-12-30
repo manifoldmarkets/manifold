@@ -1,12 +1,13 @@
 import { XIcon, SearchIcon } from '@heroicons/react/outline'
 import { Fragment, useRef, useEffect, useState } from 'react'
 import clsx from 'clsx'
-import { Menu, MenuItem, MenuItems, Transition } from '@headlessui/react'
+import { Transition } from '@headlessui/react'
 import { Avatar } from 'web/components/widgets/avatar'
 import { Row } from 'web/components/layout/row'
 import { UserLink } from 'web/components/widgets/user-link'
 import { searchUsers, DisplayUser } from 'web/lib/supabase/users'
 import { Col } from 'web/components/layout/col'
+import { moveThroughResults } from 'web/lib/util/move-through-results'
 import { LoadingIndicator } from './widgets/loading-indicator'
 
 export function SelectUsers(props: {
@@ -76,7 +77,7 @@ export function SelectUsers(props: {
   }
 
   return (
-    <Col className={className}>
+    <Col className={className} onKeyDown={moveThroughResults}>
       {shouldShow && (
         <>
           <Col className="relative mt-1 w-full">
@@ -100,8 +101,7 @@ export function SelectUsers(props: {
             </div>
           </Col>
 
-          <Menu
-            as="div"
+          <div
             className={clsx(
               'relative z-10 inline-block w-full text-right',
               (filteredUsers.length > 0 || isSearching) && 'h-56'
@@ -118,19 +118,16 @@ export function SelectUsers(props: {
                 leaveFrom="transform opacity-100 scale-100"
                 leaveTo="transform opacity-0 scale-98"
               >
-                <MenuItems
-                  static
-                  className="bg-canvas-0 ring-ink-200 dark:ring-ink-300 absolute right-0 mt-2 max-h-[220px] w-full origin-top-right overflow-auto rounded-lg py-1 shadow-lg ring-1 focus:outline-none"
-                >
+                <div className="bg-canvas-0 ring-ink-200 dark:ring-ink-300 absolute right-0 mt-2 max-h-[220px] w-full origin-top-right overflow-auto rounded-lg py-1 shadow-lg ring-1">
                   {isSearching ? (
                     <div className="flex items-center justify-center py-8">
                       <LoadingIndicator size="sm" />
                     </div>
                   ) : (
                     filteredUsers.map((user) => (
-                      <MenuItem key={user.id}>
+                      <div key={user.id} data-result>
                         <button
-                          className="hover:bg-primary-50 dark:hover:bg-primary-900/20 data-[focus]:bg-primary-50 dark:data-[focus]:bg-primary-900/20 flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors"
+                          className="hover:bg-primary-50 dark:hover:bg-primary-900/20 focus:bg-primary-50 dark:focus:bg-primary-900/20 flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors focus-visible:-outline-offset-2"
                           onClick={() => addUser(user)}
                         >
                           <Avatar
@@ -150,13 +147,13 @@ export function SelectUsers(props: {
                             )}
                           </div>
                         </button>
-                      </MenuItem>
+                      </div>
                     ))
                   )}
-                </MenuItems>
+                </div>
               </Transition>
             )}
-          </Menu>
+          </div>
         </>
       )}
       {selectedUsers.length > 0 && (
