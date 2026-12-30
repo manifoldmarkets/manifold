@@ -14,6 +14,7 @@ const query = async (sql: string, params: unknown[]) =>
   (await db.query(pgp.as.format(sql, params))).rows
 const pg = {
   none: query,
+  manyOrNone: query,
   oneOrNone: async (sql: string, params: unknown[]) =>
     (await query(sql, params))[0] ?? null,
 } as unknown as SupabaseDirectClient
@@ -46,7 +47,10 @@ const versionsSent = async (tests: EmailTest[]) => {
 }
 
 beforeAll(async () => {
-  await db.exec('create role anon; create role authenticated;')
+  await db.exec(`create role anon; create role authenticated;
+    create table audit_events (user_id text, name text, data jsonb, created_time timestamptz);
+    create function date_to_midnight_pt (d date) returns timestamp language sql immutable as
+      $$ select timezone('America/Los_Angeles', d::timestamp)::timestamptz $$;`)
 })
 afterAll(async () => db.close())
 
@@ -69,6 +73,40 @@ it('records the version each person is about to get', async () => {
     { test: 'example', version: 'current' },
     { test: 'example', version: 'new' },
   ])
+})
+
+it('stops by itself when a version keeps failing, and stays stopped', async () => {
+  await db.exec(`truncate email_sends;
+    insert into email_sends (email, send_date, user_id, test, version, status)
+    select 'trending_markets', '2027-01-04', v || i, 'example', v,
+      case v when 'new' then 'failed' else 'sent' end
+    from generate_series(1, 100) i, unnest(array['current', 'new']) v`)
+  expect(await versionsSent([test])).toEqual(['current'])
+  const stops = async () =>
+    (await db.query('select test, reason from email_test_stops')).rows
+  expect(await stops()).toEqual([
+    {
+      test: 'example',
+      reason:
+        'Stopped automatically: "new" failed to send to 100 of 100 people, against 0 of 100 for the current email.',
+    },
+  ])
+  await db.exec('truncate email_sends')
+  expect(await versionsSent([test])).toEqual(['current'])
+  await db.exec('truncate email_test_stops')
+})
+
+it('stops by itself when many more people unsubscribe', async () => {
+  await db.exec(`truncate email_sends;
+    insert into email_sends (email, send_date, user_id, test, version, status)
+    select 'trending_markets', '2027-01-04', v || i, 'example', v, 'sent'
+    from generate_series(1, 1000) i, unnest(array['current', 'new']) v;
+    insert into audit_events
+    select 'new' || i, 'unsubscribe from emails', '{"type":"trending_markets"}', '2027-01-04T20:00:00Z'
+    from generate_series(1, 30) i`)
+  expect(await versionsSent([test])).toEqual(['current'])
+  await db.exec('truncate email_test_stops, audit_events, email_sends')
+  expect(await versionsSent([test])).toEqual(['current', 'new'])
 })
 
 it('goes back to the current email once the test is stopped', async () => {
