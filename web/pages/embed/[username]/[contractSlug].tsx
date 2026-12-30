@@ -398,9 +398,9 @@ function ContractSmolView(props: {
             )}
           >
             {(w, h) =>
-              mainBinaryMCAnswer &&
-              isMultiCpmm(contract) &&
-              contract.outcomeType !== 'NUMBER' ? (
+              // Without chart points, a two-answer market shows its answers
+              // as bars like any other multiple choice market.
+              showMultiChart && mainBinaryMCAnswer && isMultiCpmm(contract) ? (
                 <div className="flex h-full flex-col justify-center">
                   {showMultiChart && (
                     <div className="relative">
@@ -434,6 +434,8 @@ function ContractSmolView(props: {
                   <SimpleAnswerBars
                     contract={contract}
                     maxAnswers={numBars(h, showMultiChart)}
+                    // Inside the frame, the market's page is this same embed.
+                    seeMoreTarget="_blank"
                   />
                 </div>
               ) : (
@@ -469,7 +471,12 @@ function ContractSmolView(props: {
         )}
         {isPoll && (
           <Col className="relative h-full w-full">
-            <PollPanel contract={contract} maxOptions={4} showResults />
+            <PollPanel
+              contract={contract}
+              maxOptions={4}
+              showResults
+              seeMoreTarget="_blank"
+            />
           </Col>
         )}
       </div>
