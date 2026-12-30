@@ -500,10 +500,6 @@ export const sendNewAnswerEmail = async (
   contract: Contract,
   avatarUrl?: string
 ) => {
-  const { creatorId } = contract
-  // Don't send the creator's own answers.
-  if (privateUser.id === creatorId) return
-
   const { sendToEmail, unsubscribeUrl } = getEmailNotificationDestinations(
     privateUser,
     reason
