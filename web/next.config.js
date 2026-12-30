@@ -18,7 +18,10 @@ module.exports = {
     },
   },
   transpilePackages: ['common'],
+  // Don't let `next dev` write an AGENTS.md into web/.
+  agentRules: false,
   experimental: {
+    agentUpgrade: false,
     scrollRestoration: true,
   },
   images: {
