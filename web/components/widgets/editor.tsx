@@ -35,7 +35,10 @@ import {
   insertLinkPreviews,
 } from 'web/components/editor/link-preview-node-view'
 import { Row } from 'web/components/layout/row'
-import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
+import {
+  getPersistentLocalState,
+  usePersistentLocalState,
+} from 'web/hooks/use-persistent-local-state'
 import { safeLocalStorage } from 'web/lib/util/local'
 
 // What the editor can hold. Exported for the tests in components/editor,
@@ -142,24 +145,24 @@ export function useTextEditor(props: {
     CharacterCount.configure({ limit: max }),
     ...(props.extensions ?? []),
   ]
-  // The editor is created once, from what the first render passes. A stored
+  // The editor is created once, from what the first render passes. On a page
+  // that came from the server, `content` is still empty in that render, so read
+  // the saved draft itself: an editor that starts empty deletes it. A stored
   // document is cleaned before it goes in: see toEditorContent.
-  const initialContent = useMemo(
-    () =>
-      toEditorContent(
-        defaultValue ?? (key && content ? content : ''),
-        extensions
-      ),
-    []
-  )
+  const initialContent = useMemo(() => {
+    const draft = key && getPersistentLocalState(getEditorLocalStorageKey(key))
+    return toEditorContent(defaultValue ?? (draft || ''), extensions)
+  }, [])
 
   const editor = useEditor({
     editorProps: getEditorProps(),
     onTransaction: !key
       ? noop
-      : ({ editor }) => {
+      : ({ editor, transaction }) => {
           save(editor.getJSON())
-          debouncedAddPreviewIfLinkPresent()
+          // Opening the editor is a transaction too. A draft that nobody has
+          // touched yet must not get a new card, or pull the page to its box.
+          if (transaction.docChanged) debouncedAddPreviewIfLinkPresent()
         },
     extensions,
     content: initialContent,
