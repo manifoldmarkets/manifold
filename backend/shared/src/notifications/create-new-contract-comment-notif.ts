@@ -15,6 +15,7 @@ import {
   getNewCommentEmail,
   EmailAndTemplateEntry,
 } from '../emails'
+import { emailAddress } from '../helpers/email-address'
 import {
   getNotificationDestinationsForUser,
   notification_destination_types,
@@ -306,7 +307,7 @@ export const createCommentOnContractNotification = async (
     `Comment on ${sourceContract.question}`,
     'market-comment-bulk',
     bulkEmails,
-    `${sourceUser.name} on Manifold <no-reply@manifold.markets>`
+    emailAddress(`${sourceUser.name} on Manifold`, 'no-reply@manifold.markets')
   )
 }
 
@@ -535,7 +536,10 @@ export const createCommentOnPostNotification = async (
       `Comment on post: ${postTitle}`,
       'market-comment-bulk',
       bulkEmails,
-      `${commentCreator.name} on Manifold <no-reply@manifold.markets>`
+      emailAddress(
+        `${commentCreator.name} on Manifold`,
+        'no-reply@manifold.markets'
+      )
     )
   }
 

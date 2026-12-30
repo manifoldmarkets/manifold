@@ -7,6 +7,8 @@ const initMailgun = () => {
   return mailgun({ apiKey, domain: 'mg.manifold.markets' })
 }
 
+// Who an email went to stays out of the logs: the id Mailgun gave it finds the
+// recipient in Mailgun's own log.
 export const sendTextEmail = async (
   to: string,
   subject: string,
@@ -27,7 +29,7 @@ export const sendTextEmail = async (
   const mg = initMailgun().messages()
   const result = await tryOrLogError(mg.send(data))
   if (result != null) {
-    log(`Sent text email to ${to} with subject ${subject}`)
+    log(`Sent text email with subject ${subject}`, { mailgunId: result.id })
   }
   return result
 }
@@ -49,11 +51,12 @@ export const sendTemplateEmail = async (
     'o:tag': templateId,
     'o:tracking': true,
   }
-  log(`Sending template email ${templateId} to ${to} with subject ${subject}`)
+  // The subject can hold a user's name, so the log says which template.
+  log(`Sending template email ${templateId}`)
   const mg = initMailgun().messages()
   const result = await tryOrLogError(mg.send(data))
   if (result != null) {
-    log(`Sent template email ${templateId} to ${to} with subject ${subject}`)
+    log(`Sent template email ${templateId}`, { mailgunId: result.id })
   }
   return result
 }

@@ -239,5 +239,5 @@ export async function sendPortfolioUpdateEmailsToAllUsers() {
     'portfolio-update-bulk',
     bulkEmails
   )
-  log(`Portfolio emails sent: ${bulkEmails}`)
+  log(`Portfolio emails sent: ${bulkEmails.length}`)
 }
