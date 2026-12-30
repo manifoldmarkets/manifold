@@ -597,7 +597,7 @@ function PredicteGame(props: {
 
       {/* Footer */}
       <p
-        className="text-center text-xs text-slate-400 dark:text-slate-500"
+        className="text-center text-xs text-slate-600 dark:text-slate-400"
         style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}
       >
         Predictle #{puzzleNumber} • New puzzle daily at midnight PT

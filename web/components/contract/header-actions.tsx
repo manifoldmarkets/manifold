@@ -211,14 +211,14 @@ export function HeaderActions(props: {
             },
             icon: <MdOutlineReport className="h-5 w-5" />,
             className:
-              'text-orange-600 dark:text-orange-400 data-[focus]:!text-orange-700 dark:data-[focus]:!text-orange-300 data-[focus]:!bg-orange-100 dark:data-[focus]:!bg-ink-100',
+              'text-orange-700 dark:text-orange-400 data-[focus]:!text-orange-700 dark:data-[focus]:!text-orange-300 data-[focus]:!bg-orange-100 dark:data-[focus]:!bg-ink-100',
           },
           {
             name: 'Uninterested',
             onClick: markUninteresting,
             icon: <TiVolumeMute className="h-5 w-5" />,
             className:
-              'text-orange-600 dark:text-orange-400 data-[focus]:!text-orange-700 dark:data-[focus]:!text-orange-300 data-[focus]:!bg-orange-100 dark:data-[focus]:!bg-ink-100',
+              'text-orange-700 dark:text-orange-400 data-[focus]:!text-orange-700 dark:data-[focus]:!text-orange-300 data-[focus]:!bg-orange-100 dark:data-[focus]:!bg-ink-100',
           },
         ]
       : []),
@@ -236,7 +236,7 @@ export function HeaderActions(props: {
             ),
             className: isBlocked
               ? ''
-              : 'text-orange-600 dark:text-orange-400 data-[focus]:!text-orange-700 dark:data-[focus]:!text-orange-300 data-[focus]:!bg-orange-100 dark:data-[focus]:!bg-ink-100',
+              : 'text-orange-700 dark:text-orange-400 data-[focus]:!text-orange-700 dark:data-[focus]:!text-orange-300 data-[focus]:!bg-orange-100 dark:data-[focus]:!bg-ink-100',
           },
         ]
       : []),
