@@ -250,8 +250,8 @@ export const EditCloseTimeModal = (props: {
         {/* Header */}
         <div className="border-ink-200 border-b px-6 pb-4 pt-6">
           <Row className="items-center gap-3">
-            <div className="bg-primary-100 dark:bg-primary-900/30 flex h-10 w-10 items-center justify-center rounded-full">
-              <FaClock className="text-primary-600 dark:text-primary-400 h-5 w-5" />
+            <div className="bg-primary-100 flex h-10 w-10 items-center justify-center rounded-full">
+              <FaClock className="text-primary-600 h-5 w-5" />
             </div>
             <Col className="gap-0.5">
               <h2 className="text-ink-900 text-lg font-semibold">

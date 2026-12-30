@@ -170,7 +170,7 @@ export default function ReferralsPage() {
         {/* Pro Tip */}
         <div className="bg-canvas-0 border-ink-200 dark:border-ink-300 rounded-xl border p-4">
           <Row className="items-start gap-3">
-            <div className="bg-ink-100 dark:bg-ink-800 rounded-lg p-2">
+            <div className="bg-ink-100 rounded-lg p-2">
               <LightBulbIcon className="text-primary-600 h-5 w-5" />
             </div>
             <div>
