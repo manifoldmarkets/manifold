@@ -1633,6 +1633,11 @@ export function NewContractPanel(props: {
             }}
             neverCloses={formState.neverCloses}
             initTime="23:59"
+            error={
+              formState.closeDate || fieldErrors.closeDate
+                ? validation.errors.closeDate
+                : undefined
+            }
           />
           <Button
             color="indigo"
