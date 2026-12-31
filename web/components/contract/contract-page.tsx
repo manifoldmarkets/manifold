@@ -107,6 +107,7 @@ export function ContractPageContent(props: ContractParams) {
     pinnedComments,
     totalComments,
     totalAnswers,
+    isMissingPoints,
   } = props
 
   // Just use the contract that was navigated to directly
@@ -182,6 +183,7 @@ export function ContractPageContent(props: ContractParams) {
       totalBets: props.totalBets,
       pointsString: pointsString,
       multiPointsString: multiPointsString,
+      isMissingPoints: !!isMissingPoints,
     })
 
   const { isResolved, outcomeType, resolution, closeTime, creatorId } =
@@ -676,6 +678,7 @@ export function ContractPageContent(props: ContractParams) {
                 setActiveIndex={setActiveTabIndex}
                 pinnedComments={pinnedComments}
                 totalComments={totalComments}
+                totalCommentsUnknown={props.totalCommentsUnknown}
                 setGraphUser={setGraphUser}
                 setHideGraph={setHideGraph}
               />
@@ -728,6 +731,8 @@ const useBetData = (props: {
   totalBets: number
   pointsString: string | undefined
   multiPointsString: MultiBase64Points | undefined
+  // Whether the page was built without the chart points it should have.
+  isMissingPoints: boolean
 }) => {
   const {
     contractId,
@@ -737,6 +742,7 @@ const useBetData = (props: {
     lastBetTime,
     pointsString,
     multiPointsString,
+    isMissingPoints,
   } = props
 
   const isNumber = outcomeType === 'NUMBER'
@@ -783,6 +789,8 @@ const useBetData = (props: {
       outcomeType === 'MULTI_NUMERIC' ||
       outcomeType === 'DATE'
     ) {
+      // Drawn on their own, the bets made since would pass for the whole history.
+      if (isMissingPoints) return {}
       const newData = getMultiBetPointsFromBets(newBets)
       // Only the answers with new bets get a new array, so a chart line with
       // nothing new is not rebuilt.
@@ -795,6 +803,7 @@ const useBetData = (props: {
       }
       return merged
     } else {
+      if (isMissingPoints) return []
       const points = pointsString ? base64toPoints(pointsString) : []
       const newPoints = newBetsWithoutRedemptions.map((bet) => ({
         x: bet.createdTime,
@@ -802,7 +811,13 @@ const useBetData = (props: {
       }))
       return [...points, ...newPoints] as HistoryPoint<Partial<Bet>>[]
     }
-  }, [pointsString, serverMultiPoints, newBets.length, chartAddsNewBets])
+  }, [
+    pointsString,
+    serverMultiPoints,
+    newBets.length,
+    chartAddsNewBets,
+    isMissingPoints,
+  ])
 
   // The time of the newest bet this feed has brought since the page was
   // rendered that moved a probability, if it has brought any. An order that
