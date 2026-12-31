@@ -90,20 +90,21 @@ export function PreviewPage({
           />
           <BottomNavBar preview={navigation} />
         </div>
-        <main
-          id="main-content"
+        <div
           className={clsx(
-            'flex min-w-0 flex-1 flex-col px-2 sm:px-3 lg:px-4',
+            '[&>footer]:text-ink-600 flex min-w-0 flex-1 flex-col px-2 sm:px-3 lg:px-4',
             wide ? 'lg:col-span-10' : 'lg:col-span-7'
           )}
         >
-          {children}
+          <main id="main-content" className="flex min-w-0 flex-col">
+            {children}
+          </main>
           <Footer />
-        </main>
+        </div>
         {rail && (
           <aside
             aria-label="More markets"
-            className="hidden min-w-0 flex-col gap-6 px-4 pt-4 lg:col-span-3 lg:flex"
+            className="[&_.text-ink-500]:text-ink-600 hidden min-w-0 flex-col gap-6 px-4 pt-4 lg:col-span-3 lg:flex"
           >
             {rail}
           </aside>
