@@ -160,9 +160,15 @@ export const parseCredentials = async (req: Request): Promise<Credentials> => {
       try {
         return { kind: 'jwt', data: await auth.verifyIdToken(payload) }
       } catch (err) {
-        // This is somewhat suspicious, so get it into the firebase console
+        // A token lasts an hour, so clients do send expired ones. Any other
+        // failure is somewhat suspicious, or we couldn't check the token.
+        const isExpired =
+          (err as { code?: unknown } | null)?.code === 'auth/id-token-expired'
         // Don't log the token itself: logs must never hold credentials.
-        log.error('Error verifying Firebase JWT: ', { err, scheme })
+        log[isExpired ? 'warn' : 'error']('Error verifying Firebase JWT: ', {
+          err,
+          scheme,
+        })
         throw new APIError(500, 'Error validating token.')
       }
     case 'Key':

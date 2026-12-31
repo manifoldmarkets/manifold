@@ -64,13 +64,18 @@ export const checkPushNotificationReceipts = async () => {
           const { status, message, details } = receipt
           let error: string | null = null
           if (status === 'error') {
-            log.error(`There was an error sending a notification: ${message}`)
+            // Uninstalling the app or turning its notifications off ends a
+            // token. That is routine, and the token is cleared below.
+            const isDeviceGone = details?.error === 'DeviceNotRegistered'
+            log[isDeviceGone ? 'warn' : 'error'](
+              `There was an error sending a notification: ${message}`
+            )
             if (details && details.error) {
               error = details.error
               // The error codes are listed in the Expo documentation:
               // https://docs.expo.io/push-notifications/sending-notifications/#individual-errors
               log(`The error code is ${error}`)
-              if (error === 'DeviceNotRegistered') {
+              if (isDeviceGone) {
                 // set private user pushToken to null
                 await updatePrivateUser(pg, ticket.userId, {
                   pushToken: FieldVal.delete(),

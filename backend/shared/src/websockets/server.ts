@@ -99,7 +99,7 @@ function parseJson(data: RawData): unknown {
   try {
     return JSON.parse(data.toString())
   } catch (err) {
-    log.error(err)
+    log.warn(err)
     throw new MessageParseError('Message was not valid UTF-8 encoded JSON.')
   }
 }
@@ -260,7 +260,9 @@ async function processMessage(
         ...details,
       }
     }
-    log.error(err)
+    // A malformed message is the client's doing too, but worth a line.
+    if (err instanceof MessageParseError) log.warn(err)
+    else log.error(err)
     return { type: 'ack', txid, success: false, error: serializeError(err) }
   }
 }
@@ -360,7 +362,14 @@ function sendToLocalSubscribers(
       ([ws, _]) =>
         new Promise<void>((resolve) =>
           ws.send(json, (err) => {
-            if (err) log.error('Broadcast error', { error: err })
+            if (err) {
+              // The client is leaving, and had not been dropped from the
+              // subscribers yet. Failing to send to an open socket is a fault.
+              const isLeaving = ws.readyState !== WebSocket.OPEN
+              log[isLeaving ? 'warn' : 'error']('Broadcast error', {
+                error: err,
+              })
+            }
             resolve()
           })
         )
@@ -666,7 +675,12 @@ export function listen(
       SWITCHBOARD.disconnect(ws)
     })
     ws.on('error', (err) => {
-      log.error('Error on websocket connection.', { error: err })
+      // ws gives these codes to a frame that breaks the protocol or is over
+      // the size limit, and closes the connection.
+      const isBadFrame = (err as { code?: string }).code?.startsWith('WS_ERR_')
+      log[isBadFrame ? 'warn' : 'error']('Error on websocket connection.', {
+        error: err,
+      })
     })
   })
   wss.on('close', function close() {
