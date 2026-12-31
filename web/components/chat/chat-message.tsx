@@ -70,6 +70,7 @@ export const ChatMessageItem = memo(function ChatMessageItem(props: {
             </Link>
             {onReplyClick && (
               <DropdownMenu
+                ariaLabel="Message options"
                 items={[
                   {
                     name: 'Reply',

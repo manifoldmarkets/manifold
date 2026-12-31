@@ -127,6 +127,7 @@ export function TopicSelector(props: {
             }}
           />
           <ComboboxButton
+            aria-label="Topics"
             className="absolute inset-y-0 right-0 flex items-center px-2.5"
             onClick={() => {
               if (!atMax) {

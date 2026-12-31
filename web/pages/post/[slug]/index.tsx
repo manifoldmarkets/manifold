@@ -297,6 +297,7 @@ export default function PostPage(props: {
                 {(isAdminOrMod || post.creatorId === currentUser?.id) &&
                   post && (
                     <DropdownMenu
+                      ariaLabel="Post options"
                       items={[
                         {
                           name:

@@ -33,6 +33,7 @@ export function StickyFormatMenu(props: {
   return (
     <Row className="text-ink-600 ml-2 h-8 items-center">
       <DropdownMenu
+        ariaLabel="Add"
         withinOverflowContainer
         anchor={{ to: 'bottom start', gap: 8, padding: 4 }}
         buttonContent={
