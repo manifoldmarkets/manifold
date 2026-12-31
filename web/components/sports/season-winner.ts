@@ -1,3 +1,4 @@
+import { answerP } from 'common/answer'
 import { BdlLeagueKey } from 'common/bdl/leagues'
 import { Contract, isMultiCpmm, isSportsContract } from 'common/contract'
 import { compareGameStartTime } from 'common/sports-game-feed'
@@ -127,21 +128,36 @@ export function openWinners(
     const answers = c.answers.filter(
       (a) => !a.resolution && a.resolutionTime == null
     )
+    // The picker can trade any open answer. Reject incomplete snapshots
+    // even when the affected answer is outside the three leaders.
     if (
       answers.length < 2 ||
-      answers.some(
-        (a) =>
+      new Set(c.answers.map((a) => a.id)).size !== c.answers.length ||
+      answers.some((a) => {
+        const p = answerP(a)
+        return (
+          !a.id?.trim() ||
+          a.contractId !== c.id ||
           !a.text?.trim() ||
+          !Number.isFinite(a.poolYes) ||
+          a.poolYes <= 0 ||
+          !Number.isFinite(a.poolNo) ||
+          a.poolNo <= 0 ||
+          !Number.isFinite(p) ||
+          p <= 0 ||
+          p >= 1 ||
           !Number.isFinite(a.prob) ||
           a.prob < 0 ||
           a.prob > 1
-      )
+        )
+      })
     )
       return []
     return [
       {
         market,
         contract: c,
+        answerCount: answers.length,
         leaders: answers.sort((a, b) => b.prob - a.prob).slice(0, 3),
       },
     ]

@@ -1,4 +1,4 @@
-import { ArrowRightIcon } from '@heroicons/react/solid'
+import { ArrowRightIcon, ExternalLinkIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
 import Link from 'next/link'
 import {
@@ -19,6 +19,11 @@ import { formatFeedPrice } from 'common/sports-price'
 import { ScheduleGame } from 'common/sports-schedule'
 import { spotlightLabel } from 'common/sports-spotlight'
 import { removeEmojis } from 'common/util/string'
+import {
+  AnswerSelection,
+  MultiChoiceTradeDialog,
+} from 'web/components/bet/bet-dialog'
+import { Button } from 'web/components/buttons/button'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
 import { api } from 'web/lib/api/api'
 import { useHidesBlocked } from './blocked-topics'
@@ -233,14 +238,21 @@ function Footer({ children }: { children: ReactNode }) {
 }
 
 function WinnerCard({ winner }: { winner: Winner }) {
-  const { market, contract, leaders } = winner
+  const { market, contract, leaders, answerCount } = winner
   const teams = market.teams && !contract.answers.some((a) => a.isOther)
+  // The card is keyed by contract. Keep a selected answer by id even when
+  // incoming prices move it out of the leading three.
+  const [ticket, setTicket] = useState<AnswerSelection | 'all'>()
+  const open = (selection: AnswerSelection | 'all') => {
+    if (contract.closeTime != null && contract.closeTime > Date.now())
+      setTicket(selection)
+  }
   return (
-    <Link
-      href={contractPath(contract)}
+    <section
+      aria-label={market.label}
       className={clsx(
         panel,
-        '@[42rem]/winner:grid @[42rem]/winner:grid-cols-2 @[42rem]/winner:items-center @[42rem]/winner:gap-x-10'
+        '@[42rem]/winner:grid @[42rem]/winner:grid-cols-2 @[42rem]/winner:items-center @[42rem]/winner:gap-x-10 focus-within:border-primary-400'
       )}
     >
       <span className="text-ink-600 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs font-medium">
@@ -252,32 +264,84 @@ function WinnerCard({ winner }: { winner: Winner }) {
           Community · @{contract.creatorUsername}
         </span>
       </span>
-      <span className="text-ink-900 line-clamp-2 break-words text-base font-semibold leading-snug sm:text-lg">
+      <Link
+        href={contractPath(contract)}
+        className="text-ink-900 hover:text-primary-700 line-clamp-2 break-words text-base font-semibold leading-snug hover:underline sm:text-lg"
+      >
         {removeEmojis(contract.question) || contract.question}
-      </span>
-      <span className="@[42rem]/winner:col-start-2 @[42rem]/winner:row-span-3 @[42rem]/winner:row-start-1 flex min-w-0 flex-col gap-2.5">
+      </Link>
+      <div className="@[42rem]/winner:col-start-2 @[42rem]/winner:row-span-3 @[42rem]/winner:row-start-1 flex min-w-0 flex-col gap-2">
         {leaders.map((answer) => (
-          <span key={answer.id} className="flex flex-col gap-1.5">
-            <span className="text-ink-900 flex justify-between gap-3 text-sm font-medium">
-              <span className="truncate">{answer.text}</span>
-              <span className="font-semibold tabular-nums">
-                {formatFeedPrice(answer.prob)}
+          <div key={answer.id} className="flex items-center gap-3">
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <span className="text-ink-900 flex items-baseline justify-between gap-2 text-sm font-medium">
+                <span title={answer.text} className="line-clamp-2 break-words">
+                  {answer.text}
+                </span>
+                <span className="shrink-0 font-semibold tabular-nums">
+                  {formatFeedPrice(answer.prob)}
+                </span>
               </span>
-            </span>
-            <span aria-hidden className="bg-ink-100 h-[5px] rounded-full">
-              <span
-                className="bg-primary-500 block h-full rounded-full motion-safe:transition-[width]"
-                style={{ width: `${answer.prob * 100}%` }}
-              />
-            </span>
-          </span>
+              <span aria-hidden className="bg-ink-100 h-1 rounded-full">
+                <span
+                  className="bg-primary-500 block h-full rounded-full motion-safe:transition-[width]"
+                  style={{ width: `${answer.prob * 100}%` }}
+                />
+              </span>
+            </div>
+            <div className="flex shrink-0 gap-1.5">
+              {(['YES', 'NO'] as const).map((outcome) => {
+                const yes = outcome === 'YES'
+                const label = yes ? 'Yes' : 'No'
+                return (
+                  <Button
+                    key={outcome}
+                    type="button"
+                    size="xs"
+                    color={yes ? 'green-outline' : 'red-outline'}
+                    className="min-h-[38px] w-12 font-semibold"
+                    aria-haspopup="dialog"
+                    aria-label={`Bet ${label} on ${answer.text}`}
+                    onClick={() => open({ answerId: answer.id, outcome })}
+                  >
+                    {label}
+                  </Button>
+                )
+              })}
+            </div>
+          </div>
         ))}
-      </span>
-      <Footer>
-        View all {contract.answers.length} {teams ? 'teams' : 'outcomes'} and
-        rules
-      </Footer>
-    </Link>
+      </div>
+      <div className="border-ink-100 flex items-center justify-between gap-2 border-t pt-1 text-xs font-medium">
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          onClick={() => open('all')}
+          className="text-primary-700 flex items-center gap-1.5 py-2 hover:underline"
+        >
+          View all {answerCount} {teams ? 'teams' : 'outcomes'}
+          <ArrowRightIcon aria-hidden className="h-4 w-4" />
+        </button>
+        <Link
+          href={contractPath(contract)}
+          className="text-ink-600 hover:text-primary-700 flex items-center gap-1 py-2 hover:underline"
+        >
+          Rules <ExternalLinkIcon aria-hidden className="h-3.5 w-3.5" />
+        </Link>
+      </div>
+      {ticket && (
+        <MultiChoiceTradeDialog
+          contract={contract}
+          open
+          setOpen={(open) => {
+            if (!open) setTicket(undefined)
+          }}
+          initialSelection={ticket === 'all' ? undefined : ticket}
+          sort="prob-desc"
+          trackingLocation="sports community winner"
+        />
+      )}
+    </section>
   )
 }
 

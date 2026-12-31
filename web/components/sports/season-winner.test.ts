@@ -22,6 +22,10 @@ const winner = (id = nba[0].id, extra: Partial<CPMMMultiContract> = {}) =>
     shouldAnswersSumToOne: true,
     answers: [0.1, 0.2, 0.3, 0.4].map((prob, i) => ({
       id: String(i),
+      contractId: id,
+      poolYes: 100 * (1 - prob),
+      poolNo: 100 * prob,
+      p: 0.5,
       text: 'Team ' + i,
       prob,
     })),
@@ -114,6 +118,40 @@ test('missing, closed, hidden, resolved and unsuitable markets drop out', () => 
     bad.answers[0].prob = prob
     assert.equal(pick([bad]), undefined)
   }
+})
+
+test('only unambiguous answers with usable pools can open a winner ticket', () => {
+  for (const patch of [
+    { id: '' },
+    { id: ' ' },
+    { id: '1' },
+    { contractId: 'other' },
+    { poolYes: NaN },
+    { poolNo: Infinity },
+    { poolYes: 0 },
+    { poolNo: -1 },
+    { p: NaN },
+    { p: '0.5' },
+    { p: 0 },
+    { p: 1 },
+  ]) {
+    const c = winner()
+    Object.assign(c.answers[0], patch)
+    assert.equal(pickWinnerMarket(nba, [c], show, now), undefined)
+  }
+})
+
+test('the answer picker count and leaders exclude resolved answers even during partial updates', () => {
+  const c = winner()
+  c.answers[0].resolutionTime = now
+  c.answers[3].resolution = 'NO'
+  const selected = pickWinnerMarket(nba, [c], show, now)
+  assert.equal(selected?.answerCount, 2)
+  assert.deepEqual(
+    selected?.leaders.map((a) => a.id),
+    ['2', '1']
+  )
+  assert.equal(c.answers.length, 4)
 })
 
 test('leaders are live probabilities without normalizing or mutating the original field', () => {
