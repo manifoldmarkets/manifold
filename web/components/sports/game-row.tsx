@@ -16,7 +16,7 @@ import {
   ScheduleTeam,
   teamDisplayName,
 } from 'common/sports-schedule'
-import { gameScoreLabel, scoreboardDetailLines } from 'common/sports-scoreboard'
+import { scoreboardDetailLines } from 'common/sports-scoreboard'
 import { formatFeedPrice } from 'common/sports-price'
 import { readableTextColor } from 'common/sports-team-colors'
 import { formatMoney, shortFormatNumber } from 'common/util/format'
@@ -36,7 +36,11 @@ import {
 } from './sports-market-badge'
 import { GameLeagueLink } from './league-link'
 import { SportHeroBackground } from './sport-hero-background'
-import { getGameDisplayTeams } from './game-feed-utils'
+import {
+  gameScore,
+  getGameDisplayTeams,
+  observedGameLabel,
+} from './game-feed-utils'
 import {
   backsOutcome,
   GameStake,
@@ -117,6 +121,8 @@ const gameAnchor = (game: Pick<ScheduleGame, 'id'>) => `game-${game.id}`
 type GameRowProps = {
   game: ScheduleGame
   variant?: 'card' | 'featured' | 'compact'
+  /** The wide schedule scoreboard, with or without a fixture picker. */
+  spotlight?: boolean
   showLeague?: boolean
   className?: string
   liked?: boolean
@@ -149,18 +155,6 @@ export function GameRow(props: GameRowProps) {
     <GameListRow {...props} />
   ) : (
     <GameCard {...props} />
-  )
-}
-
-/** The live or final score, once both sides have one. */
-function gameScore(game: ScheduleGame) {
-  return (
-    game.finalScore ??
-    (game.liveScore &&
-    game.liveScore.home != null &&
-    game.liveScore.away != null
-      ? { home: game.liveScore.home, away: game.liveScore.away }
-      : null)
   )
 }
 
@@ -217,6 +211,7 @@ function GameCard(props: GameRowProps) {
   const {
     game,
     variant = 'card',
+    spotlight = false,
     showLeague,
     className,
     liked,
@@ -272,10 +267,21 @@ function GameCard(props: GameRowProps) {
   const gameLink = (
     <Link
       href={gamePath(game)}
-      aria-label={`Open ${matchupLabel} game page`}
+      aria-label={
+        spotlight
+          ? `Open game for ${matchupLabel}`
+          : `Open ${matchupLabel} game page`
+      }
       title="Game page"
-      className={clsx(gameControlClassName, gameActionClassName, 'w-8 !px-0')}
+      className={clsx(
+        gameControlClassName,
+        gameActionClassName,
+        spotlight ? '!text-primary-700' : 'w-8 !px-0'
+      )}
     >
+      {spotlight && (
+        <span className="@[27rem]/matchup:inline hidden">Open game</span>
+      )}
       <ChevronRightIcon className="h-4 w-4" aria-hidden />
     </Link>
   )
@@ -386,7 +392,7 @@ function GameCard(props: GameRowProps) {
       <section
         id={gameAnchor(game)}
         className={clsx(
-          'border-primary-200 bg-primary-50 scroll-mt-32 overflow-hidden rounded-2xl border',
+          'border-ink-200 bg-canvas-0 scroll-mt-32 overflow-hidden rounded-2xl border',
           fill && 'flex flex-1 flex-col',
           className
         )}
@@ -397,25 +403,48 @@ function GameCard(props: GameRowProps) {
           matchup={
             <div
               className={clsx(
-                'relative isolate flex min-w-0 flex-col overflow-hidden',
+                '@container/matchup relative isolate flex min-w-0 flex-col overflow-hidden',
                 fill && 'flex-1'
               )}
             >
-              <SportHeroBackground sport={game.sport} scoreboard />
+              <SportHeroBackground
+                game={game}
+                left={displayTeams[0].team}
+                right={displayTeams[1].team}
+              />
               <div className="flex items-center gap-2 px-4 py-2 sm:px-5">
                 <div className="@container flex min-w-[1rem] flex-1 items-center gap-2">
                   <SportsMarketBadge market={game} />
-                  <span className="text-primary-700 @[5rem]:not-sr-only sr-only whitespace-nowrap text-[10px] font-bold uppercase tracking-wide">
-                    Featured
-                  </span>
+                  {spotlight ? (
+                    <GameLeagueLink
+                      game={game}
+                      className="min-w-0 !shrink truncate text-sm"
+                    />
+                  ) : (
+                    <span className="text-primary-700 @[5rem]:not-sr-only sr-only whitespace-nowrap text-[10px] font-bold uppercase tracking-wide">
+                      Featured
+                    </span>
+                  )}
                 </div>
                 {gameControls}
               </div>
-              <div className="@container/scoreboard mx-auto my-auto w-full max-w-md px-4 pb-5 pt-3 sm:px-5">
-                <div className="text-ink-500 mb-4 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs">
+              <div
+                className={clsx(
+                  '@container/scoreboard mx-auto my-auto w-full px-4 pb-5 sm:px-5',
+                  spotlight ? 'max-w-xl pt-1' : 'max-w-md pt-3'
+                )}
+              >
+                <div
+                  className={clsx(
+                    'mb-4 flex flex-wrap items-center justify-center gap-x-2 gap-y-1',
+                    spotlight ? 'text-ink-700 text-sm' : 'text-ink-500 text-xs'
+                  )}
+                >
                   <span className="flex items-baseline gap-1.5">
-                    <GameLeagueLink game={game} className="text-sm" />
-                    <span aria-hidden>·</span>
+                    {!spotlight && (
+                      <GameLeagueLink game={game} className="text-sm" />
+                    )}
+                    {!spotlight && <span aria-hidden>·</span>}
                     {dayjs(game.startTime).format('ddd, MMM D')}
                   </span>
                   <GameWhen game={game} />
@@ -461,7 +490,13 @@ function GameCard(props: GameRowProps) {
                         {score[displayTeams[1].side]}
                       </span>
                     ) : (
-                      <span className="text-ink-400 text-sm font-medium">
+                      <span
+                        className={
+                          spotlight
+                            ? 'border-ink-200 text-ink-600 inline-flex h-14 w-14 items-center justify-center rounded-full border text-sm font-bold uppercase tracking-widest'
+                            : 'text-ink-400 text-sm font-medium'
+                        }
+                      >
                         vs
                       </span>
                     )}
@@ -490,12 +525,13 @@ function GameCard(props: GameRowProps) {
                         label={`Bet on ${team.name}`}
                         onClick={() => onBet(outcome)}
                         className={clsx(
-                          'row-start-3 max-w-full justify-self-center shadow-sm',
+                          'ring-ink-900/5 row-start-3 max-w-full justify-self-center shadow-sm ring-1',
                           !held &&
                             '!bg-canvas-0 hover:!bg-teal-500 hover:!text-white',
                           game.draw
                             ? '@[22rem]/scoreboard:!w-24 !w-20'
                             : '!w-24',
+                          spotlight && '@[28rem]/scoreboard:!w-36',
                           index === 0 ? 'col-start-1' : 'col-start-2'
                         )}
                       />
@@ -621,14 +657,7 @@ function GameWhen(props: {
 
   let primary: ReactNode
   let secondary: ReactNode
-  const observed =
-    isSportsBdlEnabled() &&
-    (game.gameState ||
-      game.period != null ||
-      game.clock ||
-      game.liveScore?.minute)
-      ? gameScoreLabel(game, (at) => dayjs(at).format('MMM D'))
-      : null
+  const observed = observedGameLabel(game)
   if (observed) {
     primary = (
       <span
@@ -1248,7 +1277,7 @@ function FinishedPrice(props: { prob: number; className?: string }) {
   )
 }
 
-function TeamBadge({
+export function TeamBadge({
   team,
   featured = false,
   small = false,
@@ -1261,8 +1290,10 @@ function TeamBadge({
   list?: boolean
 }) {
   const [failed, setFailed] = useState(false)
+  // Match the wide spotlight buttons. The standard carousel's content
+  // reaches 26rem just before its horizontal padding increases at sm.
   const size = featured
-    ? 'h-8 w-8 @[18rem]/scoreboard:h-10 @[18rem]/scoreboard:w-10'
+    ? 'h-8 w-8 @[18rem]/scoreboard:h-10 @[18rem]/scoreboard:w-10 @[28rem]/scoreboard:h-14 @[28rem]/scoreboard:w-14'
     : small
     ? 'h-5 w-5'
     : list
@@ -1295,7 +1326,7 @@ function TeamBadge({
         size,
         'flex flex-shrink-0 items-center justify-center rounded-lg font-bold',
         featured
-          ? 'text-xs'
+          ? '@[28rem]/scoreboard:rounded-2xl @[28rem]/scoreboard:text-sm @[28rem]/scoreboard:shadow-md text-xs'
           : small
           ? 'text-[7px]'
           : list
