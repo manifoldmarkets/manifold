@@ -7,6 +7,7 @@ import {
   compareGameVolume,
   gameScore,
   observedGameLabel,
+  previewGameState,
   groupScheduleDays,
   scheduleDayKey,
   getGameDisplayTeams,
@@ -74,6 +75,26 @@ test('live previews share the observed clock, including stoppage time, without i
     }),
     isSportsBdlEnabled() ? '45+2′' : null
   )
+})
+
+test('live previews keep terminal flags distinct from kickoff and interrupted play', () => {
+  const live = { gameState: 'live', isResolved: false } as const
+  assert.equal(previewGameState(live), 'live')
+  assert.equal(previewGameState({ ...live, reportedFinal: true }), 'settling')
+  assert.equal(
+    previewGameState({ isResolved: false, reportedFinal: true }),
+    'settling'
+  )
+  assert.equal(previewGameState({ ...live, isResolved: true }), 'final')
+  assert.equal(
+    previewGameState({ ...live, isResolved: true, isCanceled: true }),
+    'canceled'
+  )
+  assert.equal(
+    previewGameState({ ...live, gameState: 'suspended' }),
+    'suspended'
+  )
+  assert.equal(previewGameState({ isResolved: false }), undefined)
 })
 
 test('versus ordering keeps scores, probabilities and bet targets with each team', () => {

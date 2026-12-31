@@ -26,6 +26,7 @@ import {
   gameScore,
   getGameDisplayTeams,
   observedGameLabel,
+  previewGameState,
 } from './game-feed-utils'
 import { TeamBadge } from './game-row'
 import { ScoreAge } from './score-freshness'
@@ -408,15 +409,10 @@ function moveCards(root: HTMLElement, direction: 1 | -1) {
 // are available, a selector opens that weekend, not necessarily the race.
 function eventLabel(item: SpotlightItem) {
   const label = spotlightLabel(item)
-  if (!('session' in item) && label.live)
-    return {
-      ...label,
-      live:
-        (!item.gameState || item.gameState === 'live') &&
-        !item.reportedFinal &&
-        !item.isResolved &&
-        !item.isCanceled,
-    }
+  if (!('session' in item) && label.live) {
+    const state = previewGameState(item)
+    return { ...label, live: !state || state === 'live' }
+  }
   if ('session' in item && item.weekend.sessions.length > 1)
     return {
       ...label,
@@ -665,22 +661,30 @@ export function FixtureTime({ item }: { item: SpotlightItem }) {
       </span>
     )
   }
-  // Keep exceptions such as a postponement or a result being checked.
-  const status =
-    !race && item.gameState && item.gameState !== 'live'
-      ? gameScoreLabel(item, (at) => dayjs(at).format('MMM D'))
-      : null
+  if (live) return <>In progress</>
+  if (!race) {
+    const gameState = previewGameState(item)
+    const status =
+      gameState && gameState !== 'live'
+        ? gameScoreLabel({ ...item, gameState }, (at) =>
+            dayjs(at).format('MMM D')
+          )
+        : null
+    if (status)
+      return (
+        <span className="flex flex-wrap items-baseline justify-between gap-x-2 tabular-nums">
+          {status}
+          {(gameState === 'suspended' || gameState === 'settling') &&
+            gameScore(item) && <ScoreAge updatedTime={item.scoreUpdatedTime} />}
+        </span>
+      )
+  }
+  // Also used inline in the season panel's upcoming fixture.
   return (
-    <span className="flex flex-wrap items-baseline justify-between gap-x-2 tabular-nums">
-      {status ??
-        (live
-          ? 'In progress'
-          : `${dayjs(item.startTime).format('ddd, MMM D')} · ${
-              !race && !item.kickoffKnown ? 'Closes ' : ''
-            }${formatJustTime(item.startTime).replace(':00', '')}`)}
-      {!race &&
-        (item.gameState === 'suspended' || item.gameState === 'settling') &&
-        gameScore(item) && <ScoreAge updatedTime={item.scoreUpdatedTime} />}
+    <span className="tabular-nums">
+      {dayjs(item.startTime).format('ddd, MMM D')} ·{' '}
+      {!race && !item.kickoffKnown && 'Closes '}
+      {formatJustTime(item.startTime).replace(':00', '')}
     </span>
   )
 }

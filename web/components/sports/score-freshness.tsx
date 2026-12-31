@@ -20,7 +20,8 @@ function useScoreAge(updatedTime?: number | null) {
 
 /** A preview is already a button, so its score age is plain text. */
 export function ScoreAge({ updatedTime }: { updatedTime?: number | null }) {
-  const { age, label } = useScoreAge(updatedTime)
+  const { age, label, now } = useScoreAge(updatedTime)
+  if (now === undefined) return null
   return (
     <span className="whitespace-nowrap text-[11px] font-normal">
       <span aria-hidden>

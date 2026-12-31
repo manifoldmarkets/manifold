@@ -82,3 +82,17 @@ export const observedGameLabel = (game: ScheduleGame) =>
     game.liveScore?.minute)
     ? gameScoreLabel(game, (at) => dayjs(at).format('MMM D'))
     : null
+
+/** Keep terminal flags authoritative if a preview still has an old live state. */
+export function previewGameState(
+  game: Pick<
+    ScheduleGame,
+    'gameState' | 'isCanceled' | 'isResolved' | 'reportedFinal'
+  >
+): ScheduleGame['gameState'] {
+  if (game.gameState && game.gameState !== 'live') return game.gameState
+  if (game.isCanceled) return 'canceled'
+  if (game.isResolved) return 'final'
+  if (game.reportedFinal) return 'settling'
+  return game.gameState
+}
