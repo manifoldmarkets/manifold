@@ -196,7 +196,8 @@ export function NewMarketsList(props: { scope: Scope; fold: boolean }) {
   )
 }
 
-function RailList(props: {
+export function RailList(props: {
+  marketHref?: (contract: Contract) => string
   id: string
   title: string
   contracts: Contract[] | undefined
@@ -222,13 +223,18 @@ function RailList(props: {
           ? contracts.map((c) => (
               <li key={c.id}>
                 <Link
-                  href={contractPath(c)}
-                  onClick={() =>
-                    track('click browse contract', {
-                      slug: c.slug,
-                      contractId: c.id,
-                      section,
-                    })
+                  href={props.marketHref?.(c) ?? contractPath(c)}
+                  target={props.marketHref ? '_blank' : undefined}
+                  rel={props.marketHref ? 'noopener noreferrer' : undefined}
+                  onClick={
+                    props.marketHref
+                      ? undefined
+                      : () =>
+                          track('click browse contract', {
+                            slug: c.slug,
+                            contractId: c.id,
+                            section,
+                          })
                   }
                   className="hover:bg-ink-100 focus-visible:bg-ink-100 flex items-start justify-between gap-3 rounded-lg px-2 py-2 outline-none"
                 >

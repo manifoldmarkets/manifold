@@ -11,6 +11,8 @@ import { GetServerSideProps } from 'next'
 import { useNames } from 'web/components/new-discovery/use-names'
 import Head from 'next/head'
 import { useRouter } from 'next/router'
+import { PreviewPage } from 'web/components/new-discovery/preview-page'
+import { BrowseRail } from 'web/components/new-discovery/browse-rail'
 import { Home } from 'web/components/new-discovery/home'
 import {
   canPreview,
@@ -219,7 +221,17 @@ function Browse({ source, member, startInCards }: Props) {
     .join(' · ')
   const loading = !noTopics && result.isPending
   return (
-    <div className="bg-canvas-0 text-ink-900 min-h-screen">
+    <PreviewPage
+      source={source}
+      member={member}
+      home={home}
+      wide={home}
+      rail={
+        !home && !searching && !onlySaved ? (
+          <BrowseRail source={source} topic={topic} hidden={hidden} now={now} />
+        ) : undefined
+      }
+    >
       <Head>
         <title>
           {(home ? 'Home' : 'Browse') +
@@ -228,210 +240,202 @@ function Browse({ source, member, startInCards }: Props) {
         </title>
         <meta name="robots" content="noindex,nofollow" />
       </Head>
-      <div className="mx-auto max-w-6xl px-2 sm:px-4 lg:px-6">
-        <CompactHeader
-          source={source}
-          member={member}
-          home={home}
-          navigate={navigate}
-          term={home ? '' : input}
-          search={(q) => {
-            if (home) {
-              reset()
-              navigate('browse')
-            }
-            if (onlySaved) setOnlySaved(false)
-            setInput(q)
-          }}
-          refresh={() => {
-            void result.refetch()
-          }}
-          busy={result.isFetching || noTopics || pending || !showMarkets}
-        />
-        <main id="main-content">
-          <h1 className="sr-only">
-            {home ? 'Manifold home' : 'Browse markets'}
-          </h1>
-          <TopicBar
-            names={channelNames}
-            source={source}
-            topic={home ? '' : topic}
-            home={home}
-            choose={(name) => {
-              if (home) {
-                reset()
-                navigate('browse')
-              }
-              setTopic(name)
-              setOnlySaved(false)
-              if (lens === 'for-you') setLens('best')
-            }}
-            manage={
-              <Preferences
-                favorites={favorites}
-                change={follow}
-                hidden={hidden}
-                unhide={(slug) => hide(hidden.filter((s) => s !== slug))}
-              />
-            }
+      <CompactHeader
+        source={source}
+        member={member}
+        home={home}
+        navigate={navigate}
+        term={home ? '' : input}
+        search={(q) => {
+          if (home) {
+            reset()
+            navigate('browse')
+          }
+          if (onlySaved) setOnlySaved(false)
+          setInput(q)
+        }}
+        refresh={() => {
+          void result.refetch()
+        }}
+        busy={result.isFetching || noTopics || pending || !showMarkets}
+      />
+      <h1 className="sr-only">{home ? 'Manifold home' : 'Browse markets'}</h1>
+      <TopicBar
+        names={channelNames}
+        source={source}
+        topic={home ? '' : topic}
+        home={home}
+        choose={(name) => {
+          if (home) {
+            reset()
+            navigate('browse')
+          }
+          setTopic(name)
+          setOnlySaved(false)
+          if (lens === 'for-you') setLens('best')
+        }}
+        manage={
+          <Preferences
+            favorites={favorites}
+            change={follow}
+            hidden={hidden}
+            unhide={(slug) => hide(hidden.filter((s) => s !== slug))}
           />
-          {searching && (
-            <BrowseSearch search={search} source={source} hidden={hidden} />
+        }
+      />
+      {searching && (
+        <BrowseSearch search={search} source={source} hidden={hidden} />
+      )}
+      {!home && showMarkets && (
+        <>
+          <SortBar
+            searching={searching}
+            member={member}
+            lens={lens}
+            setLens={sort}
+            filters={filters}
+            setFilters={setFilters}
+            cards={cards}
+            setCards={setCards}
+            saved={onlySaved}
+            total={saved.length}
+            onSaved={() => {
+              reset()
+              setOnlySaved(!onlySaved)
+            }}
+          />
+          {filterSummary && (
+            <div className="text-ink-700 flex items-center justify-between gap-2 text-xs">
+              <span className="truncate">{filterSummary}</span>
+              <button
+                className={clsx(tool, 'text-primary-700 px-2')}
+                onClick={reset}
+              >
+                Reset
+              </button>
+            </div>
           )}
-          {!home && showMarkets && (
-            <>
-              <SortBar
-                searching={searching}
-                member={member}
-                lens={lens}
-                setLens={sort}
-                filters={filters}
-                setFilters={setFilters}
-                cards={cards}
-                setCards={setCards}
-                saved={onlySaved}
-                total={saved.length}
-                onSaved={() => {
+        </>
+      )}
+      {!showMarkets || pending ? null : loading ? (
+        <div role="status" className="py-6 text-center text-sm">
+          Loading markets…
+        </div>
+      ) : (
+        <>
+          {markets.length > 0 ? (
+            home ? (
+              <Home
+                markets={markets}
+                source={source}
+                now={now}
+                saved={saved}
+                hidden={hidden}
+                save={toggleSave}
+                hide={(slug) => hide([...hidden, slug])}
+                browse={(target) => {
                   reset()
-                  setOnlySaved(!onlySaved)
+                  if (target === 'saved') setOnlySaved(true)
+                  else setLens(target)
+                  navigate('browse')
                 }}
               />
-              {filterSummary && (
-                <div className="text-ink-700 flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate">{filterSummary}</span>
-                  <button
-                    className={clsx(tool, 'text-primary-700 px-2')}
-                    onClick={reset}
-                  >
-                    Reset
-                  </button>
-                </div>
-              )}
-            </>
+            ) : (
+              <section aria-label="Market results">
+                <span role="status" className="sr-only">
+                  {markets.length} markets shown
+                </span>
+                <ul
+                  className={
+                    cards
+                      ? 'mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3'
+                      : 'divide-ink-200 divide-y'
+                  }
+                >
+                  {markets.map((m) => (
+                    <CompactMarket
+                      key={m.id}
+                      m={m}
+                      now={now}
+                      source={source}
+                      cards={cards}
+                      saved={saved.includes(m.id)}
+                      save={() => toggleSave(m)}
+                      hide={(slug) => hide([...hidden, slug])}
+                    />
+                  ))}
+                </ul>
+              </section>
+            )
+          ) : (
+            !result.isError && (
+              <div className="py-8 text-center text-sm" role="status">
+                <p className="mb-3">
+                  {noTopics
+                    ? 'Choose topics under Topics → Your topics to use For you.'
+                    : onlySaved
+                    ? 'No visible saved markets. Save a market from its ••• menu.'
+                    : result.hasNextPage
+                    ? 'No visible markets on this page.'
+                    : 'No markets match these filters.'}
+                </p>
+                <button
+                  className={primary}
+                  onClick={() => {
+                    reset()
+                    navigate('browse')
+                  }}
+                >
+                  Show all markets
+                </button>
+              </div>
+            )
           )}
-          {!showMarkets || pending ? null : loading ? (
-            <div role="status" className="py-6 text-center text-sm">
-              Loading markets…
+          {result.isError ? (
+            <div role="alert" className="py-6 text-center text-sm">
+              Couldn’t load {source === 'dev' ? 'DEV' : 'public'} markets.
+              <button
+                className="text-primary-700 p-2 font-semibold"
+                onClick={() =>
+                  result.isFetchNextPageError
+                    ? result.fetchNextPage()
+                    : result.refetch()
+                }
+              >
+                Try again
+              </button>
             </div>
           ) : (
-            <>
-              {markets.length > 0 ? (
-                home ? (
-                  <Home
-                    markets={markets}
-                    source={source}
-                    now={now}
-                    saved={saved}
-                    hidden={hidden}
-                    save={toggleSave}
-                    hide={(slug) => hide([...hidden, slug])}
-                    browse={(target) => {
-                      reset()
-                      if (target === 'saved') setOnlySaved(true)
-                      else setLens(target)
-                      navigate('browse')
-                    }}
-                  />
-                ) : (
-                  <section aria-label="Market results">
-                    <span role="status" className="sr-only">
-                      {markets.length} markets shown
-                    </span>
-                    <ul
-                      className={
-                        cards
-                          ? 'mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3'
-                          : 'divide-ink-200 divide-y'
-                      }
-                    >
-                      {markets.map((m) => (
-                        <CompactMarket
-                          key={m.id}
-                          m={m}
-                          now={now}
-                          source={source}
-                          cards={cards}
-                          saved={saved.includes(m.id)}
-                          save={() => toggleSave(m)}
-                          hide={(slug) => hide([...hidden, slug])}
-                        />
-                      ))}
-                    </ul>
-                  </section>
-                )
-              ) : (
-                !result.isError && (
-                  <div className="py-8 text-center text-sm" role="status">
-                    <p className="mb-3">
-                      {noTopics
-                        ? 'Choose topics under Topics → Your topics to use For you.'
-                        : onlySaved
-                        ? 'No visible saved markets. Save a market from its ••• menu.'
-                        : result.hasNextPage
-                        ? 'No visible markets on this page.'
-                        : 'No markets match these filters.'}
-                    </p>
-                    <button
-                      className={primary}
-                      onClick={() => {
-                        reset()
-                        navigate('browse')
-                      }}
-                    >
-                      Show all markets
-                    </button>
-                  </div>
-                )
-              )}
-              {result.isError ? (
-                <div role="alert" className="py-6 text-center text-sm">
-                  Couldn’t load {source === 'dev' ? 'DEV' : 'public'} markets.
-                  <button
-                    className="text-primary-700 p-2 font-semibold"
-                    onClick={() =>
-                      result.isFetchNextPageError
-                        ? result.fetchNextPage()
-                        : result.refetch()
-                    }
-                  >
-                    Try again
-                  </button>
-                </div>
-              ) : (
-                !home &&
-                result.hasNextPage && (
-                  <button
-                    className={clsx(primary, 'mx-auto my-4 block')}
-                    onClick={() => result.fetchNextPage()}
-                    disabled={result.isFetching}
-                  >
-                    {result.isFetchingNextPage
-                      ? 'Loading more…'
-                      : 'Load more markets'}
-                  </button>
-                )
-              )}
-            </>
+            !home &&
+            result.hasNextPage && (
+              <button
+                className={clsx(primary, 'mx-auto my-4 block')}
+                onClick={() => result.fetchNextPage()}
+                disabled={result.isFetching}
+              >
+                {result.isFetchingNextPage
+                  ? 'Loading more…'
+                  : 'Load more markets'}
+              </button>
+            )
           )}
-          <div className="text-ink-600 flex flex-wrap items-center justify-center gap-2 pb-8 pt-4 text-xs">
-            {source === 'dev' ? 'DEV' : 'Public'} prices ·{' '}
-            {member ? 'Demo account' : 'Guest'} · Read only
-            <button
-              aria-label="Refresh markets"
-              className={tool}
-              disabled={
-                result.isFetching || noTopics || pending || !showMarkets
-              }
-              onClick={() => result.refetch()}
-            >
-              <RefreshIcon className="h-4 w-4" aria-hidden />
-            </button>
-            {(savedTemporary || hiddenTemporary || favoritesTemporary) && (
-              <span>Storage unavailable. Changes last until reload.</span>
-            )}
-          </div>
-        </main>
+        </>
+      )}
+      <div className="text-ink-600 flex flex-wrap items-center justify-center gap-2 pb-8 pt-4 text-xs">
+        {source === 'dev' ? 'DEV' : 'Public'} prices ·{' '}
+        {member ? 'Demo account' : 'Guest'} · Read only
+        <button
+          aria-label="Refresh markets"
+          className={tool}
+          disabled={result.isFetching || noTopics || pending || !showMarkets}
+          onClick={() => result.refetch()}
+        >
+          <RefreshIcon className="h-4 w-4" aria-hidden />
+        </button>
+        {(savedTemporary || hiddenTemporary || favoritesTemporary) && (
+          <span>Storage unavailable. Changes last until reload.</span>
+        )}
       </div>
-    </div>
+    </PreviewPage>
   )
 }

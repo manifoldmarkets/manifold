@@ -23,7 +23,7 @@ import {
   MORE_SORTS,
   STATUSES,
 } from '../browse-v2/lens-bar'
-import { LogoIcon } from '../icons/logo-icon'
+import { ManifoldLogo } from '../nav/manifold-logo'
 import { channelNames, Source } from './public-feed'
 
 export const tool =
@@ -100,7 +100,7 @@ export function AccountSummary({ inline = false }: { inline?: boolean }) {
       aria-label="Demo account summary"
       className={clsx(
         'bg-canvas-0 sticky top-0 z-20 flex h-12 items-center justify-between gap-1 whitespace-nowrap tabular-nums sm:justify-around',
-        inline && 'lg:static lg:order-2 lg:gap-4'
+        inline && 'lg:static lg:order-2 lg:gap-2 xl:gap-3'
       )}
     >
       {demoStats.map(({ label, value, icon }) => (
@@ -161,95 +161,91 @@ export function CompactHeader({
     (asMember ? 'member' : 'guest') +
     (home ? '&view=home' : '')
   return (
-    <header className="bg-canvas-0 contents lg:sticky lg:top-0 lg:z-20 lg:flex lg:h-12 lg:items-center lg:gap-2">
-      <nav
-        aria-label="Preview navigation"
-        className="flex shrink-0 items-center gap-1 lg:contents"
-      >
+    <header className="contents">
+      <div className="flex min-h-[36px] items-center gap-3 lg:min-h-[30px]">
+        <div className="lg:hidden">
+          <ManifoldLogo
+            className="!px-0"
+            href={url(source, member) + (home ? '' : '&view=home')}
+          />
+        </div>
         <button
-          onClick={() => navigate('home')}
-          aria-label="Home"
-          aria-current={home ? 'page' : undefined}
-          className={clsx(tool, 'gap-1 px-1', home && active)}
+          onClick={() => navigate(home ? 'browse' : 'home')}
+          aria-label={home ? 'Browse' : 'Home'}
+          className="text-primary-700 hidden items-center gap-1 text-xs font-medium hover:underline lg:inline-flex"
         >
-          <LogoIcon className="text-primary-700 h-6 w-6 stroke-1" aria-hidden />
-          <span>Home</span>
-        </button>
-        <button
-          className={clsx(tool, 'px-2', !home && active)}
-          aria-current={!home ? 'page' : undefined}
-          onClick={() => navigate('browse')}
-        >
-          Browse
+          {home ? 'Browse markets →' : 'Home'}
         </button>
         <a
-          className={clsx(tool, 'px-1')}
+          className="text-primary-700 ml-auto py-1 text-xs font-medium hover:underline"
           href={url(source, member).replace('/browse?', '/classic?')}
         >
-          Classic
+          ← Classic
         </a>
         <button
           type="button"
           aria-label="Market source and preview account"
           onClick={() => setShow(true)}
-          className={clsx(tool, 'ml-auto lg:order-last lg:ml-0')}
+          className={tool}
         >
           <span className="bg-primary-50 text-primary-700 flex items-center rounded-md px-1 py-1 text-xs">
             {source === 'dev' ? 'DEV' : member ? 'Demo' : 'Guest'}
             <ChevronDownIcon className="h-3 w-3" aria-hidden />
           </span>
         </button>
-      </nav>
-      {member && <AccountSummary inline />}
-      <form
-        role="search"
-        className="relative w-full min-w-0 lg:order-1 lg:mx-2 lg:flex-1"
-        onSubmit={(e) => {
-          e.preventDefault()
-          input.current?.blur()
-        }}
-      >
-        <SearchIcon
-          className="text-ink-600 pointer-events-none absolute left-2 top-2 h-5 w-5"
-          aria-hidden
-        />
-        <input
-          ref={input}
-          value={term}
-          maxLength={160}
-          autoComplete="off"
-          enterKeyHint="search"
-          onChange={(e) => search(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              search('')
-              input.current?.blur()
-            }
+      </div>
+      <div className="bg-canvas-0 contents lg:sticky lg:top-0 lg:z-20 lg:flex lg:h-12 lg:items-center lg:gap-3">
+        {member && <AccountSummary inline />}
+        <form
+          role="search"
+          className="relative w-full min-w-0 lg:order-1 lg:flex-1"
+          onSubmit={(e) => {
+            e.preventDefault()
+            input.current?.blur()
           }}
-          placeholder="Search markets, users, topics, posts"
-          aria-label="Search markets, users, topics, posts"
-          className={clsx(
-            'bg-canvas-50 border-ink-200 placeholder:text-ink-600 focus:border-primary-500 h-9 w-full rounded-lg border pl-8 text-base sm:text-sm',
-            term ? 'pr-9' : 'pr-2'
-          )}
-        />
-        {term && (
-          <button
-            type="button"
-            aria-label="Clear search"
-            className={clsx(
-              tool,
-              'bg-canvas-50 absolute right-px top-px !h-[34px]'
-            )}
-            onClick={() => {
-              search('')
-              input.current?.focus()
+        >
+          <SearchIcon
+            className="text-ink-600 pointer-events-none absolute left-2 top-2 h-5 w-5"
+            aria-hidden
+          />
+          <input
+            ref={input}
+            value={term}
+            maxLength={160}
+            autoComplete="off"
+            enterKeyHint="search"
+            onChange={(e) => search(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                search('')
+                input.current?.blur()
+              }
             }}
-          >
-            <XIcon className="h-4 w-4" aria-hidden />
-          </button>
-        )}
-      </form>
+            placeholder="Search markets, users, topics, posts"
+            aria-label="Search markets, users, topics, posts"
+            className={clsx(
+              'bg-canvas-50 border-ink-200 placeholder:text-ink-600 focus:border-primary-500 h-9 w-full rounded-lg border pl-8 text-base sm:text-sm',
+              term ? 'pr-9' : 'pr-2'
+            )}
+          />
+          {term && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              className={clsx(
+                tool,
+                'bg-canvas-50 absolute right-px top-px !h-[34px]'
+              )}
+              onClick={() => {
+                search('')
+                input.current?.focus()
+              }}
+            >
+              <XIcon className="h-4 w-4" aria-hidden />
+            </button>
+          )}
+        </form>
+      </div>
       {show && (
         <Sheet title="Browse preview" close={() => setShow(false)}>
           <div className="flex flex-col gap-3 text-sm">

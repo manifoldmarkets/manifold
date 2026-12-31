@@ -1,6 +1,5 @@
 import Link from 'next/link'
 import clsx from 'clsx'
-import Image from 'next/image'
 import { useUser } from 'web/hooks/use-user'
 import { ENV } from 'common/envs/constants'
 import { isAprilFools } from 'common/util/time'
@@ -27,7 +26,11 @@ function JesterHatLogoSvg({ className }: { className?: string }) {
   )
 }
 
-export function ManifoldLogo(props: { className?: string; twoLine?: boolean }) {
+export function ManifoldLogo(props: {
+  className?: string
+  twoLine?: boolean
+  href?: string
+}) {
   const { className } = props
   const user = useUser()
   const aprilFools = isAprilFools()
@@ -35,7 +38,7 @@ export function ManifoldLogo(props: { className?: string; twoLine?: boolean }) {
   return (
     <div className="flex items-center gap-2">
       <Link
-        href={user ? '/home' : '/'}
+        href={props.href ?? (user ? '/home' : '/')}
         className={clsx(
           'group flex w-full flex-row items-center gap-0.5 px-1 outline-none',
           className

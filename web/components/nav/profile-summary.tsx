@@ -12,7 +12,15 @@ import { TokenNumber } from '../widgets/token-number'
 import { TrophyCountBubble } from '../trophies/trophy-count-bubble'
 import { useNavTrophyCount } from '../trophies/trophy-nudge-provider'
 
-export function ProfileSummary(props: { user: User; className?: string }) {
+export type NavProfile = Pick<
+  User,
+  'username' | 'name' | 'avatarUrl' | 'balance' | 'cashBalance' | 'entitlements'
+>
+
+export function ProfileSummary(props: {
+  user: NavProfile
+  className?: string
+}) {
   const { user, className } = props
   const optimisticContext = useOptimisticEntitlements()
 

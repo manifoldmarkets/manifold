@@ -7,7 +7,7 @@ import { uniqBy } from 'lodash'
 import type { GetServerSideProps } from 'next'
 import Head from 'next/head'
 import { useState, useEffect } from 'react'
-import { AuthContext } from 'web/components/auth-context'
+import { PreviewPage } from 'web/components/new-discovery/preview-page'
 import {
   traderColumn,
   probColumn,
@@ -80,11 +80,11 @@ export default function Classic(props: Props) {
   )
   return (
     <QueryClientProvider client={client}>
-      <AuthContext.Provider value={null}>
+      <PreviewPage source={props.source} member={props.member}>
         <PreviewTickets source={props.source}>
           <ClassicFeed {...props} />
         </PreviewTickets>
-      </AuthContext.Provider>
+      </PreviewPage>
     </QueryClientProvider>
   )
 }
@@ -137,15 +137,12 @@ function ClassicFeed({ source, member }: Props) {
     'id'
   ).filter((m) => !m.groupSlugs?.some((s) => hidden.includes(s)))
   return (
-    <main
-      id="main-content"
-      className="text-ink-900 mx-auto max-w-3xl px-2 py-3"
-    >
+    <>
       <Head>
         <title>Classic Browse · Preview</title>
         <meta name="robots" content="noindex,nofollow" />
       </Head>
-      <nav className="text-primary-700 flex items-center justify-between gap-3 pb-2 text-xs font-semibold">
+      <nav className="text-primary-700 flex items-center justify-between gap-2 py-2 text-xs font-semibold">
         <a href={base + '&view=home'}>Home</a>
         <h1 className="text-ink-1000 text-sm font-bold">
           Classic Browse
@@ -309,6 +306,6 @@ function ClassicFeed({ source, member }: Props) {
           )}
         </>
       )}
-    </main>
+    </>
   )
 }

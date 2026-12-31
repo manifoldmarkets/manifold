@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import type { GetServerSideProps } from 'next'
 import Head from 'next/head'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { canPreview } from 'web/components/new-discovery/preview-access'
 
 type Mode = 'Home' | 'Browse' | 'Together'
@@ -106,14 +106,56 @@ export default function Compare({ start }: Props) {
               </a>
               <span>{note}</span>
             </div>
-            <iframe
-              className="bg-canvas-0 border-ink-200 min-h-0 w-full flex-1 rounded-xl border"
-              title={title}
-              src={url}
-            />
+            <PreviewFrame title={title} url={url} phone={phone} />
           </section>
         ))}
       </div>
     </main>
+  )
+}
+
+// Two half-width iframes otherwise trigger the phone navigation even on
+// desktop. Fit the site's grid to each pane, or show a phone at 1:1.
+function PreviewFrame({
+  title,
+  url,
+  phone,
+}: {
+  title: string
+  url: string
+  phone: boolean
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [scale, setScale] = useState(1)
+  useEffect(() => {
+    const pane = ref.current
+    if (!pane) return
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width
+      setScale(
+        !phone && window.innerWidth >= 1024 && width > 0
+          ? Math.min(1, width / 1280)
+          : 1
+      )
+    })
+    observer.observe(pane)
+    return () => observer.disconnect()
+  }, [phone])
+  return (
+    <div
+      ref={ref}
+      className="bg-canvas-0 border-ink-200 relative min-h-0 flex-1 overflow-hidden rounded-xl border"
+    >
+      <iframe
+        className="absolute inset-0 origin-top-left border-0"
+        title={title}
+        src={url}
+        style={{
+          width: 100 / scale + '%',
+          height: 100 / scale + '%',
+          transform: 'scale(' + scale + ')',
+        }}
+      />
+    </div>
   )
 }

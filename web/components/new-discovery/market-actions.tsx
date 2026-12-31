@@ -16,7 +16,7 @@ import {
 } from 'react'
 import { ENV } from 'common/envs/constants'
 import { auth } from 'web/lib/firebase/users'
-import toast, { Toaster } from 'react-hot-toast'
+import toast from 'react-hot-toast'
 import { AuthContext } from '../auth-context'
 import { BetDialog, MultiBetDialog } from '../bet/bet-dialog'
 import { Modal, MODAL_CLASS } from '../layout/modal'
@@ -294,7 +294,6 @@ function PreviewDialog({
     })
   return (
     <AuthContext.Provider value={undefined}>
-      <Toaster />
       <div
         className="contents"
         onSubmitCapture={(event) => {

@@ -23,7 +23,7 @@ import {
   XIcon,
 } from '@heroicons/react/solid'
 import clsx from 'clsx'
-import { User } from 'common/user'
+import type { NavProfile } from './profile-summary'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { Fragment, useState } from 'react'
@@ -47,7 +47,7 @@ import { Col } from '../layout/col'
 import { Row } from '../layout/row'
 import { Avatar } from '../widgets/avatar'
 import { TokenNumber } from '../widgets/token-number'
-import Sidebar from './sidebar'
+import Sidebar, { NavigationPreview } from './sidebar'
 import { NavItem } from './sidebar-item'
 
 export const BOTTOM_NAV_BAR_HEIGHT = 58
@@ -67,7 +67,7 @@ const NotificationsIconSolid = (props: { className?: string }) => (
   <NotificationsIcon {...props} solid={true} />
 )
 
-function getNavigation(user: User) {
+function getNavigation(user: NavProfile) {
   return [
     {
       name: 'Browse',
@@ -127,12 +127,13 @@ const signedOutNavigation: NavItem[] = [
 ]
 
 // From https://codepen.io/chris__sev/pen/QWGvYbL
-export function BottomNavBar() {
+export function BottomNavBar({ preview }: { preview?: NavigationPreview }) {
   const [sidebarOpen, setSidebarOpen] = useState(false)
 
-  const currentPage = usePathname() ?? ''
-
-  const user = useUser()
+  const path = usePathname()
+  const currentPage = preview?.currentPage ?? path ?? ''
+  const viewer = useUser()
+  const user = preview ? preview.profile : viewer
   const trophyCount = useNavTrophyCount()
 
   // Jobs is in the "More" drawer when signed in, and a tab when signed out;
@@ -140,11 +141,12 @@ export function BottomNavBar() {
   const showJobsNewBadge = useJobsNewBadge(currentPage)
 
   const isIframe = useIsIframe()
-  if (isIframe) {
+  if (isIframe && !preview) {
     return null
   }
 
-  const navigationOptions = user ? getNavigation(user) : signedOutNavigation
+  const items = user ? getNavigation(user) : signedOutNavigation
+  const navigationOptions = preview ? items.map(preview.item) : items
 
   return (
     <nav
@@ -200,6 +202,7 @@ export function BottomNavBar() {
       {!!user && (
         <>
           <MobileSidebar
+            preview={preview}
             sidebarOpen={sidebarOpen}
             setSidebarOpen={setSidebarOpen}
           />
@@ -224,7 +227,7 @@ function NavBarItem(props: {
   currentPage: string
   trophyCount: number
   children?: React.ReactNode
-  user?: User | null
+  user?: NavProfile | null
   className?: string
 }) {
   const { item, currentPage, children, user, className, trophyCount } = props
@@ -364,6 +367,7 @@ function NavItemLabel(props: { name: string; subLabel?: string }) {
 
 // Sidebar that slides out on mobile
 export function MobileSidebar(props: {
+  preview?: NavigationPreview
   sidebarOpen: boolean
   setSidebarOpen: (open: boolean) => void
 }) {
@@ -398,7 +402,11 @@ export function MobileSidebar(props: {
             leaveTo="translate-x-full"
           >
             <DialogPanel className="bg-canvas-0 relative w-full max-w-xs">
-              <Sidebar className="mx-2 overflow-y-auto" isMobile />
+              <Sidebar
+                className="mx-2 overflow-y-auto"
+                isMobile
+                preview={props.preview}
+              />
               <CloseButton className="hover:text-primary-600 focus:text-primary-600 text-ink-500 absolute left-0 top-0 z-50 -translate-x-full outline-none">
                 <XIcon className="m-2 h-8 w-8" />
               </CloseButton>
