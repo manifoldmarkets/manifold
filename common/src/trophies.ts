@@ -1582,7 +1582,7 @@ export type TrophyMilestoneRef = { trophyId: string; milestoneId: string }
 /** What a paid milestone gave its owner, as recorded when it was paid. */
 export type TrophyPaidPrize = TrophyMilestoneRef & { prize: TrophyPrizeTotal }
 
-type TrophyMilestonePair = {
+export type TrophyMilestonePair = {
   definition: TrophyDefinition
   milestone: TrophyMilestone
 }
