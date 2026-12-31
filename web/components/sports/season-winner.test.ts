@@ -141,6 +141,22 @@ test('only unambiguous answers with usable pools can open a winner ticket', () =
   }
 })
 
+test('linked winner prices wait for consistent snapshots across every pool', () => {
+  const c = winner()
+  c.mechanism = 'cpmm-multi-2'
+  const a = c.answers[0]
+  Object.assign(a, { poolYes: 60, poolNo: 40, prob: 2 / 3 })
+  const pick = () => pickWinnerMarket(nba, [c], show, now)
+  assert.equal(pick(), undefined)
+  a.p = 0.75
+  assert.equal(pick()?.leaders[0].id, a.id)
+  a.prob += 1e-12
+  assert.ok(pick())
+  a.resolutionTime = now
+  a.poolYes = NaN
+  assert.equal(pick(), undefined)
+})
+
 test('the answer picker count and leaders exclude resolved answers even during partial updates', () => {
   const c = winner()
   c.answers[0].resolutionTime = now

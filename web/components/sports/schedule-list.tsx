@@ -31,7 +31,7 @@ import { BoardGrid } from './board-grid'
 import { highlightLayout, TileKind } from './board-layout'
 import type { EsportsChoice } from './esports-switch'
 import { FeedFilter, GameFeedTools } from './game-feed-tools'
-import { SeasonFeature } from './season-panel'
+import { SeasonFeature, SeasonMarkets } from './season-panel'
 import { SearchAllMarkets } from './sports-market-sections'
 import {
   countNoun,
@@ -436,6 +436,10 @@ export function GameFeed(props: {
     view === 'cards' &&
     !belowFeatured &&
     props.seasonScope
+  // Keep the same parent and sibling slot when polling switches between
+  // upcoming games, a refresh skeleton and the off-season board.
+  const withMarkets = (board: ReactNode) =>
+    season ? <SeasonMarkets {...season}>{board}</SeasonMarkets> : board
   const withSeason = (children: ReactNode) =>
     season ? (
       <SeasonFeature
@@ -455,10 +459,12 @@ export function GameFeed(props: {
     return (
       <>
         {keepTools && slotTools}
-        <Col className="gap-2">
-          <SectionHeader label="Up next" />
-          <FeedSkeleton view={view} rows={4} />
-        </Col>
+        {withMarkets(
+          <Col className="gap-2">
+            <SectionHeader label="Up next" />
+            <FeedSkeleton view={view} rows={4} />
+          </Col>
+        )}
       </>
     )
   }
@@ -485,7 +491,7 @@ export function GameFeed(props: {
             {empty}
           </Col>
         ) : (
-          withSeason(empty)
+          withMarkets(withSeason(empty))
         )}
       </>
     )
@@ -707,7 +713,7 @@ export function GameFeed(props: {
   return (
     <>
       {slotTools}
-      {content}
+      {withMarkets(content)}
     </>
   )
 }

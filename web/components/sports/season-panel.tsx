@@ -5,6 +5,7 @@ import {
   createContext,
   ReactNode,
   SetStateAction,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -126,29 +127,7 @@ function WinnerUpdates(props: {
   return null
 }
 
-export function SeasonFeature(props: {
-  sport: string
-  league?: BdlLeagueKey
-  games: ScheduleGame[]
-  featuredId?: string
-  wide?: boolean
-  children: ReactNode
-}) {
-  const { sport, league, games, featuredId, wide, children } = props
-  const { winners, subscriptions, excluded, loading } = useWinner(sport, league)
-  const [winner, ...others] = winners
-  // Keyed by featured game. Pin its initial layout until the hero changes,
-  // even as a backup kicks off, another page loads or a winner resolves.
-  const next = featuredId
-    ? nextFixture(games, featuredId, Date.now())
-    : undefined
-  const [hasSide] = useState(!!next)
-  const split = wide && hasSide
-  const expires = Math.min(
-    ...winners.map((w) => w.contract.closeTime ?? Infinity),
-    next?.startTime ?? Infinity,
-    next?.closeTime ?? Infinity
-  )
+function useExpiry(expires: number) {
   const [ticks, tick] = useState(0)
   useEffect(() => {
     if (!Number.isFinite(expires)) return
@@ -159,8 +138,83 @@ export function SeasonFeature(props: {
     )
     return () => clearTimeout(timer)
   }, [expires, ticks])
+}
+
+type WinnerChoice = AnswerSelection | 'all'
+const SeasonContext = createContext<{
+  winners: Winner[]
+  excluded: ReadonlySet<string>
+  loading: boolean
+  open: (choice: WinnerChoice) => void
+} | null>(null)
+
+// The subscription and ticket belong to the sport, not its featured fixture.
+// Preserve the draft across schedule refreshes, even the first or last game.
+export function SeasonMarkets(props: {
+  sport: string
+  league?: BdlLeagueKey
+  children: ReactNode
+}) {
+  const { sport, league, children } = props
+  const { winners, subscriptions, excluded, loading } = useWinner(sport, league)
+  useExpiry(Math.min(...winners.map((w) => w.contract.closeTime ?? Infinity)))
+  const contract = winners[0]?.contract
+  const [ticket, setTicket] = useState<{
+    contractId: string
+    choice: WinnerChoice
+  }>()
+  const open = (choice: WinnerChoice) => {
+    if (contract?.closeTime != null && contract.closeTime > Date.now())
+      setTicket({ contractId: contract.id, choice })
+  }
+  useEffect(() => {
+    if (ticket && ticket.contractId !== contract?.id) setTicket(undefined)
+  }, [ticket, contract?.id])
+
+  return (
+    <SeasonContext.Provider value={{ winners, excluded, loading, open }}>
+      {children}
+      {subscriptions}
+      {contract && ticket?.contractId === contract.id && (
+        <MultiChoiceTradeDialog
+          key={contract.id}
+          contract={contract}
+          open
+          setOpen={(open) => {
+            if (!open) setTicket(undefined)
+          }}
+          initialSelection={ticket.choice === 'all' ? undefined : ticket.choice}
+          sort="prob-desc"
+          trackingLocation="sports community winner"
+        />
+      )}
+    </SeasonContext.Provider>
+  )
+}
+
+export function SeasonFeature(props: {
+  sport: string
+  league?: BdlLeagueKey
+  games: ScheduleGame[]
+  featuredId?: string
+  wide?: boolean
+  children: ReactNode
+}) {
+  const { sport, league, games, featuredId, wide, children } = props
+  const season = useContext(SeasonContext)
+  // Keyed by featured game. Pin its initial layout until the hero changes,
+  // even as a backup kicks off, another page loads or a winner resolves.
+  const next = featuredId
+    ? nextFixture(games, featuredId, Date.now())
+    : undefined
+  const [hasSide] = useState(!!next)
+  const split = wide && hasSide
+  useExpiry(Math.min(next?.startTime ?? Infinity, next?.closeTime ?? Infinity))
+  if (!season) return <>{children}</>
+  const { winners, loading, excluded, open } = season
+  const [winner, ...others] = winners
   const card = winner ? (
-    <WinnerCard key={winner.contract.id} winner={winner} />
+    <WinnerCard key={winner.contract.id} winner={winner} open={open} />
   ) : loading && split ? (
     <div
       aria-hidden
@@ -181,7 +235,6 @@ export function SeasonFeature(props: {
   if (!featuredId)
     return (
       <HiddenWinnerIds.Provider value={excluded}>
-        {subscriptions}
         {card && (
           <div className="@container/winner">
             {card}
@@ -216,7 +269,6 @@ export function SeasonFeature(props: {
       )}
     >
       <div className="flex min-w-0 flex-col self-start">{children}</div>
-      {subscriptions}
       {card}
     </div>
   )
@@ -237,16 +289,15 @@ function Footer({ children }: { children: ReactNode }) {
   )
 }
 
-function WinnerCard({ winner }: { winner: Winner }) {
+function WinnerCard({
+  winner,
+  open,
+}: {
+  winner: Winner
+  open: (choice: WinnerChoice) => void
+}) {
   const { market, contract, leaders, answerCount } = winner
   const teams = market.teams && !contract.answers.some((a) => a.isOther)
-  // The card is keyed by contract. Keep a selected answer by id even when
-  // incoming prices move it out of the leading three.
-  const [ticket, setTicket] = useState<AnswerSelection | 'all'>()
-  const open = (selection: AnswerSelection | 'all') => {
-    if (contract.closeTime != null && contract.closeTime > Date.now())
-      setTicket(selection)
-  }
   return (
     <section
       aria-label={market.label}
@@ -329,18 +380,6 @@ function WinnerCard({ winner }: { winner: Winner }) {
           Rules <ExternalLinkIcon aria-hidden className="h-3.5 w-3.5" />
         </Link>
       </div>
-      {ticket && (
-        <MultiChoiceTradeDialog
-          contract={contract}
-          open
-          setOpen={(open) => {
-            if (!open) setTicket(undefined)
-          }}
-          initialSelection={ticket === 'all' ? undefined : ticket}
-          sort="prob-desc"
-          trackingLocation="sports community winner"
-        />
-      )}
     </section>
   )
 }

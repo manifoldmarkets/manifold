@@ -1,9 +1,11 @@
-import { answerP } from 'common/answer'
+import { Answer, answerP } from 'common/answer'
 import { BdlLeagueKey } from 'common/bdl/leagues'
+import { getCpmmProbability } from 'common/calculate-cpmm'
 import { Contract, isMultiCpmm, isSportsContract } from 'common/contract'
 import { compareGameStartTime } from 'common/sports-game-feed'
 import { familyLeagues, sportLeague } from 'common/sports-navigation-family'
 import { ScheduleGame } from 'common/sports-schedule'
+import { floatingEqual } from 'common/util/math'
 import type { HidesBlocked } from './blocked-topics-state'
 
 type WinnerMarket = {
@@ -98,6 +100,33 @@ export function winnerMarkets(
   return markets
 }
 
+// Linked pricing uses the entire set of pools, including answers outside the
+// picker. A partial update can leave a stale p next to a newer pool and prob.
+// Wait for a consistent snapshot rather than opening a differently priced ticket.
+function validWinnerAnswer(a: Answer, contractId: string) {
+  const p = answerP(a)
+  return (
+    !!a.id?.trim() &&
+    a.contractId === contractId &&
+    !!a.text?.trim() &&
+    Number.isFinite(a.poolYes) &&
+    a.poolYes > 0 &&
+    Number.isFinite(a.poolNo) &&
+    a.poolNo > 0 &&
+    Number.isFinite(p) &&
+    p > 0 &&
+    p < 1 &&
+    Number.isFinite(a.prob) &&
+    a.prob >= 0 &&
+    a.prob <= 1 &&
+    (!!a.resolution ||
+      floatingEqual(
+        a.prob,
+        getCpmmProbability({ YES: a.poolYes, NO: a.poolNo }, p)
+      ))
+  )
+}
+
 export function openWinners(
   markets: WinnerMarket[],
   contracts: Contract[],
@@ -128,29 +157,10 @@ export function openWinners(
     const answers = c.answers.filter(
       (a) => !a.resolution && a.resolutionTime == null
     )
-    // The picker can trade any open answer. Reject incomplete snapshots
-    // even when the affected answer is outside the three leaders.
     if (
       answers.length < 2 ||
       new Set(c.answers.map((a) => a.id)).size !== c.answers.length ||
-      answers.some((a) => {
-        const p = answerP(a)
-        return (
-          !a.id?.trim() ||
-          a.contractId !== c.id ||
-          !a.text?.trim() ||
-          !Number.isFinite(a.poolYes) ||
-          a.poolYes <= 0 ||
-          !Number.isFinite(a.poolNo) ||
-          a.poolNo <= 0 ||
-          !Number.isFinite(p) ||
-          p <= 0 ||
-          p >= 1 ||
-          !Number.isFinite(a.prob) ||
-          a.prob < 0 ||
-          a.prob > 1
-        )
-      })
+      !c.answers.every((a) => validWinnerAnswer(a, c.id))
     )
       return []
     return [
