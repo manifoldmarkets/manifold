@@ -21,6 +21,12 @@ import { bulkUpdateDataQuery, bulkUpdateQuery } from './supabase/utils'
 import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
 
 const CHUNK_SIZE = isProd() ? 400 : 10
+// The nightly run gives up after this many chunks fail: with the database in
+// trouble, each could otherwise wait out the hour-long statement limit.
+const MAX_FAILED_CHUNKS = 3
+// Positions per bets query. See getUnresolvedOrRecentlyResolvedBets.
+const POSITIONS_PER_BETS_QUERY = 500
+
 export async function updateUserMetricPeriods(
   userIds?: string[],
   customSince?: number,
@@ -126,17 +132,19 @@ export async function updateUserMetricPeriods(
   const metricsByUser: Record<string, ContractMetric[]> = {}
   const contractsById: Record<string, Contract> = {}
 
-  for (const activeUserIds of chunks) {
+  const updateChunk = async (activeUserIds: string[]) => {
     log(`Processing ${activeUserIds.length} users`)
 
     log(`Finding contracts with recent metric activity...`)
-    const contractIdsWithRecentActivity =
-      await getContractIdsWithRecentMetricActivity(
-        pg,
-        activeUserIds,
-        since,
-        perpSince
-      )
+    const recentlyActivePositions = await getPositionsWithRecentMetricActivity(
+      pg,
+      activeUserIds,
+      since,
+      perpSince
+    )
+    const contractIdsWithRecentActivity = uniq(
+      recentlyActivePositions.map((p) => p.contractId)
+    )
 
     // Load ordinary bets for contracts with recent metric activity. PERP
     // events are replayed separately below.
@@ -145,7 +153,8 @@ export async function updateUserMetricPeriods(
       pg,
       activeUserIds,
       since,
-      contractIdsWithRecentActivity
+      contractIdsWithRecentActivity,
+      recentlyActivePositions
     )
     log(
       `Loaded ${sumBy(
@@ -172,7 +181,7 @@ export async function updateUserMetricPeriods(
       ...contractIdsWithoutActivity,
     ])
 
-    if (allContractIds.length === 0) continue
+    if (allContractIds.length === 0) return
 
     const newContractIds: string[] = allContractIds.filter(
       (c) => !contractsById[c]
@@ -408,6 +417,31 @@ export async function updateUserMetricPeriods(
       })
     }
   }
+
+  const errors: unknown[] = []
+  for (const [i, activeUserIds] of chunks.entries()) {
+    try {
+      await updateChunk(activeUserIds)
+    } catch (error) {
+      // A caller that asked about specific users needs all of them.
+      if (userIds) throw error
+      // One chunk's failure used to end the nightly run, and left every user
+      // after it with old figures (29 Dec 2026).
+      errors.push(error)
+      log.warn(`Chunk ${i + 1} of ${chunks.length} failed`, { error })
+      if (errors.length >= MAX_FAILED_CHUNKS) break
+    }
+  }
+  if (errors.length > 0) {
+    // Still a failed run, so that the job's crash alert counts it.
+    const [first] = errors
+    const stopped = errors.length >= MAX_FAILED_CHUNKS ? ' (stopped early)' : ''
+    throw new Error(
+      `${errors.length} of ${chunks.length} chunks of users failed${stopped}: ${
+        first instanceof Error ? first.message : first
+      }`
+    )
+  }
   log('Finished running user metrics period update')
   return { metricsByUser, contractsById }
 }
@@ -417,34 +451,34 @@ export async function updateUserMetricPeriods(
 const metricKey = (m: Pick<ContractMetric, 'contractId' | 'answerId'>) =>
   `${m.contractId}\u0000${String(m.answerId)}`
 
-const getContractIdsWithRecentMetricActivity = async (
+type Position = { userId: string; contractId: string }
+
+const getPositionsWithRecentMetricActivity = async (
   pg: SupabaseDirectClient,
   userIds: string[],
   since: number,
   perpSince: number
 ) => {
-  const contractIds = await pg.map(
+  return await pg.map(
     `
-    select distinct contract_id
+    select distinct user_id, contract_id
     from (
-      select cb.contract_id
+      select cb.user_id, cb.contract_id
       from contract_bets cb
       where cb.user_id in ($1:list)
         and cb.created_time > $2
 
       union
 
-      select e.contract_id
+      select e.user_id, e.contract_id
       from contract_perp_events e
       where e.user_id in ($1:list)
         and e.applied_ts > $3
     ) recent_activity
     `,
     [userIds, new Date(since).toISOString(), new Date(perpSince).toISOString()],
-    (r) => r.contract_id as string
+    (r): Position => ({ userId: r.user_id, contractId: r.contract_id })
   )
-
-  return contractIds
 }
 
 const getContractMetricsWithoutRecentActivity = async (
@@ -488,11 +522,34 @@ const getUnresolvedOrRecentlyResolvedBets = async (
   pg: SupabaseDirectClient,
   userIds: string[],
   since: number,
-  contractIds: string[]
+  contractIds: string[],
+  recentlyActivePositions: Position[]
 ) => {
   if (contractIds.length === 0) {
     return {}
   }
+  const sinceIso = new Date(since).toISOString()
+
+  // Every position these users hold in these contracts. A bet's position has a
+  // stored metric; one with a recent bet is read even if its metric is missing,
+  // so that the missing metric is still logged.
+  const storedPositions = await pg.map(
+    `
+    select distinct ucm.user_id, ucm.contract_id
+    from user_contract_metrics as ucm
+    join contracts as c on ucm.contract_id = c.id
+    where
+      ucm.user_id in ($1:list)
+      and ucm.contract_id in ($3:list)
+      and (c.resolution_time is null or c.resolution_time > $2)
+    `,
+    [userIds, sinceIso, contractIds],
+    (r): Position => ({ userId: r.user_id, contractId: r.contract_id })
+  )
+  const positions = uniqBy(
+    [...storedPositions, ...recentlyActivePositions],
+    (p) => `${p.userId}\u0000${p.contractId}`
+  )
 
   // Skip rows with zero amount and zero shares: limit orders that never
   // filled. They add nothing to any metric computed from these bets
@@ -505,23 +562,41 @@ const getUnresolvedOrRecentlyResolvedBets = async (
   // bot's rows are mostly unfilled orders (1.69M of the 1.72M this query
   // loaded for one account), and converting them blocked an API read worker
   // for about a minute per call (2026-11-30).
-  const bets = await pg.map(
-    `
-    select cb.amount, cb.shares, cb.outcome, cb.loan_amount, cb.user_id, cb.answer_id, cb.contract_id, cb.created_time, cb.is_redemption
-    from contract_bets as cb
-    join contracts as c on cb.contract_id = c.id
-    left join answers as a on cb.answer_id = a.id
-    where
-      cb.user_id in ($1:list)
-      and cb.contract_id in ($3:list)
-      and (cb.amount is distinct from 0 or cb.shares is distinct from 0)
-      and (c.mechanism not in ${MULTI_CPMM_MECHANISMS_SQL} or not cb.is_redemption)
-      and (c.resolution_time is null or c.resolution_time > $2)
-      and (a is null or a.resolution_time is null or a.resolution_time > $2)
-    `,
-    [userIds, new Date(since).toISOString(), contractIds],
-    convertBet
-  )
+  //
+  // The database still has to read those rows to skip them. As one query per
+  // chunk of users, one chunk took 28 minutes on 27 Dec 2026, 35 on the 28th,
+  // and on the 29th hit the hour-long statement limit. So read a few hundred
+  // positions at a time. The lateral join with `offset 0` makes each
+  // one a lookup in contract_bets_contract_user_id; without it the planner may
+  // read a bot's whole history again for every group.
+  const bets: ReturnType<typeof convertBet>[] = []
+  for (const group of chunk(positions, POSITIONS_PER_BETS_QUERY)) {
+    const groupBets = await pg.map(
+      `
+      select b.*
+      from unnest($1::text[], $2::text[]) as p(user_id, contract_id)
+      join contracts as c on c.id = p.contract_id
+      cross join lateral (
+        select cb.amount, cb.shares, cb.outcome, cb.loan_amount, cb.user_id, cb.answer_id, cb.contract_id, cb.created_time, cb.is_redemption
+        from contract_bets as cb
+        where
+          cb.contract_id = p.contract_id
+          and cb.user_id = p.user_id
+          and (cb.amount is distinct from 0 or cb.shares is distinct from 0)
+          and (c.mechanism not in ${MULTI_CPMM_MECHANISMS_SQL} or not cb.is_redemption)
+        offset 0
+      ) as b
+      left join answers as a on b.answer_id = a.id
+      where
+        (c.resolution_time is null or c.resolution_time > $3)
+        and (a is null or a.resolution_time is null or a.resolution_time > $3)
+      `,
+      [group.map((p) => p.userId), group.map((p) => p.contractId), sinceIso],
+      convertBet
+    )
+    // Not push(...groupBets): a large group would overflow the call stack.
+    for (const bet of groupBets) bets.push(bet)
+  }
 
   return groupBy(
     sortBy(bets, (b) => b.createdTime),
