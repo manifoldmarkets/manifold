@@ -7,7 +7,15 @@ import {
 import clsx from 'clsx'
 import { Contract, contractPath, isMultiCpmm } from 'common/contract'
 import { formatPercent } from 'common/util/format'
-import { useState } from 'react'
+import {
+  createContext,
+  ReactNode,
+  useContext,
+  useEffect,
+  useState,
+} from 'react'
+import { ENV } from 'common/envs/constants'
+import { auth } from 'web/lib/firebase/users'
 import toast, { Toaster } from 'react-hot-toast'
 import { AuthContext } from '../auth-context'
 import { BetDialog, MultiBetDialog } from '../bet/bet-dialog'
@@ -125,6 +133,30 @@ export function MarketMenu({
   )
 }
 
+const NativeTickets = createContext(false)
+
+// Native order-book reads use the build's API and Firebase singleton, even
+// inside a React auth provider. Never mix a DEV book with public prices.
+export function PreviewTickets({
+  source,
+  children,
+}: {
+  source: Source
+  children: ReactNode
+}) {
+  const [anonymous, setAnonymous] = useState(false)
+  useEffect(() => auth.onAuthStateChanged((user) => setAnonymous(!user)), [])
+  const matches =
+    source === (ENV === 'DEV' ? 'dev' : 'public') ||
+    (process.env.NODE_ENV === 'development' &&
+      process.env.NEXT_PUBLIC_LOCAL_ONLY === 'true')
+  return (
+    <NativeTickets.Provider value={matches && anonymous}>
+      {children}
+    </NativeTickets.Provider>
+  )
+}
+
 const sides = ['Yes', 'No'] as const
 export function BetControl({
   m,
@@ -133,28 +165,42 @@ export function BetControl({
   style = 'row',
 }: Pick<Props, 'm' | 'now' | 'source'> & { style?: 'row' | 'card' | 'hero' }) {
   const [ticket, setTicket] = useState<{ side?: Side }>()
+  const native = useContext(NativeTickets)
   if (statusOf(m, now) !== 'Open') return null
   const binary = quote(m, now)
   const poll = m.outcomeType === 'POLL'
-  const multi = isMultiCpmm(m) && !!m.answers?.length
+  const multi =
+    m.outcomeType === 'MULTIPLE_CHOICE' && isMultiCpmm(m) && !!m.answers?.length
+  const supported = multi || poll || (m.outcomeType === 'BINARY' && binary)
   const button =
     'border-primary-300 text-primary-700 hover:bg-primary-50 inline-flex h-7 min-w-[42px] shrink-0 items-center justify-center rounded-md border px-1.5 text-xs font-semibold'
+  // NumericBetPanel can submit without checking the viewer. Leave these
+  // specialized tickets on the market page, outside the read-only demo.
   if (
+    (supported && !native) ||
     m.mechanism === 'perp' ||
+    m.outcomeType === 'NUMBER' ||
     m.outcomeType === 'MULTI_NUMERIC' ||
     m.outcomeType === 'DATE'
   )
     return (
       <a
         className={button}
+        aria-label={
+          'Open ' +
+          m.question +
+          ' on ' +
+          (source === 'dev' ? 'DEV' : 'Manifold') +
+          ' in a new tab'
+        }
         target="_blank"
         rel="noopener noreferrer"
         href={marketUrl(m, source)}
       >
-        {m.mechanism === 'perp' ? 'Trade' : 'Bet'}
+        {m.mechanism === 'perp' ? 'Trade' : poll ? 'Vote' : 'Bet'}
       </a>
     )
-  if (!multi && !poll && !(m.outcomeType === 'BINARY' && binary)) return null
+  if (!supported) return null
   const action = poll ? 'Vote' : 'Bet'
   const hero = style === 'hero'
   return (
@@ -296,9 +342,7 @@ function PreviewDialog({
               <PollPanel contract={m} />
             </div>
           </Modal>
-        ) : (m.outcomeType === 'MULTIPLE_CHOICE' ||
-            m.outcomeType === 'NUMBER') &&
-          isMultiCpmm(m) ? (
+        ) : m.outcomeType === 'MULTIPLE_CHOICE' && isMultiCpmm(m) ? (
           <MultiBetDialog {...dialog} contract={m} />
         ) : null}
       </div>

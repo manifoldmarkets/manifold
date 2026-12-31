@@ -56,6 +56,10 @@ export function publicMarket(m: Contract) {
   return (
     !!m &&
     validId(m.id) &&
+    // PollPanel compares user?.id to creatorId before revealing tallies.
+    // A missing creator must never match an anonymous preview viewer.
+    (m.outcomeType !== 'POLL' ||
+      (validId(m.creatorId) && Array.isArray(m.options))) &&
     m.visibility === 'public' &&
     !m.deleted &&
     m.token === 'MANA' &&

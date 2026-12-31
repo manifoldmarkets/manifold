@@ -25,6 +25,7 @@ import { Creator } from 'web/components/new-discovery/browse-market'
 import {
   BetControl,
   MarketMenu,
+  PreviewTickets,
   marketUrl,
 } from 'web/components/new-discovery/market-actions'
 import {
@@ -80,7 +81,9 @@ export default function Classic(props: Props) {
   return (
     <QueryClientProvider client={client}>
       <AuthContext.Provider value={null}>
-        <ClassicFeed {...props} />
+        <PreviewTickets source={props.source}>
+          <ClassicFeed {...props} />
+        </PreviewTickets>
       </AuthContext.Provider>
     </QueryClientProvider>
   )

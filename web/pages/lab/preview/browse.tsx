@@ -37,6 +37,7 @@ import {
   BrowseSearch,
   usePreviewSearch,
 } from 'web/components/new-discovery/browse-search'
+import { PreviewTickets } from 'web/components/new-discovery/market-actions'
 import { CompactMarket } from 'web/components/new-discovery/browse-market'
 import {
   BrowseRequest,
@@ -85,7 +86,9 @@ export default function Preview(props: Props) {
   )
   return (
     <QueryClientProvider client={client}>
-      <Browse key={props.source + props.member} {...props} />
+      <PreviewTickets source={props.source}>
+        <Browse key={props.source + props.member} {...props} />
+      </PreviewTickets>
     </QueryClientProvider>
   )
 }

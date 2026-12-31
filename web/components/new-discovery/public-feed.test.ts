@@ -75,6 +75,8 @@ test('private, malformed and excluded rows never become visible, including in sa
   assert.ok(publicMarket(row))
   for (const fields of [
     { visibility: 'unlisted' },
+    { outcomeType: 'POLL', options: [] },
+    { outcomeType: 'POLL', creatorId: 'creator' },
     { visibility: 'private' },
     { deleted: true },
     { token: 'CASH' },
