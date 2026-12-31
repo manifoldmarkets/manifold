@@ -155,13 +155,31 @@ describe('chart points without redemptions', () => {
   test('are the same sample however they are read, when trades share a time', async () => {
     const options = { contractId: 'tied', limit: 2 }
     const answers = async () => (await points(options)).map((r) => r.answer_id)
-    await db.exec('set enable_indexscan = off; set enable_indexonlyscan = off;')
-    await db.exec('set enable_bitmapscan = off;')
-    const fromTable = await answers()
-    await db.exec('reset enable_indexscan; reset enable_indexonlyscan;')
-    await db.exec('set enable_seqscan = off;')
-    const fromIndex = await answers()
-    await db.exec('reset enable_bitmapscan; reset enable_seqscan;')
+    // Set outright: PGlite starts with sequential scans off.
+    const read = async (from: 'table' | 'index') => {
+      const [table, index] = from === 'table' ? ['on', 'off'] : ['off', 'on']
+      await db.exec(`
+        set enable_seqscan = ${table};
+        set enable_bitmapscan = off;
+        set enable_indexscan = ${index};
+        set enable_indexonlyscan = ${index};
+      `)
+      try {
+        expect(await plan(pointsSql(options))).toContain(
+          from === 'table' ? 'Seq Scan' : 'Index Only Scan'
+        )
+        return await answers()
+      } finally {
+        await db.exec(`
+          reset enable_seqscan;
+          reset enable_bitmapscan;
+          reset enable_indexscan;
+          reset enable_indexonlyscan;
+        `)
+      }
+    }
+    const fromTable = await read('table')
+    const fromIndex = await read('index')
     expect(fromTable).toEqual(['answer-1', 'answer-2'])
     expect(fromIndex).toEqual(fromTable)
   })
@@ -201,6 +219,7 @@ describe('points for anything but one market are still sampled by id', () => {
   const single: APIParams<'bets'> = { contractId: 'm', limit: 1 }
   const others: [string, APIParams<'bets'>][] = [
     ['every market', { limit: 1 }],
+    ['every market, by an empty id', { contractId: '', limit: 1 }],
     ['several markets', { contractId: ['m', 'n'], limit: 1 }],
     ['one trader', { ...single, userId: 'user' }],
     ['a least amount', { ...single, minAmount: 1 }],

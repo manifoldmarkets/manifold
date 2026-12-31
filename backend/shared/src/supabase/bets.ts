@@ -63,7 +63,9 @@ export const getBetsWithFilterSql = (options: APIParams<'bets'>) => {
   const isIndexedChart =
     !!points &&
     !!filterRedemptions &&
-    typeof contractId === 'string' &&
+    // An empty id is no market: see the first condition below.
+    !!contractId &&
+    !Array.isArray(contractId) &&
     !userId &&
     !kinds &&
     !commentRepliesOnly &&
