@@ -97,6 +97,15 @@ beforeAll(async () => {
       n % 4 = 0, case when n = 5 then 0 else 1 end, 0, 0.5, 0.5 + n / 1000.0
     from generate_series(1, 40) n;
 
+    -- One order on four answers: four trades at the same time.
+    insert into contract_bets
+      (bet_id, contract_id, answer_id, created_time, is_redemption, shares, loan_amount, prob_before, prob_after)
+    select md5('tied' || n), 'tied', 'answer-' || n, to_timestamp(${
+      START / 1000
+    }),
+      false, 1, 0, 0.5, 0.5 + n / 100.0
+    from generate_series(4, 1, -1) n;
+
     analyze contract_bets;
   `)
   // Marks the pages all-visible, as autovacuum does on prod.
@@ -143,6 +152,20 @@ describe('chart points without redemptions', () => {
     expect(await points(options)).toEqual(await points(options))
   })
 
+  test('are the same sample however they are read, when trades share a time', async () => {
+    const options = { contractId: 'tied', limit: 2 }
+    const answers = async () => (await points(options)).map((r) => r.answer_id)
+    await db.exec('set enable_indexscan = off; set enable_indexonlyscan = off;')
+    await db.exec('set enable_bitmapscan = off;')
+    const fromTable = await answers()
+    await db.exec('reset enable_indexscan; reset enable_indexonlyscan;')
+    await db.exec('set enable_seqscan = off;')
+    const fromIndex = await answers()
+    await db.exec('reset enable_bitmapscan; reset enable_seqscan;')
+    expect(fromTable).toEqual(['answer-1', 'answer-2'])
+    expect(fromIndex).toEqual(fromTable)
+  })
+
   test('keep to the window', async () => {
     const rows = await points({
       contractId: 'big',
@@ -169,6 +192,32 @@ describe('chart points without redemptions', () => {
     } finally {
       await db.exec('reset enable_seqscan; reset enable_bitmapscan;')
     }
+  })
+})
+
+// These need more than the index holds. Sampled by time they would have to read
+// every row that matches, where by id a small request can stop early.
+describe('points for anything but one market are still sampled by id', () => {
+  const single: APIParams<'bets'> = { contractId: 'm', limit: 1 }
+  const others: [string, APIParams<'bets'>][] = [
+    ['every market', { limit: 1 }],
+    ['several markets', { contractId: ['m', 'n'], limit: 1 }],
+    ['one trader', { ...single, userId: 'user' }],
+    ['a least amount', { ...single, minAmount: 1 }],
+    ['no minimum, spelled out', { ...single, minAmount: 0 }],
+    ['no API trades', { ...single, excludeApi: true }],
+    ['open limit orders', { ...single, kinds: 'open-limit' }],
+    ['comment replies', { ...single, commentRepliesOnly: true }],
+  ]
+  test.each(others)('%s', (_, options) => {
+    const sql = pointsSql(options)
+    expect(sql).toContain('order by contract_bets.bet_id\n')
+    expect(sql).toContain('shares != 0')
+    expect(sql).not.toContain('hashint8')
+  })
+
+  test('but one market is not', () => {
+    expect(pointsSql(single)).toContain('hashint8')
   })
 })
 
