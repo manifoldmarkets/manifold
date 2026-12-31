@@ -61,7 +61,7 @@ export const register: APIHandler<'register-gidx'> = async (
     ...getGIDXStandardParams(),
     ...props,
   }
-  log('Registration request:', body)
+  log('Registration request:', { userId: auth.uid })
   const res = await fetch(ENDPOINT, {
     method: 'POST',
     headers: {
@@ -77,7 +77,6 @@ export const register: APIHandler<'register-gidx'> = async (
     throw new APIError(404, 'User not found')
   }
   const data = (await res.json()) as GIDXRegistrationResponse
-  log('Registration response:', data)
   const {
     ReasonCodes,
     FraudConfidenceScore,
@@ -85,6 +84,14 @@ export const register: APIHandler<'register-gidx'> = async (
     ResponseCode,
     ResponseMessage,
   } = data
+  log('Registration response:', {
+    userId: auth.uid,
+    ReasonCodes,
+    FraudConfidenceScore,
+    IdentityConfidenceScore,
+    ResponseCode,
+    ResponseMessage,
+  })
   throwIfIPNotWhitelisted(ResponseCode, ResponseMessage)
   const { status, message, idVerified } = await verifyReasonCodes(
     { user, privateUser },
