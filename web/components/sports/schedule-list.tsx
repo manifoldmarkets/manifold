@@ -434,12 +434,18 @@ export function GameFeed(props: {
     !spotlight &&
     !hasFilters &&
     view === 'cards' &&
-    !belowFeatured &&
     props.seasonScope
-  // Keep the same parent and sibling slot when polling switches between
-  // upcoming games, a refresh skeleton and the off-season board.
+  // Keep the same parent and sibling slot across refreshes. The first or
+  // last F1 title should only switch the winner card, never remount a race
+  // session with an open driver ticket elsewhere on the board.
   const withMarkets = (board: ReactNode) =>
-    season ? <SeasonMarkets {...season}>{board}</SeasonMarkets> : board
+    season ? (
+      <SeasonMarkets {...season} enabled={!belowFeatured}>
+        {board}
+      </SeasonMarkets>
+    ) : (
+      board
+    )
   const withSeason = (children: ReactNode) =>
     season ? (
       <SeasonFeature
@@ -447,7 +453,7 @@ export function GameFeed(props: {
         {...season}
         games={active}
         featuredId={featured?.id}
-        wide={wideSchedule && !fullRaceHero}
+        wide={wideSchedule && !fullRaceHero && !belowFeatured}
       >
         {children}
       </SeasonFeature>

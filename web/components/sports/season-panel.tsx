@@ -43,8 +43,7 @@ import { FixtureTime } from './sports-spotlight'
 // between the feature and a list can unmount a row with an open trade ticket.
 export const HiddenWinnerIds = createContext<ReadonlySet<string>>(new Set())
 
-function useWinner(sport: string, league?: BdlLeagueKey) {
-  const markets = winnerMarkets(sport, league)
+function useWinner(markets: ReturnType<typeof winnerMarkets>) {
   const key = markets.map((m) => m.id).join(',')
   const hides = useHidesBlocked()
   const visible = useIsPageVisible()
@@ -54,7 +53,13 @@ function useWinner(sport: string, league?: BdlLeagueKey) {
   // Recheck on return and periodically for missed updates. Keep any newer
   // socket state received during a read, including a queued title resolving.
   useEffect(() => {
-    if (!key || !visible) return
+    if (!key) {
+      // When the official title takes over, discard the old quotes. A
+      // returning community card must wait for a fresh read.
+      setContracts(undefined)
+      return
+    }
+    if (!visible) return
     const ids = key.split(',')
     let controller: AbortController | undefined
     let timer: ReturnType<typeof setTimeout>
@@ -153,10 +158,13 @@ const SeasonContext = createContext<{
 export function SeasonMarkets(props: {
   sport: string
   league?: BdlLeagueKey
+  enabled: boolean
   children: ReactNode
 }) {
-  const { sport, league, children } = props
-  const { winners, subscriptions, excluded, loading } = useWinner(sport, league)
+  const { sport, league, enabled, children } = props
+  const { winners, subscriptions, excluded, loading } = useWinner(
+    enabled ? winnerMarkets(sport, league) : []
+  )
   useExpiry(Math.min(...winners.map((w) => w.contract.closeTime ?? Infinity)))
   const contract = winners[0]?.contract
   const [ticket, setTicket] = useState<{
