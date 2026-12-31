@@ -45,6 +45,7 @@ jest.mock('common/supabase/contract-metrics', () => ({
 
 import { sendBulkEmails } from './emails'
 import { sendTemplateEmail, sendTextEmail } from './send-email'
+import { getUnsubscribeUrl } from './unsubscribe-links'
 import { log } from './utils'
 import { sendPortfolioUpdateEmailsToAllUsers } from './weekly-portfolio-emails'
 
@@ -66,6 +67,27 @@ it('a template email logs its template and the id Mailgun gave it', async () => 
     mailgunId: 'mailgun-1',
   })
   expect(logged()).not.toMatch(/ada/i)
+})
+
+it('a template email with a signed link offers one-click unsubscribe', async () => {
+  process.env.UNSUBSCRIBE_SIGNING_KEY = 'test-signing-key'
+  const unsubscribeUrl = getUnsubscribeUrl('ada', 'trending_markets')
+  delete process.env.UNSUBSCRIBE_SIGNING_KEY
+  const send = async (url: string) => {
+    mockSend.mockClear()
+    await sendTemplateEmail('ada@example.com', 'Hi', 'template', {
+      unsubscribeUrl: url,
+    })
+    return mockSend.mock.calls[0][0]
+  }
+  expect(await send(unsubscribeUrl)).toMatchObject({
+    'h:List-Unsubscribe': `<${unsubscribeUrl}>`,
+    'h:List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+  })
+  // Market close emails have no link, and an unsigned one is a settings page.
+  for (const url of ['', getUnsubscribeUrl('ada', 'trending_markets')]) {
+    expect(await send(url)).not.toHaveProperty('h:List-Unsubscribe')
+  }
 })
 
 it('a text email logs its subject and the id Mailgun gave it', async () => {

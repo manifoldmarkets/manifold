@@ -27,8 +27,11 @@ import {
   notification_reason_types,
   NotificationReason,
 } from 'common/notification'
-import { chunk, Dictionary, mapValues } from 'lodash'
-import { getEmailNotificationDestinations } from 'shared/unsubscribe-links'
+import { chunk, Dictionary, forEach, isEmpty, mapValues } from 'lodash'
+import {
+  getEmailNotificationDestinations,
+  getOneClickUnsubscribeHeaders,
+} from 'shared/unsubscribe-links'
 import { buildOgUrl } from 'common/util/og'
 import { removeUndefinedProps } from 'common/util/object'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
@@ -289,6 +292,17 @@ export const sendBulkEmails = async (
         )
       )
     )
+    // One set of headers serves the whole batch, and Mailgun fills in each
+    // person's own link. Every link has to be signed for that to be safe.
+    const headers = chunk.map(([_, details]) =>
+      getOneClickUnsubscribeHeaders(
+        details.unsubscribeUrl,
+        '%recipient.unsubscribeUrl%'
+      )
+    )
+    if (headers.every((h) => !isEmpty(h))) {
+      forEach(headers[0], (value, header) => data.append(header, value))
+    }
 
     try {
       const response = await fetch(url, {

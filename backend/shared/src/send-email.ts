@@ -1,5 +1,6 @@
 import * as mailgun from 'mailgun-js'
 import { tryOrLogError } from 'shared/helpers/try-or-log-error'
+import { getOneClickUnsubscribeHeaders } from './unsubscribe-links'
 import { log } from './utils'
 
 const initMailgun = () => {
@@ -42,6 +43,7 @@ export const sendTemplateEmail = async (
   options?: Partial<mailgun.messages.SendTemplateData>
 ) => {
   const data: mailgun.messages.SendTemplateData = {
+    ...getOneClickUnsubscribeHeaders(templateData.unsubscribeUrl),
     ...options,
     from: options?.from ?? 'Manifold <info@manifold.markets>',
     to,
