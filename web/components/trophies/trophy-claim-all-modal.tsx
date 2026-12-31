@@ -39,12 +39,13 @@ export function TrophyClaimAllButton(
     <>
       <Button
         size="xs"
-        color="indigo-outline"
         aria-haspopup="dialog"
         disabled={!!claimingId}
         onClick={() => setOpen(true)}
       >
-        {claimingId === 'all' ? 'Claiming…' : 'Claim all'}
+        {claimingId === 'all'
+          ? 'Claiming…'
+          : `Claim all (${review.ready.length})`}
       </Button>
       {open && (
         <TrophyClaimAllModal
@@ -169,30 +170,22 @@ export function TrophyClaimAllModal(
           )}
           {status && prizeAccount?.grantsError && <RetryMembershipPreview />}
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Button
-            className="gap-1.5 font-semibold sm:flex-1"
-            onClick={() => onExplore(ready[0])}
-          >
-            <SparklesIcon className="h-4 w-4" />
-            Claim individually
-          </Button>
-          <Button
-            color="indigo-outline"
-            className="sm:flex-1"
-            disabled={!!status}
-            onClick={() =>
-              onConfirm(
-                targets.map(({ definition, milestone }) => ({
-                  trophyId: definition.id,
-                  milestoneId: milestone.id,
-                }))
-              )
-            }
-          >
-            Confirm claim all
-          </Button>
-        </div>
+        <Button
+          className="w-48 max-w-full gap-1.5 self-center font-semibold"
+          size="lg"
+          disabled={!!status}
+          onClick={() =>
+            onConfirm(
+              targets.map(({ definition, milestone }) => ({
+                trophyId: definition.id,
+                milestoneId: milestone.id,
+              }))
+            )
+          }
+        >
+          <SparklesIcon className="h-5 w-5" />
+          Claim all
+        </Button>
       </div>
     </Modal>
   )

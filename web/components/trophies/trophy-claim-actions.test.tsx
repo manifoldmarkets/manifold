@@ -48,6 +48,9 @@ const { NativeContext } =
 const { TrophyClaimAllModal } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./trophy-claim-all-modal') as typeof import('./trophy-claim-all-modal')
+const { TrophyReadySection } =
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('./trophy-ready-section') as typeof import('./trophy-ready-section')
 const { TrophyClaimModal } =
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   require('./trophy-claim-modal') as typeof import('./trophy-claim-modal')
@@ -256,7 +259,7 @@ test('full standing keeps the green reward chip', () => {
   assert.doesNotMatch(html, /No reward|Trophy rewards are paused/)
 })
 
-test('the ready count links to the next Claim across trophies and tiers', (t) => {
+test('the ready section includes every category and the count still links to the next card', (t) => {
   const trophies: userTrophies.UserTrophies = {
     claims: [],
     starter: EMPTY_STARTER_STATS,
@@ -284,24 +287,41 @@ test('the ready count links to the next Claim across trophies and tiers', (t) =>
     assert.equal(Number(target[2]), count)
     assert.equal(target[1], `trophy-card-${id}`)
     assert.ok(html.includes(`id="${target[1]}"`))
-    assert.equal(
-      /<button[^>]*aria-haspopup="dialog"[^>]*>Claim all<\/button>/.test(html),
-      count > 1
-    )
-    assert.ok(!/Ready to claim|Next trophy|Confirm claim all/.test(html))
+    const section = html.match(
+      /<section aria-label="Ready to claim".*?<\/section>/
+    )?.[0]
+    assert.ok(section)
+    assert.ok(html.indexOf(section) < html.indexOf('trophies earned'))
+    assert.equal(section.includes(`>Claim all (${count})</button>`), count > 1)
+    assert.equal(html.match(/>Claim all/g)?.length ?? 0, count > 1 ? 1 : 0)
+    assert.ok(!/Next trophy|Total rewards/.test(html))
+    return section
   }
 
-  checkClaim(4, 'total-trades')
+  const mixed = checkClaim(4, 'total-trades')
+  assert.match(mixed, /aria-label="Claim Newcomer"/)
+  assert.match(mixed, /aria-label="Claim Dabbler"/)
+  assert.match(mixed, /Claims 2 tiers/)
+  assert.match(mixed, /aria-label="Claim Close Call"/)
+  assert.equal(mixed.match(/<li /g)?.length, 3)
   trophies.claims.push({
     trophyId: 'account-age',
     milestoneId: 'newcomer',
     claimedTime: 1,
   })
+  trophies.starter = { ...EMPTY_STARTER_STATS, starterTrades: 3 }
+  const withStarter = checkClaim(5, 'starter-trades')
+  assert.match(withStarter, /aria-label="Claim First Trade"/)
+  assert.match(withStarter, /aria-label="Claim Hat Trick"/)
+  assert.match(withStarter, /aria-label="Claim Dabbler"/)
+  assert.ok(/>Getting started<.*>Trading</.test(render()))
+  trophies.starter = EMPTY_STARTER_STATS
   checkClaim(3, 'total-trades')
+  assert.ok(/>Prestige<.*>Getting started</.test(render()))
   trophies.starter = null
   assert.doesNotMatch(
     render(false),
-    /ready to claim|aria-label="Claim |Claim all/
+    /[Rr]eady to claim|aria-label="Claim |Claim all/
   )
   checkClaim(3, 'total-trades')
   for (const milestoneId of ['rookie', 'dabbler']) {
@@ -311,13 +331,29 @@ test('the ready count links to the next Claim across trophies and tiers', (t) =>
       claimedTime: 2,
     })
   }
-  checkClaim(1, 'streak-saves')
+  assert.match(checkClaim(1, 'streak-saves'), /aria-label="Claim Close Call"/)
   trophies.claims.push({
     trophyId: 'streak-saves',
     milestoneId: 'close-call',
     claimedTime: 3,
   })
-  assert.doesNotMatch(render(), /ready to claim|aria-label="Claim |Claim all/)
+  assert.doesNotMatch(
+    render(),
+    /[Rr]eady to claim|aria-label="Claim |Claim all/
+  )
+  trophies.starter = EMPTY_STARTER_STATS
+  trophies.claims.push(
+    ...ONBOARDING_MILESTONES.filter(
+      ({ definition }) => definition.category === 'starter'
+    ).map(({ definition, milestone }) => ({
+      trophyId: definition.id,
+      milestoneId: milestone.id,
+      claimedTime: 4,
+    }))
+  )
+  const complete = render()
+  assert.ok(!/[Rr]eady to claim|Next trophy|Claim all/.test(complete))
+  assert.ok(/>Prestige<.*>Getting started</.test(complete))
 })
 
 test('Claim all sends only the highest ready tier per trophy and keeps successful payouts after a failure', async () => {
@@ -395,8 +431,9 @@ test('the review lists every tier, including when rewards are paused', () => {
   assert.match(review, /5 days/)
   assert.match(review, /Total rewards/)
   assert.match(review, /Trophy rewards are paused on your account\./)
-  assert.match(review, /Claim individually/)
-  assert.match(review, /Confirm claim all/)
+  assert.doesNotMatch(review, /Claim individually|Confirm claim all/)
+  assert.match(review, /Claim all<\/button>/)
+  assert.equal(review.split('</ul>')[1].match(/<button/g)?.length, 1)
   assert.doesNotMatch(review, / disabled=""/)
 })
 
@@ -533,11 +570,35 @@ for (const [state, prizeAccount, message] of [
     check(card(3), true)
     check(card(5, true), true)
     check(card(2), false)
+    const ready = getClaimableMilestones(
+      { ...EMPTY_STARTER_STATS, starterDays: 5 },
+      [{ trophyId: 'account-age', milestoneId: 'newcomer', claimedTime: 1 }]
+    )
+    const section = renderToStaticMarkup(
+      <TrophyReadySection
+        ready={ready}
+        rewarded={[]}
+        prizeAccount={prizeAccount}
+        claimingId={null}
+        onClaim={() => undefined}
+        onExplore={() => undefined}
+        onConfirm={() => undefined}
+      />
+    )
+    assert.match(section, /Claim all \(3\)/)
+    for (const name of ['Back Again', 'Five Days']) {
+      const row = section
+        .split('<li ')
+        .find((s) => s.includes(`aria-label="Claim ${name}"`))
+      assert.ok(row)
+      check(row, name === 'Five Days')
+    }
     const review = renderReview(prizeAccount)
     assert.match(review, message)
-    const confirm = review.match(
-      /<button[^>]*>Confirm claim all<\/button>/
-    )?.[0]
+    const confirm = review
+      .split('</ul>')[1]
+      .match(/<button[^>]*>/g)
+      ?.at(-1)
     assert.ok(confirm)
     assert.equal(confirm.includes(' disabled=""'), state !== 'ready')
     assert.equal(review.includes('>Try again</button>'), state === 'failed')
