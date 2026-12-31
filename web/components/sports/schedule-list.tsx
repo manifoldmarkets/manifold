@@ -435,12 +435,14 @@ export function GameFeed(props: {
     !hasFilters &&
     view === 'cards' &&
     props.seasonScope
-  // Keep the same parent and sibling slot across refreshes. The first or
-  // last F1 title should only switch the winner card, never remount a race
-  // session with an open driver ticket elsewhere on the board.
+  // Only the route owns this wrapper. Filters, layout changes and F1 title
+  // updates can hide the winner without remounting unrelated rows.
   const withMarkets = (board: ReactNode) =>
-    season ? (
-      <SeasonMarkets {...season} enabled={!belowFeatured}>
+    props.seasonScope ? (
+      <SeasonMarkets
+        {...props.seasonScope}
+        enabled={!!season && !belowFeatured}
+      >
         {board}
       </SeasonMarkets>
     ) : (
@@ -484,20 +486,22 @@ export function GameFeed(props: {
     return (
       <>
         {(normalized || keepTools) && slotTools}
-        {normalized ? (
-          <Col className="gap-3">
-            {inlineTools}
-            {searchScope && (
-              <SearchAllMarkets
-                query={query}
-                sport={searchScope}
-                className="px-1"
-              />
-            )}
-            {empty}
-          </Col>
-        ) : (
-          withMarkets(withSeason(empty))
+        {withMarkets(
+          normalized ? (
+            <Col className="gap-3">
+              {inlineTools}
+              {searchScope && (
+                <SearchAllMarkets
+                  query={query}
+                  sport={searchScope}
+                  className="px-1"
+                />
+              )}
+              {empty}
+            </Col>
+          ) : (
+            withSeason(empty)
+          )
         )}
       </>
     )

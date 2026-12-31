@@ -166,24 +166,28 @@ export function SeasonMarkets(props: {
     enabled ? winnerMarkets(sport, league) : []
   )
   useExpiry(Math.min(...winners.map((w) => w.contract.closeTime ?? Infinity)))
-  const contract = winners[0]?.contract
+  const featured = winners[0]?.contract
   const [ticket, setTicket] = useState<{
     contractId: string
     choice: WinnerChoice
   }>()
   const open = (choice: WinnerChoice) => {
-    if (contract?.closeTime != null && contract.closeTime > Date.now())
-      setTicket({ contractId: contract.id, choice })
+    if (featured?.closeTime != null && featured.closeTime > Date.now())
+      setTicket({ contractId: featured.id, choice })
   }
+  // A higher-priority tournament can return on the next poll. Keep the
+  // user's original selection while its own market is still tradable.
+  const contract =
+    ticket && winners.find((w) => w.contract.id === ticket.contractId)?.contract
   useEffect(() => {
-    if (ticket && ticket.contractId !== contract?.id) setTicket(undefined)
-  }, [ticket, contract?.id])
+    if (ticket && !contract) setTicket(undefined)
+  }, [ticket, contract])
 
   return (
     <SeasonContext.Provider value={{ winners, excluded, loading, open }}>
       {children}
       {subscriptions}
-      {contract && ticket?.contractId === contract.id && (
+      {contract && ticket && (
         <MultiChoiceTradeDialog
           key={contract.id}
           contract={contract}
