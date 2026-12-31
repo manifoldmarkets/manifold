@@ -115,11 +115,11 @@ export const getBetsWithFilterSql = (options: APIParams<'bets'>) => {
 
     filterRedemptions && where('is_redemption = false'),
 
-    // With redemptions filtered out above, every row left passes this, and a
-    // count that has to check it reads each row from the table when the index
-    // alone would do. Other queries keep it, so their plans don't change.
+    // With redemptions filtered out above, every row left passes this. A count
+    // or a chart that has to check it reads each row from the table when the
+    // index alone would do. Other queries keep it, so their plans don't change.
     !includeZeroShareRedemptions &&
-      !(count && filterRedemptions) &&
+      !((count || points) && filterRedemptions) &&
       where(`(shares != 0 or is_redemption = false or loan_amount != 0)`),
 
     excludeApi &&
@@ -150,10 +150,20 @@ export const getBetsWithFilterSql = (options: APIParams<'bets'>) => {
       )
     : select('contract_bets.*')
 
+  // A limited points query returns a random sample from across the whole
+  // history; callers sort it by createdTime later.
   const ordering = points
-    ? // Intentionally order by random bet_id so limited points queries
-      // sample across the full history; callers sort by createdTime later.
-      orderBy('contract_bets.bet_id')
+    ? filterRedemptions
+      ? // A hash of the trade's time is as random as its id, and it is in the
+        // index contract_bets_historical_probs_non_redemption along with
+        // everything else a chart needs. Sampling by bet_id, which is not,
+        // fetched every one of the market's trades from the table: over a
+        // minute on a big market, so its chart never loaded.
+        orderBy(
+          'hashint8((extract(epoch from contract_bets.created_time) * 1000000)::bigint)'
+        )
+      : // That index leaves redemptions out, so these read the table anyway.
+        orderBy('contract_bets.bet_id')
     : orderBy(
         `contract_bets.created_time ${order ? order.toLowerCase() : 'desc'}`
       )
