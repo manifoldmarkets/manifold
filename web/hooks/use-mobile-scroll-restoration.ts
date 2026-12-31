@@ -1,7 +1,12 @@
 import { debounce } from 'lodash'
 import { useRouter } from 'next/router'
 import { useEffect, useRef } from 'react'
+import { getPageBox, scrollOpenedPages } from './use-back-keeps-place'
 import { useIsMobile } from './use-is-mobile'
+
+// Android uses native scroll
+const isIOS = () =>
+  /iPad|iPhone|iPod/.test(navigator.userAgent) && !(window as any).MSStream
 
 /**
  * Handles scroll restoration for the page-scroll-container on mobile.
@@ -11,106 +16,59 @@ import { useIsMobile } from './use-is-mobile'
 export function useMobileScrollRestoration() {
   const router = useRouter()
   const scrollPositions = useRef<Record<string, number>>({})
-  const isRestoringRef = useRef(false)
   const isMobile = useIsMobile()
 
   useEffect(() => {
-    // Only run on iOS mobile (Android uses native scroll)
-    if (!isMobile) return
+    if (!isMobile || !isIOS()) return
 
-    const isIOS =
-      /iPad|iPhone|iPod/.test(navigator.userAgent) && !(window as any).MSStream
-    if (!isIOS) return
+    return scrollOpenedPages(
+      getPageBox,
+      (url) => scrollPositions.current[url] ?? 0
+    )
+  }, [isMobile])
+
+  useEffect(() => {
+    if (!isMobile || !isIOS()) return
 
     // Continuously save scroll position as user scrolls
     const saveScrollPosition = () => {
-      const scrollContainer = document.querySelector(
-        '.page-scroll-container'
-      ) as HTMLElement
-      if (scrollContainer && !isRestoringRef.current) {
+      const scrollContainer = getPageBox()
+      if (scrollContainer) {
         scrollPositions.current[router.asPath] = scrollContainer.scrollTop
       }
     }
 
     const debouncedSaveScroll = debounce(saveScrollPosition, 100)
 
-    const handleRouteChangeStart = () => {
-      // Save current scroll position one last time before navigating
-      saveScrollPosition()
+    // Prevent Next.js from scrolling window while a page opens
+    const preventNextJsScroll = () => {
+      if (window.scrollY !== 0) {
+        window.scrollTo(0, 0)
+      }
     }
-
     const handleRouteChangeComplete = (url: string) => {
-      // Don't restore scroll if there's a hash in the URL - we want to scroll to that element
-      if (url.includes('#')) {
-        return
-      }
-
-      // Restore scroll position for the new route
-      isRestoringRef.current = true
-
-      const savedPosition = scrollPositions.current[url]
-
-      // Prevent Next.js from scrolling window during restoration
-      const preventNextJsScroll = () => {
-        if (window.scrollY !== 0) {
-          window.scrollTo(0, 0)
-        }
-      }
-
+      if (url.includes('#')) return
       window.addEventListener('scroll', preventNextJsScroll)
-
-      // Wait for the scroll container to be ready with retry mechanism
-      const attemptScrollRestore = (retries = 0, maxRetries = 20) => {
-        const scrollContainer = document.querySelector(
-          '.page-scroll-container'
-        ) as HTMLElement
-
-        if (scrollContainer) {
-          // Restore immediately, then use RAF to ensure it sticks
-          scrollContainer.scrollTop = savedPosition || 0
-
-          requestAnimationFrame(() => {
-            scrollContainer.scrollTop = savedPosition || 0
-            // Stop preventing window scroll after a short delay
-            setTimeout(() => {
-              window.removeEventListener('scroll', preventNextJsScroll)
-              isRestoringRef.current = false
-            }, 100)
-          })
-        } else if (retries < maxRetries) {
-          // Container not ready yet, retry very quickly
-          setTimeout(() => attemptScrollRestore(retries + 1, maxRetries), 5)
-        } else {
-          // Give up after max retries
-          window.removeEventListener('scroll', preventNextJsScroll)
-          isRestoringRef.current = false
-        }
-      }
-
-      // Try to restore immediately (synchronously)
-      attemptScrollRestore()
+      setTimeout(
+        () => window.removeEventListener('scroll', preventNextJsScroll),
+        200
+      )
     }
 
     // Listen to scroll events on the container
-    const scrollContainer = document.querySelector(
-      '.page-scroll-container'
-    ) as HTMLElement
+    const scrollContainer = getPageBox()
+    scrollContainer?.addEventListener('scroll', debouncedSaveScroll, {
+      passive: true,
+    })
 
-    if (scrollContainer) {
-      scrollContainer.addEventListener('scroll', debouncedSaveScroll, {
-        passive: true,
-      })
-    }
-
-    router.events.on('routeChangeStart', handleRouteChangeStart)
+    // Save current scroll position one last time before navigating
+    router.events.on('routeChangeStart', saveScrollPosition)
     router.events.on('routeChangeComplete', handleRouteChangeComplete)
 
     return () => {
-      if (scrollContainer) {
-        scrollContainer.removeEventListener('scroll', debouncedSaveScroll)
-      }
+      scrollContainer?.removeEventListener('scroll', debouncedSaveScroll)
       debouncedSaveScroll.cancel()
-      router.events.off('routeChangeStart', handleRouteChangeStart)
+      router.events.off('routeChangeStart', saveScrollPosition)
       router.events.off('routeChangeComplete', handleRouteChangeComplete)
     }
   }, [router.events, router.asPath, isMobile])
