@@ -108,7 +108,7 @@ export function TrophyClaimAllModal(
           Pick a trophy to see how you earned it and claim it on its card.
         </p>
       </div>
-      <ul className="min-h-24 flex flex-col gap-2 overflow-y-auto px-5 py-1">
+      <ul className="sidebar-scroll min-h-24 flex flex-col gap-2 overflow-y-auto py-1 pl-5 pr-4">
         {ready.map((pair) => {
           const { definition, milestone } = pair
           const style = TROPHY_TIER_STYLES[milestone.tier]

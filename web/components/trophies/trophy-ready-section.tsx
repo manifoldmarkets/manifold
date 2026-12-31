@@ -47,7 +47,7 @@ export function TrophyReadySection(
         {multiple && <TrophyClaimAllButton {...review} />}
       </div>
       <ul
-        className="divide-ink-100 -mx-1 mt-1 max-h-80 divide-y overflow-y-auto px-1"
+        className="sidebar-scroll divide-ink-100 -ml-1 -mr-2 mt-1 max-h-80 divide-y overflow-y-auto px-1 sm:-mr-3 sm:pr-1.5"
         aria-live="polite"
       >
         {rows.map((pair) => {
