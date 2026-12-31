@@ -46,6 +46,7 @@ export const searchProps = z
         z.literal('liquidity'),
         z.literal('subsidy'),
         z.literal('last-updated'),
+        z.literal('least-active'),
         z.literal('close-date'),
         z.literal('start-time'),
         z.literal('resolve-date'),
