@@ -12,7 +12,10 @@ import { useNames } from 'web/components/new-discovery/use-names'
 import Head from 'next/head'
 import { useRouter } from 'next/router'
 import { Home } from 'web/components/new-discovery/home'
-import { canPreview } from 'web/components/new-discovery/preview-access'
+import {
+  canPreview,
+  previewPolicy,
+} from 'web/components/new-discovery/preview-access'
 import { useEffect, useState } from 'react'
 import {
   BrowseFilters,
@@ -30,6 +33,10 @@ import {
   SortBar,
   tool,
 } from 'web/components/new-discovery/browse-controls'
+import {
+  BrowseSearch,
+  usePreviewSearch,
+} from 'web/components/new-discovery/browse-search'
 import { CompactMarket } from 'web/components/new-discovery/browse-market'
 import {
   BrowseRequest,
@@ -46,8 +53,10 @@ import { TopicBar } from 'web/components/new-discovery/topic-bar'
 type Props = { source: Source; member: boolean; startInCards: boolean }
 export const getServerSideProps: GetServerSideProps<Props> = async ({
   query,
+  res,
 }) => {
   if (!canPreview()) return { notFound: true }
+  res.setHeader('Content-Security-Policy', previewPolicy())
   return {
     props: {
       auth: null,
@@ -108,7 +117,8 @@ function Browse({ source, member, startInCards }: Props) {
     (s) => s.length <= 200
   )
   const [input, setInput] = useState('')
-  const [term, setTerm] = useState('')
+  const search = usePreviewSearch(home ? '' : input)
+  const { term, pending, searching, showMarkets } = search
   const [topic, setTopic] = useState('')
   const [lens, setLens] = useState<Lens>('best')
   const [filters, setFilters] = useState<BrowseFilters>(DEFAULT_FILTERS)
@@ -119,14 +129,6 @@ function Browse({ source, member, startInCards }: Props) {
     const handle = setInterval(() => setNow(Date.now()), 30000)
     return () => clearInterval(handle)
   }, [])
-  const pending = !home && input.trim() !== term
-  useEffect(() => {
-    const handle = setTimeout(
-      () => setTerm(input.trim()),
-      input.trim() ? 300 : 0
-    )
-    return () => clearTimeout(handle)
-  }, [input])
   const request: BrowseRequest = home
     ? {
         term: '',
@@ -137,7 +139,8 @@ function Browse({ source, member, startInCards }: Props) {
       }
     : { term, lens, topic, filters, favorites }
   const params = marketParams(request)
-  const noTopics = !home && lens === 'for-you' && !favorites.length
+  const noTopics =
+    !home && !searching && lens === 'for-you' && !favorites.length
   const ids = !home && onlySaved ? saved : undefined
   const result = useInfiniteQuery({
     queryKey: [
@@ -145,7 +148,7 @@ function Browse({ source, member, startInCards }: Props) {
       source,
       ids ? { ids } : noTopics ? 'empty' : params,
     ],
-    enabled: !pending && !noTopics,
+    enabled: showMarkets && !pending && !noTopics,
     initialPageParam: { offset: 0 } as Cursor,
     queryFn: ({ signal, pageParam }) =>
       readPage(source, params, pageParam, signal, ids),
@@ -187,7 +190,6 @@ function Browse({ source, member, startInCards }: Props) {
       : save([m.id, ...saved])
   const reset = () => {
     setInput('')
-    setTerm('')
     setLens('best')
     setTopic('')
     setFilters(DEFAULT_FILTERS)
@@ -198,9 +200,10 @@ function Browse({ source, member, startInCards }: Props) {
     setLens(next)
   }
   const filterSummary = [
-    lens === 'for-you'
-      ? 'Following ' + (favorites.join(', ') || 'no topics')
-      : MORE_SORTS.find((s) => s.key === lens)?.label,
+    !searching &&
+      (lens === 'for-you'
+        ? 'Following ' + (favorites.join(', ') || 'no topics')
+        : MORE_SORTS.find((s) => s.key === lens)?.label),
     filters.status !== 'open' &&
       STATUSES.find((s) => s.key === filters.status)?.label,
     filters.liquidity &&
@@ -211,7 +214,7 @@ function Browse({ source, member, startInCards }: Props) {
   ]
     .filter(Boolean)
     .join(' · ')
-  const loading = !noTopics && (pending || result.isPending)
+  const loading = !noTopics && result.isPending
   return (
     <div className="bg-canvas-0 text-ink-900 min-h-screen">
       <Head>
@@ -240,7 +243,7 @@ function Browse({ source, member, startInCards }: Props) {
           refresh={() => {
             void result.refetch()
           }}
-          busy={result.isFetching || noTopics || pending}
+          busy={result.isFetching || noTopics || pending || !showMarkets}
         />
         <main id="main-content">
           <h1 className="sr-only">
@@ -269,9 +272,13 @@ function Browse({ source, member, startInCards }: Props) {
               />
             }
           />
-          {!home && (
+          {searching && (
+            <BrowseSearch search={search} source={source} hidden={hidden} />
+          )}
+          {!home && showMarkets && (
             <>
               <SortBar
+                searching={searching}
                 member={member}
                 lens={lens}
                 setLens={sort}
@@ -299,7 +306,7 @@ function Browse({ source, member, startInCards }: Props) {
               )}
             </>
           )}
-          {loading ? (
+          {!showMarkets || pending ? null : loading ? (
             <div role="status" className="py-6 text-center text-sm">
               Loading markets…
             </div>
@@ -356,7 +363,7 @@ function Browse({ source, member, startInCards }: Props) {
                       {noTopics
                         ? 'Choose topics under Topics → Your topics to use For you.'
                         : onlySaved
-                        ? 'No visible saved markets. Try a practice bet or save a market from its ••• menu.'
+                        ? 'No visible saved markets. Save a market from its ••• menu.'
                         : result.hasNextPage
                         ? 'No visible markets on this page.'
                         : 'No markets match these filters.'}
@@ -409,7 +416,9 @@ function Browse({ source, member, startInCards }: Props) {
             <button
               aria-label="Refresh markets"
               className={tool}
-              disabled={result.isFetching || noTopics || pending}
+              disabled={
+                result.isFetching || noTopics || pending || !showMarkets
+              }
               onClick={() => result.refetch()}
             >
               <RefreshIcon className="h-4 w-4" aria-hidden />

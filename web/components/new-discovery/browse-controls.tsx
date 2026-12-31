@@ -77,6 +77,61 @@ export function Sheet({
   )
 }
 
+// The preview account is illustrative. It never reads a visitor's portfolio.
+const demoStats = [
+  { label: 'Net worth', value: 'Ṁ8,740' },
+  { label: 'Today', value: '+Ṁ32' },
+  { label: 'Balance', value: 'Ṁ2,450' },
+  {
+    label: 'Streak',
+    value: '12',
+    icon: <FireIcon aria-hidden className="h-4 w-4 text-orange-500" />,
+  },
+  {
+    label: 'Loan',
+    value: 'Ṁ120',
+    icon: <GiTwoCoins aria-hidden className="h-4 w-4 text-amber-600" />,
+  },
+  { label: 'League', value: 'Silver' },
+]
+export function AccountSummary({ inline = false }: { inline?: boolean }) {
+  return (
+    <dl
+      aria-label="Demo account summary"
+      className={clsx(
+        'bg-canvas-0 sticky top-0 z-20 flex h-12 items-center justify-between gap-1 whitespace-nowrap tabular-nums sm:justify-around',
+        inline && 'lg:static lg:order-2 lg:gap-4'
+      )}
+    >
+      {demoStats.map(({ label, value, icon }) => (
+        <div key={label}>
+          <dt className="text-ink-600 text-[10px] font-medium leading-4 min-[375px]:text-[11px]">
+            {label}
+          </dt>
+          <dd
+            className={clsx(
+              'flex items-center leading-5 min-[375px]:gap-0.5',
+              label === 'Today' ? 'text-teal-700' : 'text-ink-1000',
+              label === 'Net worth'
+                ? 'text-sm font-bold min-[375px]:text-base'
+                : 'text-xs font-semibold min-[375px]:text-sm'
+            )}
+          >
+            {icon && (
+              <span
+                className={label === 'Loan' ? 'hidden min-[375px]:inline' : ''}
+              >
+                {icon}
+              </span>
+            )}
+            {value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
 export function CompactHeader({
   home,
   navigate,
@@ -106,10 +161,10 @@ export function CompactHeader({
     (asMember ? 'member' : 'guest') +
     (home ? '&view=home' : '')
   return (
-    <header className="flex flex-wrap items-center gap-x-2 py-1 sm:flex-nowrap sm:gap-x-3">
+    <header className="bg-canvas-0 contents lg:sticky lg:top-0 lg:z-20 lg:flex lg:h-12 lg:items-center lg:gap-2">
       <nav
         aria-label="Preview navigation"
-        className="flex shrink-0 items-center gap-1"
+        className="flex shrink-0 items-center gap-1 lg:contents"
       >
         <button
           onClick={() => navigate('home')}
@@ -133,10 +188,22 @@ export function CompactHeader({
         >
           Classic
         </a>
+        <button
+          type="button"
+          aria-label="Market source and preview account"
+          onClick={() => setShow(true)}
+          className={clsx(tool, 'ml-auto lg:order-last lg:ml-0')}
+        >
+          <span className="bg-primary-50 text-primary-700 flex items-center rounded-md px-1 py-1 text-xs">
+            {source === 'dev' ? 'DEV' : member ? 'Demo' : 'Guest'}
+            <ChevronDownIcon className="h-3 w-3" aria-hidden />
+          </span>
+        </button>
       </nav>
+      {member && <AccountSummary inline />}
       <form
         role="search"
-        className="relative order-last w-full min-w-0 sm:order-none sm:flex-1"
+        className="relative w-full min-w-0 lg:order-1 lg:mx-2 lg:flex-1"
         onSubmit={(e) => {
           e.preventDefault()
           input.current?.blur()
@@ -159,8 +226,8 @@ export function CompactHeader({
               input.current?.blur()
             }
           }}
-          placeholder="Search"
-          aria-label="Search markets"
+          placeholder="Search markets, users, topics, posts"
+          aria-label="Search markets, users, topics, posts"
           className={clsx(
             'bg-canvas-50 border-ink-200 placeholder:text-ink-600 focus:border-primary-500 h-9 w-full rounded-lg border pl-8 text-base sm:text-sm',
             term ? 'pr-9' : 'pr-2'
@@ -183,36 +250,6 @@ export function CompactHeader({
           </button>
         )}
       </form>
-      <button
-        type="button"
-        aria-label="Market source and preview account"
-        onClick={() => setShow(true)}
-        className={clsx(
-          tool,
-          'ml-auto gap-1.5 tabular-nums sm:gap-3 sm:px-1 sm:text-sm'
-        )}
-      >
-        {member && (
-          <>
-            <span className="hidden lg:inline">
-              Ṁ2,450 <span className="text-xs text-teal-700">+32</span>
-            </span>
-            <span className="flex items-center">
-              <FireIcon className="h-4 w-4 text-orange-500" aria-hidden />
-              12<span className="hidden lg:inline">&nbsp;days</span>
-            </span>
-            <span className="flex items-center gap-1">
-              <GiTwoCoins className="h-4 w-4 text-amber-600" aria-hidden />
-              <span className="max-[360px]:sr-only">Loan</span>
-              <span className="hidden md:inline">Ṁ120</span>
-            </span>
-          </>
-        )}
-        <span className="bg-primary-50 text-primary-700 flex items-center rounded-md px-1 py-1 text-xs">
-          {source === 'dev' ? 'DEV' : member ? 'Demo' : 'Guest'}
-          <ChevronDownIcon className="h-3 w-3" aria-hidden />
-        </span>
-      </button>
       {show && (
         <Sheet title="Browse preview" close={() => setShow(false)}>
           <div className="flex flex-col gap-3 text-sm">
@@ -246,16 +283,12 @@ export function CompactHeader({
                   Demo account · sample figures
                 </h3>
                 <dl className="grid grid-cols-[1fr_auto] gap-1 tabular-nums">
-                  <dt>Balance</dt>
-                  <dd>Ṁ2,450</dd>
-                  <dt>Today’s profit</dt>
-                  <dd>+Ṁ32</dd>
-                  <dt>Prediction streak</dt>
-                  <dd>12 days</dd>
-                  <dt>Available daily loan</dt>
-                  <dd>Ṁ120</dd>
-                  <dt>League</dt>
-                  <dd>Silver</dd>
+                  {demoStats.map(({ label, value }) => (
+                    <div key={label} className="contents">
+                      <dt>{label}</dt>
+                      <dd>{value}</dd>
+                    </div>
+                  ))}
                 </dl>
               </section>
             )}
@@ -443,6 +476,7 @@ export function Preferences({
 }
 
 export function SortBar({
+  searching,
   member,
   lens,
   setLens,
@@ -454,6 +488,7 @@ export function SortBar({
   onSaved,
   total,
 }: {
+  searching: boolean
   member: boolean
   lens: Lens
   setLens: (v: Lens) => void
@@ -473,7 +508,12 @@ export function SortBar({
     Number(!!filters.showHubMarkets) +
     Number(!!filters.liquidity)
   return (
-    <div className="border-ink-200 bg-canvas-0 sticky top-0 z-10 flex h-10 min-w-0 items-center gap-0.5 border-b sm:gap-2">
+    <div
+      className={clsx(
+        'border-ink-200 bg-canvas-0 sticky z-10 flex h-10 min-w-0 items-center gap-0.5 border-b sm:gap-2',
+        member ? 'top-12' : 'top-0 lg:top-12'
+      )}
+    >
       {saved ? (
         <button
           className={clsx(tool, 'text-primary-700 mr-auto px-2')}
@@ -483,53 +523,59 @@ export function SortBar({
         </button>
       ) : (
         <>
-          <div
-            role="group"
-            aria-label="Sort markets"
-            className="scrollbar-hide flex min-w-0 flex-1 items-center overflow-x-auto min-[360px]:gap-0.5"
-          >
-            {MAIN_LENSES.filter((l) => member || !l.signedInOnly).map((l) => (
-              <button
-                key={l.key}
-                aria-pressed={l.key === lens}
-                onClick={() => setLens(l.key)}
-                className={clsx(
-                  tool,
-                  'whitespace-nowrap px-1 min-[360px]:px-1.5 sm:px-3 sm:text-[13px]',
-                  l.key === lens && '!bg-transparent'
-                )}
-              >
-                <span
+          {searching ? (
+            <h2 className="text-ink-700 mr-auto text-xs font-semibold">
+              Markets
+            </h2>
+          ) : (
+            <div
+              role="group"
+              aria-label="Sort markets"
+              className="scrollbar-hide flex min-w-0 flex-1 items-center overflow-x-auto min-[360px]:gap-0.5"
+            >
+              {MAIN_LENSES.filter((l) => member || !l.signedInOnly).map((l) => (
+                <button
+                  key={l.key}
+                  aria-pressed={l.key === lens}
+                  onClick={() => setLens(l.key)}
                   className={clsx(
-                    'rounded-full py-1.5',
-                    l.key === lens &&
-                      'bg-ink-900 text-canvas-0 -mx-1 px-1 sm:-mx-3 sm:px-3'
+                    tool,
+                    'whitespace-nowrap px-1 min-[360px]:px-1.5 sm:px-3 sm:text-[13px]',
+                    l.key === lens && '!bg-transparent'
                   )}
                 >
-                  {l.label}
+                  <span
+                    className={clsx(
+                      'rounded-full py-1.5',
+                      l.key === lens &&
+                        'bg-ink-900 text-canvas-0 -mx-1 px-1 sm:-mx-3 sm:px-3'
+                    )}
+                  >
+                    {l.label}
+                  </span>
+                </button>
+              ))}
+              <button
+                aria-label="More sorts"
+                aria-pressed={!!more}
+                onClick={() => setDialog('sort')}
+                className={clsx(
+                  tool,
+                  'gap-0.5 whitespace-nowrap px-1 sm:px-2',
+                  more && active
+                )}
+              >
+                <span className={clsx(more && 'hidden sm:inline')}>
+                  {more?.label ?? 'More'}
                 </span>
+                {more && <span className="sm:hidden">More</span>}
+                <ChevronDownIcon
+                  aria-hidden
+                  className="hidden h-3 w-3 min-[360px]:block"
+                />
               </button>
-            ))}
-            <button
-              aria-label="More sorts"
-              aria-pressed={!!more}
-              onClick={() => setDialog('sort')}
-              className={clsx(
-                tool,
-                'gap-0.5 whitespace-nowrap px-1 sm:px-2',
-                more && active
-              )}
-            >
-              <span className={clsx(more && 'hidden sm:inline')}>
-                {more?.label ?? 'More'}
-              </span>
-              {more && <span className="sm:hidden">More</span>}
-              <ChevronDownIcon
-                aria-hidden
-                className="hidden h-3 w-3 min-[360px]:block"
-              />
-            </button>
-          </div>
+            </div>
+          )}
           <button
             aria-label={'Filters' + (count ? ', ' + count + ' applied' : '')}
             className={clsx(tool, 'gap-1 px-1 sm:px-2', count > 0 && active)}

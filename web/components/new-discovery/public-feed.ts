@@ -1,7 +1,10 @@
 import { MAX_MARKET_SEARCH_OFFSET } from 'common/api/market-search-types'
-import type { APIParams } from 'common/api/schema'
+import type { APIParams, APIResponse } from 'common/api/schema'
 import { Contract, isMultiCpmm } from 'common/contract'
 import { HIDE_FROM_NEW_USER_SLUGS } from 'common/envs/constants'
+import { groupPath } from 'common/group'
+import { isUserLikelySpammer } from 'common/user'
+import { removeEmojis } from 'common/util/string'
 import { getPerpBackingPool } from 'common/perps/amm'
 import { isOfficialSportsGameMarket } from 'common/sports-discovery'
 import { getSubtopics } from 'common/topics'
@@ -106,14 +109,14 @@ export function marketParams(q: BrowseRequest): Search {
   const { topic, favorites, lens, term, filters } = q
   const gids = topic
     ? channels[topic]
-    : lens === 'for-you'
+    : !term && lens === 'for-you'
     ? [
         ...new Set(
           favorites.flatMap((name) => channels[name]?.split(',') ?? [])
         ),
       ].join(',')
     : ''
-  const sort = sortForLens(lens)
+  const sort = term ? 'score' : sortForLens(lens)
   return {
     sort,
     filter: filters.status,
@@ -148,7 +151,13 @@ export function showMarket(m: Contract, q: BrowseRequest, now: number) {
 // assignment, tracking params, or semantic search. Only fixed read endpoints.
 export async function readPublic(
   source: Source,
-  path: 'search-markets-full' | 'markets-by-ids' | 'v0/bet-points',
+  path:
+    | 'search-markets-full'
+    | 'markets-by-ids'
+    | 'v0/bet-points'
+    | 'search-users'
+    | 'search-groups'
+    | 'v0/get-posts',
   params: Record<string, string | number | string[] | undefined>,
   signal: AbortSignal
 ): Promise<unknown[]> {
@@ -170,10 +179,93 @@ export async function readPublic(
     signal: AbortSignal.any([signal, AbortSignal.timeout(14000)]),
   })
   if (!res.ok) throw new Error('Market read failed (' + res.status + ')')
-  const rows: unknown = await res.json()
+  const data: unknown = await res.json()
+  const rows =
+    path === 'search-groups' &&
+    data &&
+    typeof data === 'object' &&
+    'lite' in data
+      ? data.lite
+      : data
   if (!Array.isArray(rows)) throw new Error('Invalid market response')
   return rows
 }
+export const searchPageSize = 20
+export type ResultKind = 'users' | 'topics' | 'posts'
+export type SearchHit = {
+  id: string
+  label: string
+  path: string
+  detail?: string
+  avatar?: string
+  username?: string
+  slug?: string
+  excluded?: boolean
+  lowPriority?: boolean
+}
+
+// Mirror Browse's three independent category reads without passing session
+// headers or enabling follow, like and tracking handlers in a preview.
+export async function searchPage(
+  source: Source,
+  kind: ResultKind,
+  term: string,
+  offset: number,
+  signal: AbortSignal
+): Promise<SearchHit[]> {
+  const limit = searchPageSize
+  if (kind === 'users') {
+    const users = (await readPublic(
+      source,
+      'search-users',
+      { term, limit, page: offset / limit },
+      signal
+    )) as APIResponse<'search-users'>
+    return users.map((u) => ({
+      id: u.id,
+      label: u.username,
+      path: '/' + encodeURIComponent(u.username),
+      detail: u.name !== u.username ? u.name : undefined,
+      avatar: u.avatarUrl,
+      username: u.username,
+      lowPriority: isUserLikelySpammer(u, !!u.lastBetTime, false),
+    }))
+  }
+  if (kind === 'topics') {
+    const topics = (await readPublic(
+      source,
+      'search-groups',
+      { term, limit, offset, type: 'lite' },
+      signal
+    )) as APIResponse<'search-groups'>['lite']
+    return topics.map((g) => ({
+      id: g.id,
+      label: removeEmojis(g.name) || g.name,
+      path: groupPath(encodeURIComponent(g.slug)),
+      detail: Number.isFinite(g.totalMembers)
+        ? g.totalMembers.toLocaleString('en-US') +
+          (g.totalMembers === 1 ? ' member' : ' members')
+        : undefined,
+      slug: g.slug,
+    }))
+  }
+  const posts = (await readPublic(
+    source,
+    'v0/get-posts',
+    { term, limit, offset, sortBy: 'importance_score' },
+    signal
+  )) as APIResponse<'get-posts'>
+  return posts.map((p) => ({
+    id: p.id,
+    label: p.title,
+    path: '/post/' + encodeURIComponent(p.slug),
+    avatar: p.creatorAvatarUrl,
+    detail: '@' + p.creatorUsername,
+    username: p.creatorUsername,
+    excluded: p.visibility !== 'public',
+  }))
+}
+
 export type Cursor = { offset: number; sportsDiscoveryCursor?: string }
 const batch = 36
 export async function readPage(

@@ -296,14 +296,14 @@ function sortedAnswers(contract: MultiContract) {
 
 // The answer a list row names: the likeliest live answer, skipping the
 // catch-all Other, falling back to whatever sorts first.
-function leadingAnswer(contract: MultiContract) {
+export function leadingAnswer(contract: MultiContract) {
   const sorted = sortedAnswers(contract)
   return sorted.find((a) => !a.isOther && !a.resolution) ?? sorted[0]
 }
 
 // Answers of a set market don't compete, so none of them is "leading". When
 // the catch-all Other is ahead, the named answer shown isn't leading either.
-const leaderLabel = (contract: MultiContract, leader: Answer) =>
+export const leaderLabel = (contract: MultiContract, leader: Answer) =>
   'shouldAnswersSumToOne' in contract && !contract.shouldAnswersSumToOne
     ? 'Most likely'
     : sortedAnswers(contract)[0]?.id !== leader.id

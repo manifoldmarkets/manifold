@@ -1,5 +1,4 @@
 import {
-  ExternalLinkIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -29,10 +28,7 @@ function HubLinks({ source }: { source: Source }) {
           rel="noopener noreferrer"
           className="hover:bg-primary-50 text-primary-700 flex h-10 shrink-0 flex-col items-start justify-center rounded-lg px-2 text-[13px] font-semibold leading-4"
         >
-          <span>
-            {h.name}{' '}
-            <ExternalLinkIcon className="inline-block h-3 w-3" aria-hidden />
-          </span>
+          <span className="font-bold">{h.name}</span>
           <span className="text-ink-600 text-[11px] font-medium leading-3">
             {h.label}
           </span>

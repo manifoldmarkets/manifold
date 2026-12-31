@@ -2,7 +2,9 @@ import { UsersIcon } from '@heroicons/react/outline'
 import { useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import { Contract, isMultiCpmm } from 'common/contract'
-import { formatPercent } from 'common/util/format'
+import { leadingAnswer, leaderLabel } from '../browse-v2/market-card'
+import { probColumn } from '../contract/contract-table-col-formats'
+import { formatPercent, formatPercentShort } from 'common/util/format'
 import { shortenNumber } from 'common/util/formatNumber'
 import { useId, useState } from 'react'
 import { BsDropletHalf } from 'react-icons/bs'
@@ -108,6 +110,8 @@ export function Trend({
   )
 }
 
+const Probability = probColumn.content
+
 const date = new Intl.DateTimeFormat('en-US', {
   month: 'short',
   day: 'numeric',
@@ -127,6 +131,14 @@ const priceLabel = (
     return '—'
   return 'Details'
 }
+export const safeAvatar = (url?: string) =>
+  url &&
+  /^https:\/\/(lh3\.googleusercontent\.com|firebasestorage\.googleapis\.com|storage\.googleapis\.com)\//i.test(
+    url
+  )
+    ? url
+    : undefined
+
 export function Creator({ m }: { m: Contract }) {
   const url = m.creatorAvatarUrl
   return (
@@ -135,14 +147,7 @@ export function Creator({ m }: { m: Contract }) {
         noLink
         username={m.creatorUsername}
         size="xs"
-        avatarUrl={
-          url &&
-          /^https:\/\/(lh3\.googleusercontent\.com|firebasestorage\.googleapis\.com|storage\.googleapis\.com)\//i.test(
-            url
-          )
-            ? url
-            : undefined
-        }
+        avatarUrl={safeAvatar(url)}
       />
     </span>
   )
@@ -177,7 +182,28 @@ export function CompactMarket({
     m.closeTime && Number.isFinite(new Date(m.closeTime).getTime())
       ? date.format(m.closeTime)
       : '—'
-  const answer = price?.answer
+  const multi =
+    m.outcomeType === 'MULTIPLE_CHOICE' && isMultiCpmm(m) && m.answers?.length
+      ? m
+      : undefined
+  const leader = multi && leadingAnswer(multi)
+  const answer =
+    multi && leader && Number.isFinite(leader.prob) ? (
+      <span
+        className="flex min-w-0 items-center gap-1 text-xs"
+        title={leader.text}
+      >
+        <span className="text-ink-600 shrink-0">
+          {state === 'Open' ? leaderLabel(multi, leader) : state}:
+        </span>
+        <span className="text-ink-900 min-w-0 truncate font-medium">
+          {leader.text}
+        </span>
+        <span className="text-ink-1000 ml-auto shrink-0 pl-1 font-semibold tabular-nums sm:ml-0">
+          {formatPercentShort(leader.prob)}
+        </span>
+      </span>
+    ) : null
   const stats = (
     <span className="text-ink-600 flex min-w-0 items-center gap-2 text-[11px] tabular-nums sm:text-xs">
       <span className="inline-flex items-center gap-0.5">
@@ -212,7 +238,7 @@ export function CompactMarket({
   const question = (
     <span
       className={clsx(
-        'text-ink-1000 group-hover:text-primary-700 line-clamp-2 text-left [overflow-wrap:anywhere]',
+        'text-ink-1000 hover:text-primary-700 line-clamp-2 text-left [overflow-wrap:anywhere]',
         cards
           ? 'text-[15px] font-semibold leading-5'
           : 'text-sm leading-[18px] sm:text-[15px] sm:leading-5'
@@ -221,9 +247,9 @@ export function CompactMarket({
       {m.question}
     </span>
   )
-  const summary = answer && (
+  const summary = price?.answer && (
     <span className="text-primary-700 block truncate text-left text-xs font-medium">
-      {answer}
+      {price.answer}
     </span>
   )
   const priceText = (
@@ -280,14 +306,17 @@ export function CompactMarket({
     <li className="hover:bg-primary-50 focus-within:bg-primary-50 relative flex min-w-0 items-center rounded-md">
       <a
         {...link}
-        className="group flex min-h-[40px] min-w-0 flex-1 flex-col items-start gap-1 py-1.5 text-xs tabular-nums focus-visible:ring-2 focus-visible:ring-inset sm:flex-row sm:items-center sm:gap-3 sm:pl-2 sm:pr-[84px]"
+        className="flex min-h-[40px] min-w-0 flex-1 flex-col items-start gap-1 py-1.5 text-xs tabular-nums focus-visible:ring-2 focus-visible:ring-inset sm:flex-row sm:items-center sm:gap-3 sm:pl-2 sm:pr-[84px]"
       >
         <span
           className="flex w-full min-w-0 items-start gap-2 pr-8 sm:flex-1 sm:items-center sm:gap-3 sm:pr-0"
           title={m.question}
         >
           <Creator m={m} />
-          <span className="min-w-0 flex-1">{question}</span>
+          <span className="min-w-0 flex-1">
+            {question}
+            {answer && <span className="hidden sm:block">{answer}</span>}
+          </span>
         </span>
         <span className="text-ink-700 flex h-7 w-full min-w-0 items-center justify-end gap-1.5 pr-12 sm:w-auto sm:gap-3 sm:pr-0">
           <span
@@ -305,7 +334,7 @@ export function CompactMarket({
           </span>
           <span
             className={clsx(
-              'items-center justify-end gap-1 sm:flex sm:w-[72px]',
+              'items-center justify-end gap-1 sm:flex sm:w-[62px]',
               answer ? 'hidden' : 'inline-flex'
             )}
             title={isMultiCpmm(m) ? 'Liquidity per answer' : 'Liquidity'}
@@ -318,9 +347,20 @@ export function CompactMarket({
               </>
             )}
           </span>
-          <span className="flex min-w-0 flex-1 items-center justify-end gap-1.5 sm:w-[128px] sm:flex-none">
-            {summary || <Change points={price?.change} />}
-            <span className="shrink-0">{priceText}</span>
+          <span className="flex min-w-0 flex-1 items-center justify-end gap-1.5 sm:w-[100px] sm:flex-none">
+            {answer ? (
+              <>
+                <span className="w-full min-w-0 sm:hidden">{answer}</span>
+                <span className="hidden sm:flex">
+                  <Probability contract={m} />
+                </span>
+              </>
+            ) : (
+              <>
+                <Change points={price?.change} />
+                <span className="shrink-0">{priceText}</span>
+              </>
+            )}
           </span>
         </span>
       </a>

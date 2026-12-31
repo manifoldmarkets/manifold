@@ -27,8 +27,19 @@ import {
   MarketMenu,
   marketUrl,
 } from 'web/components/new-discovery/market-actions'
-import { primary, tool } from 'web/components/new-discovery/browse-controls'
-import { canPreview } from 'web/components/new-discovery/preview-access'
+import {
+  BrowseSearch,
+  usePreviewSearch,
+} from 'web/components/new-discovery/browse-search'
+import {
+  AccountSummary,
+  primary,
+  tool,
+} from 'web/components/new-discovery/browse-controls'
+import {
+  canPreview,
+  previewPolicy,
+} from 'web/components/new-discovery/preview-access'
 import {
   channelNames,
   Cursor,
@@ -45,8 +56,10 @@ const Liquidity = liquidityColumn.content
 type Props = { source: Source; member: boolean }
 export const getServerSideProps: GetServerSideProps<Props> = async ({
   query,
+  res,
 }) => {
   if (!canPreview()) return { notFound: true }
+  res.setHeader('Content-Security-Policy', previewPolicy())
   return {
     props: {
       auth: null,
@@ -89,14 +102,11 @@ function ClassicFeed({ source, member }: Props) {
     return () => clearInterval(t)
   }, [])
   const [input, setInput] = useState('')
-  const [term, setTerm] = useState('')
+  const search = usePreviewSearch(input)
+  const { searching, term, showMarkets, pending } = search
   const [lens, setLens] = useState<Lens>('best')
   const [status, setStatus] = useState<typeof DEFAULT_FILTERS.status>('all')
   const [topic, setTopic] = useState('')
-  useEffect(() => {
-    const t = setTimeout(() => setTerm(input.trim()), 300)
-    return () => clearTimeout(t)
-  }, [input])
   const params = marketParams({
     term,
     topic,
@@ -106,6 +116,7 @@ function ClassicFeed({ source, member }: Props) {
   })
   const results = useInfiniteQuery({
     queryKey: ['classic', source, params],
+    enabled: !pending && showMarkets,
     initialPageParam: { offset: 0 } as Cursor,
     queryFn: ({ signal, pageParam }) =>
       readPage(source, params, pageParam, signal),
@@ -133,16 +144,25 @@ function ClassicFeed({ source, member }: Props) {
       </Head>
       <nav className="text-primary-700 flex items-center justify-between gap-3 pb-2 text-xs font-semibold">
         <a href={base + '&view=home'}>Home</a>
-        <h1 className="text-ink-1000 text-sm font-bold">Classic Browse</h1>
+        <h1 className="text-ink-1000 text-sm font-bold">
+          Classic Browse
+          {member && (
+            <span className="text-ink-600 ml-1 text-[11px] font-medium">
+              Demo
+            </span>
+          )}
+        </h1>
         <a href={base}>New Browse →</a>
       </nav>
+      {member && <AccountSummary />}
       <input
         className="border-ink-300 bg-canvas-0 h-10 w-full rounded-lg border px-3"
         value={input}
-        placeholder="Search markets"
-        aria-label="Search markets"
+        placeholder="Search markets, users, topics, posts"
+        aria-label="Search markets, users, topics, posts"
         autoComplete="off"
         maxLength={160}
+        type="search"
         onChange={(e) => setInput(e.target.value)}
       />
       <div className="my-2 flex gap-1 overflow-auto">
@@ -161,38 +181,48 @@ function ClassicFeed({ source, member }: Props) {
           ))}
         </div>
       </div>
-      <div className="mb-2 flex items-center gap-2 text-sm">
-        <select
-          className="bg-canvas-50 h-9 min-w-0 rounded-full px-2"
-          aria-label="Sort"
-          value={lens}
-          onChange={(e) => setLens(e.target.value as Lens)}
-        >
-          {[...MAIN_LENSES.filter((l) => !l.signedInOnly), ...MORE_SORTS].map(
-            (l) => (
-              <option key={l.key} value={l.key}>
-                {l.label}
-              </option>
-            )
+      {searching && (
+        <BrowseSearch search={search} source={source} hidden={hidden} />
+      )}
+      {showMarkets && (
+        <div className="mb-2 flex items-center gap-2 text-sm">
+          {searching ? (
+            <h2 className="font-semibold">Markets</h2>
+          ) : (
+            <select
+              className="bg-canvas-50 h-9 min-w-0 rounded-full px-2"
+              aria-label="Sort"
+              value={lens}
+              onChange={(e) => setLens(e.target.value as Lens)}
+            >
+              {[
+                ...MAIN_LENSES.filter((l) => !l.signedInOnly),
+                ...MORE_SORTS,
+              ].map((l) => (
+                <option key={l.key} value={l.key}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
           )}
-        </select>
-        <select
-          className="bg-canvas-50 h-9 rounded-full px-2"
-          aria-label="Status"
-          value={status}
-          onChange={(e) => setStatus(e.target.value as typeof status)}
-        >
-          {STATUSES.map((s) => (
-            <option key={s.key} value={s.key}>
-              {s.label}
-            </option>
-          ))}
-        </select>
-        <span className="text-ink-600 ml-auto hidden text-xs sm:inline">
-          Read-only preview
-        </span>
-      </div>
-      {results.isPending || term !== input.trim() ? (
+          <select
+            className="bg-canvas-50 h-9 rounded-full px-2"
+            aria-label="Status"
+            value={status}
+            onChange={(e) => setStatus(e.target.value as typeof status)}
+          >
+            {STATUSES.map((s) => (
+              <option key={s.key} value={s.key}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+          <span className="text-ink-600 ml-auto hidden text-xs sm:inline">
+            Read-only preview
+          </span>
+        </div>
+      )}
+      {!showMarkets || pending ? null : results.isPending ? (
         <p role="status">Loading markets…</p>
       ) : (
         <>

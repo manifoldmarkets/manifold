@@ -90,16 +90,9 @@ function Spotlight({
         <p className="text-ink-700 text-sm [text-wrap:balance]">
           Higher than {formatPercent(price.p)}? Pick Yes. Lower? Pick No.
         </p>
-        <BetControl
-          style="hero"
-          m={market}
-          now={now}
-          source={source}
-          saved={saved.includes(market.id)}
-          save={() => save(market)}
-        />
+        <BetControl style="hero" m={market} now={now} source={source} />
         <span className="text-ink-600 text-xs">
-          Practice prediction · no money or account needed
+          Preview only · no bets will be placed
         </span>
       </div>
     </section>

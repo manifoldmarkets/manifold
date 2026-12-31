@@ -1,5 +1,5 @@
 import { homeSelection, quote } from './prices'
-import { canPreview } from './preview-access'
+import { canPreview, previewPolicy } from './preview-access'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Contract } from 'common/contract'
@@ -13,6 +13,7 @@ import {
   marketParams,
   publicMarket,
   readPage,
+  searchPage,
   showMarket,
   statusOf,
 } from './public-feed'
@@ -248,5 +249,81 @@ test('the Vercel production target cannot opt into the preview', () => {
   } finally {
     if (initial === undefined) delete process.env.VERCEL_ENV
     else process.env.VERCEL_ENV = initial
+  }
+})
+
+test('a query uses relevance, retains explicit scopes and leaves For you', () => {
+  const userSearch = marketParams({ ...q, lens: 'for-you', term: 'AI' })
+  assert.equal(userSearch.sort, 'score')
+  assert.equal(userSearch.gids, undefined)
+  assert.equal(
+    marketParams({ ...q, lens: 'new', topic: 'AI', term: 'models' }).gids,
+    channels.AI
+  )
+  assert.equal('enableSemanticSearch' in userSearch, false)
+})
+
+test('category reads use the selected host, native pagination and public results', async (t) => {
+  const urls: URL[] = []
+  const pages = [
+    [{ id: '1', username: 'Alice', name: 'Alice', bio: '', lastBetTime: 1 }],
+    {
+      lite: [
+        { id: '2', slug: 'economics', name: 'Economics', totalMembers: 13 },
+      ],
+    },
+    [
+      { id: '3', slug: 'welcome', visibility: 'public', title: 'Welcome' },
+      { id: '4', visibility: 'unlisted' },
+    ],
+    { lite: null },
+  ]
+  t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+    urls.push(url)
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.referrerPolicy, 'no-referrer')
+    assert.equal(init.method ?? 'GET', 'GET')
+    assert.equal(init.redirect, 'error')
+    return Response.json(pages.shift())
+  })
+  const signal = new AbortController().signal
+  const users = await searchPage('dev', 'users', 'a', 20, signal)
+  const topics = await searchPage('public', 'topics', 'econ', 40, signal)
+  const posts = await searchPage('public', 'posts', 'welcome', 0, signal)
+  assert.equal(users[0].path, '/Alice')
+  assert.equal(urls[0].hostname, 'api.dev.manifold.markets')
+  assert.equal(urls[0].searchParams.get('page'), '1')
+  assert.equal(topics[0].path, '/topic/economics')
+  assert.equal(urls[1].searchParams.get('offset'), '40')
+  assert.equal(urls[1].searchParams.get('type'), 'lite')
+  assert.equal(posts[0].path, '/post/welcome')
+  assert.equal(posts[1].excluded, true)
+  assert.equal(urls[2].pathname, '/v0/get-posts')
+  await assert.rejects(searchPage('dev', 'topics', 'x', 0, signal))
+})
+
+test('preview documents restrict external connections to specific read paths', () => {
+  const policy = previewPolicy()
+  assert.ok(policy.includes("form-action 'none'"))
+  assert.ok(policy.includes('https://api.dev.manifold.markets/search-users'))
+  assert.ok(policy.includes('https://api.manifold.markets/v0/bets'))
+  for (const item of policy.split(';')[0].split(' ').slice(2)) {
+    const path = new URL(item).pathname
+    if (new URL(item).protocol.startsWith('ws')) {
+      assert.equal(path, '/ws')
+      continue
+    }
+    assert.ok(
+      [
+        '/v0/bets',
+        '/users/by-id/balance',
+        '/v0/get-posts',
+        '/search-groups',
+        '/search-users',
+        '/search-markets-full',
+        '/markets-by-ids',
+        '/v0/bet-points',
+      ].includes(path)
+    )
   }
 })
