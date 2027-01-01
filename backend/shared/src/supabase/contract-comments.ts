@@ -1,5 +1,10 @@
 import { APIError } from 'common/api/utils'
-import { ContractComment, PostComment } from 'common/comment'
+import {
+  ContractComment,
+  ContractCommentTree,
+  PostComment,
+} from 'common/comment'
+import { buildReplyTree, ReplyNode } from 'common/comment-tree'
 import { convertContractComment } from 'common/supabase/comments'
 import { millisToTs } from 'common/supabase/utils'
 import { SupabaseDirectClient } from 'shared/supabase/init'
@@ -71,6 +76,62 @@ export async function getCommentThreads(
   console.log('replyComments', replyComments.length)
 
   return { parentComments, replyComments }
+}
+
+// Each level is a level of nesting in the response, and JSON that nests without
+// limit can't be serialized. Replies below this are listed at this depth.
+const MAX_API_REPLY_DEPTH = 100
+
+const toCommentTree = (
+  node: ReplyNode<ContractComment>
+): ContractCommentTree => ({
+  ...node.comment,
+  replies: node.children.map(toCommentTree),
+})
+
+// The same threads as getCommentThreads, each nested. Top-level comments are
+// newest first, and replies to the same comment oldest first.
+export async function getCommentTrees(
+  pg: SupabaseDirectClient,
+  filters: {
+    contractId: string
+    limit: number
+    page: number
+  }
+): Promise<ContractCommentTree[]> {
+  const { contractId, limit, page } = filters
+
+  const topComments = await pg.map(
+    `select data, likes from contract_comments
+    where contract_id = $1
+    and (data->>'replyToCommentId' is null)
+    and (data->>'deleted' is null or data->>'deleted' = 'false')
+    order by created_time desc
+    limit $2
+    offset $3`,
+    [contractId, limit, page * limit],
+    convertContractComment
+  )
+  if (topComments.length === 0) return []
+
+  // Deleted replies are read too, so that replies to one can be placed under
+  // the nearest comment above it. buildReplyTree leaves them out.
+  const replies = await pg.map(
+    `select data, likes from contract_comments
+    where contract_id = $1
+    and (data->>'replyToCommentId' in ($2:csv))
+    order by created_time asc`,
+    [contractId, topComments.map((c) => c.id)],
+    convertContractComment
+  )
+
+  return topComments.map((comment) => ({
+    ...comment,
+    replies: buildReplyTree(
+      replies.filter((r) => r.replyToCommentId === comment.id),
+      MAX_API_REPLY_DEPTH
+    ).map(toCommentTree),
+  }))
 }
 
 // A link can name a deleted comment, or a reply under one. The page needs it to

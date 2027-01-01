@@ -68,6 +68,7 @@ jest.mock('shared/notifications/create-new-contract-comment-notif', () => ({
 import { createCommentOnContractInternal } from 'api/create-comment'
 import { createPostComment } from 'api/create-post-comment'
 import type { AuthedUser } from 'api/helpers/endpoint'
+import { getCommentTrees } from 'shared/supabase/contract-comments'
 import { createSupabaseDirectClient, pgp } from 'shared/supabase/init'
 
 jest.setTimeout(60_000)
@@ -98,7 +99,8 @@ beforeAll(async () => {
   await db.exec(`
     create table contract_comments (
       contract_id text, comment_id text primary key, user_id text,
-      created_time timestamptz default now(), data jsonb not null
+      created_time timestamptz default now(), data jsonb not null,
+      likes integer default 0
     );
     create table old_post_comments (
       comment_id text primary key, post_id text, user_id text,
@@ -158,4 +160,46 @@ it('refuses a reply in a thread whose top comment is gone', async () => {
      values ('market', 'orphan', 'author', '{"replyToCommentId": "gone"}')`
   )
   await expect(onMarket('orphan')).rejects.toMatchObject({ code: 400 })
+})
+
+it('returns a market thread nested, moving replies past deleted ones', async () => {
+  const add = (id: string, minute: number, data: object) =>
+    rows(
+      `insert into contract_comments
+         (contract_id, comment_id, user_id, created_time, data)
+       values ('trees', $1, 'author', to_timestamp($2), $3)`,
+      [id, minute * 60, { id, ...data }]
+    )
+  const reply = { replyToCommentId: 'a' }
+  await add('a', 1, {})
+  await add('b', 2, reply)
+  await add('c', 3, { ...reply, parentReplyId: 'b', deleted: true })
+  await add('d', 4, { ...reply, parentReplyId: 'c' })
+  await add('e', 5, reply)
+  await add('newer', 6, {})
+  await add('gone', 7, { deleted: true })
+
+  const pg = {
+    map: async (sql: string, params: unknown, convert: (row: Row) => unknown) =>
+      (await rows(sql, params)).map(convert),
+  } as never
+  const trees = await getCommentTrees(pg, {
+    contractId: 'trees',
+    limit: 10,
+    page: 0,
+  })
+
+  expect(trees).toMatchObject([
+    { id: 'newer', replies: [] },
+    {
+      id: 'a',
+      replies: [
+        { id: 'b', replies: [{ id: 'd', replies: [] }] },
+        { id: 'e', replies: [] },
+      ],
+    },
+  ])
+  expect(
+    await getCommentTrees(pg, { contractId: 'trees', limit: 1, page: 1 })
+  ).toMatchObject([{ id: 'a' }])
 })

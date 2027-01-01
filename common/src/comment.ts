@@ -93,6 +93,11 @@ export const MAX_COMMENT_JSON_LENGTH = 20000
 
 export type ContractComment = Comment<OnContract>
 
+// A comment with its replies nested under it, as `comment-trees` returns it
+export type ContractCommentTree = ContractComment & {
+  replies: ContractCommentTree[]
+}
+
 export type CommentWithTotalReplies = ContractComment & {
   totalReplies?: number
 }

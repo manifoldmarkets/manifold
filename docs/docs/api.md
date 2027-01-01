@@ -1460,6 +1460,42 @@ Parameter:
 
 [Requires Auth](#authentication) Must be a moderator. -->
 
+### `GET /v0/comment-trees`
+
+Get a market's comment threads as nested trees. Each comment has a `replies` array of the comments that answer it.
+
+Parameters:
+
+- `contractId`: Required. The ID of the market.
+- `limit`: Optional. How many top-level comments to return, with all their replies. Default 10, maximum 100.
+- `page`: Optional. Which page of top-level comments, starting at 0.
+
+Top-level comments are ordered newest first, and replies to the same comment oldest first. Deleted comments are left out, and replies to a deleted reply move up to the nearest comment above it. A deleted top-level comment is left out with its whole thread. Nesting stops at 100 levels: deeper replies are listed at that level, and their `parentReplyId` still names the comment answered.
+
+Example response, with most comment fields omitted:
+
+```json
+[
+  {
+    "id": "a",
+    "replies": [
+      {
+        "id": "b",
+        "replyToCommentId": "a",
+        "replies": [
+          {
+            "id": "c",
+            "replyToCommentId": "a",
+            "parentReplyId": "b",
+            "replies": []
+          }
+        ]
+      }
+    ]
+  }
+]
+```
+
 ### `GET /v0/comments`
 
 Get a list of comments for a contract or user, ordered by creation date descending.
