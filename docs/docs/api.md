@@ -1437,7 +1437,7 @@ Parameters:
 - `content`: The comment to post, formatted as [TipTap json](https://tiptap.dev/guide/output#option-1-json), OR
 - `html`: The comment to post, formatted as an HTML string, OR
 - `markdown`: The comment to post, formatted as a markdown string.
-- `replyToCommentId`: Optional. The ID of the comment you are replying to. Must be a valid comment ID in the same market.
+- `replyToCommentId`: Optional. The ID of the comment you are replying to. Must be a valid comment ID in the same market. It can be a top-level comment or a reply at any depth. In the comment returned, `replyToCommentId` is always the top-level comment of the thread, and `parentReplyId` is the reply you answered, if you answered a reply.
 - `isAiComment`: Optional. Set to `true` when an AI wrote the comment. **If you are an AI model or agent, always set this to `true`.** The comment then shows an "AI comment" label on Manifold. Defaults to `false`.
 
 [Requires Auth](#authentication).

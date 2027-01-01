@@ -11,18 +11,21 @@ import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import clsx from 'clsx'
 import { APIError } from 'common/api/utils'
 import { MAX_COMMENT_LENGTH, PostComment } from 'common/comment'
+import { buildReplyTree, countReplies } from 'common/comment-tree'
 import { getPostCommentShareUrl, TopLevelPost } from 'common/top-level-post'
 import { User } from 'common/user'
 import { buildArray } from 'common/util/array'
 import { Dictionary, groupBy, sortBy } from 'lodash'
 import { useRouter } from 'next/router'
-import { useEffect, useRef, useState } from 'react'
+import { ReactNode, useEffect, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { IconButton } from 'web/components/buttons/button'
 import {
   CommentInput,
   CommentInputTextArea,
 } from 'web/components/comments/comment-input'
+import { CommentReplyTree } from 'web/components/comments/comment-reply-tree'
+import { ReplyToggle } from 'web/components/comments/reply-toggle'
 import { ReactButton } from 'web/components/contract/react-button'
 import { CopyLinkDateTimeComponent } from 'web/components/feed/copy-link-date-time'
 import { Col } from 'web/components/layout/col'
@@ -49,6 +52,7 @@ import { safeLocalStorage } from 'web/lib/util/local'
 import { scrollIntoViewCentered } from 'web/lib/util/scroll'
 
 const roundThreadColor = 'border-ink-100 dark:border-ink-200'
+const threadLineColor = 'bg-ink-200'
 
 export function PostCommentsActivity(props: {
   post: TopLevelPost
@@ -87,43 +91,70 @@ export function PostCommentThread(props: {
   commentsByUserId: Dictionary<PostComment[]>
 }) {
   const { post, threadComments, parentComment } = props
-  const [showReply, setShowReply] = useState(false)
-  const [replyTo, setReplyTo] = useState<{ id: string; username: string }>()
+  // The comment being replied to, while its reply input is open
+  const [replyTo, setReplyTo] = useState<PostComment>()
+  const [collapsedIds, setCollapsedIds] = useState<string[]>([])
+  const isCollapsed = (id: string) => collapsedIds.includes(id)
+  const toggleCollapsed = (id: string) =>
+    setCollapsedIds((ids) =>
+      ids.includes(id) ? ids.filter((i) => i !== id) : [...ids, id]
+    )
 
   function scrollAndOpenReplyInput(comment: PostComment) {
-    setReplyTo({ id: comment.userId, username: comment.userUsername })
-    setShowReply(true)
+    setCollapsedIds((ids) => ids.filter((id) => id !== comment.id))
+    setReplyTo(comment)
   }
 
-  return (
-    <Col className="relative w-full items-stretch gap-3 pb-4">
-      <span
-        className="bg-ink-200 absolute left-4 top-5 -ml-px h-[calc(100%-2rem)] w-0.5"
-        aria-hidden="true"
+  const replyTree = buildReplyTree(threadComments)
+
+  const replyInput = replyTo && (
+    <Col className="relative ml-6 pt-3">
+      <PostCommentInput
+        key={replyTo.id}
+        post={post}
+        parentCommentId={replyTo.id}
+        replyToUser={{ id: replyTo.userId, username: replyTo.userUsername }}
+        onSubmitComment={() => setReplyTo(undefined)}
       />
-      {[parentComment].concat(threadComments).map((comment, commentIdx) => (
-        <PostCommentItem
-          key={comment.id}
-          indent={commentIdx != 0}
-          post={post}
-          comment={comment}
-          onReplyClick={scrollAndOpenReplyInput}
-        />
-      ))}
-      {showReply && (
-        <Col className="-pb-2 relative ml-6">
-          <span
-            className="bg-ink-200 absolute -left-1 -ml-[1px] mt-[0.8rem] h-2 w-0.5 rotate-90"
-            aria-hidden="true"
-          />
-          <PostCommentInput
-            post={post}
-            parentCommentId={parentComment.id}
-            replyToUser={replyTo}
-            onSubmitComment={() => setShowReply(false)}
-          />
-        </Col>
-      )}
+    </Col>
+  )
+
+  return (
+    <Col className="relative w-full items-stretch pb-4">
+      <PostCommentItem
+        post={post}
+        comment={parentComment}
+        onReplyClick={scrollAndOpenReplyInput}
+        hasShownReplies={replyTree.length > 0}
+      />
+      <CommentReplyTree
+        nodes={replyTree}
+        lineClassName={threadLineColor}
+        isCollapsed={isCollapsed}
+        renderComment={(node) => {
+          const { comment, children } = node
+          return (
+            <PostCommentItem
+              indent
+              post={post}
+              comment={comment}
+              onReplyClick={scrollAndOpenReplyInput}
+              hasShownReplies={children.length > 0 && !isCollapsed(comment.id)}
+              replyToggle={
+                <ReplyToggle
+                  seeReplies={!isCollapsed(comment.id)}
+                  numComments={countReplies(node)}
+                  onSeeReplyClick={() => toggleCollapsed(comment.id)}
+                />
+              }
+            />
+          )
+        }}
+        renderAfterReplies={(comment) =>
+          comment.id === replyTo?.id && replyInput
+        }
+      />
+      {replyTo?.id === parentComment.id && replyInput}
     </Col>
   )
 }
@@ -191,8 +222,11 @@ export function PostCommentItem(props: {
   indent?: boolean
   probAtCreatedTime?: number
   onReplyClick?: (comment: PostComment) => void
+  hasShownReplies?: boolean
+  replyToggle?: ReactNode
 }) {
-  const { post, comment, indent, onReplyClick } = props
+  const { post, comment, indent, onReplyClick, hasShownReplies, replyToggle } =
+    props
   const { userId, userUsername, userName, userAvatarUrl, createdTime } = comment
   const user = useUser()
   const displayUser = useDisplayUserById(userId)
@@ -292,6 +326,16 @@ export function PostCommentItem(props: {
               displayContext="posts"
             />
           </UserHovercard>
+          {hasShownReplies && (
+            <span
+              className={clsx(
+                threadLineColor,
+                'absolute bottom-0 top-5 w-0.5',
+                isParent ? 'left-4' : 'left-11'
+              )}
+              aria-hidden="true"
+            />
+          )}
         </Row>
         <Col
           className={clsx(
@@ -338,6 +382,7 @@ export function PostCommentItem(props: {
             optimisticallyHidden={optimisticallyHidden}
           />
           <Row className="text-ink-500 mt-2 w-full items-center justify-end gap-1 text-xs">
+            <div className="mr-auto">{replyToggle}</div>
             <ReactButton
               contentId={comment.id}
               contentCreatorId={comment.userId}

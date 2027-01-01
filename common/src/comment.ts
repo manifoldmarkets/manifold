@@ -9,7 +9,13 @@ export type AnyCommentType = OnContract | OnPost
 // They're uniquely identified by the pair contractId/betId.
 export type Comment<T extends AnyCommentType = AnyCommentType> = {
   id: string
+  /** The top-level comment of the thread, on every reply at any depth */
   replyToCommentId?: string
+  /**
+   * The comment this one answers, when that is itself a reply. Absent on
+   * top-level comments and on direct replies to them.
+   */
+  parentReplyId?: string
   userId: string
 
   /** @deprecated - content now stored as JSON in content*/

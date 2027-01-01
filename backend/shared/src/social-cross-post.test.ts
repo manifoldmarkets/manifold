@@ -45,8 +45,6 @@ jest.mock('./social-discussion', () => ({
   // No id in these cases is a comment's own, so nothing is looked up first.
   isMarketCommentPostId: (id: string) => id.startsWith('mc-'),
   materializeSocialPost: jest.fn(),
-  // The top-level comment of the thread that the comment answered is in.
-  marketReplyTarget: jest.fn(async () => 'thread'),
   ensureMarketCommentPost: jest.fn(async () => ({ id: 'original' })),
   isCommentYapRepresentable: jest.fn(() => true),
   subscribeToSocialThread: jest.fn(),
@@ -76,7 +74,6 @@ import {
 } from 'api/social-posts'
 import {
   isCommentYapRepresentable,
-  marketReplyTarget,
   materializeSocialPost,
 } from './social-discussion'
 import { createSupabaseDirectClient } from './supabase/init'
@@ -262,15 +259,14 @@ test('a Yap shared from a comment also replies in that comment thread', async ()
   expect(commentAnnounce.mock.invocationCallOrder[0]).toBeLessThan(
     jest.mocked(hydrateSocialPosts).mock.invocationCallOrder[0]
   )
-  // The market comment replies to the top-level comment of the quoted
-  // comment's thread, looked up on that comment's market in the transaction.
-  expect(marketReplyTarget).toHaveBeenCalledWith(pg, 'market', 'reply')
+  // The market comment answers the quoted comment itself; creating it finds
+  // the top of that comment's thread.
   expect(createCommentOnContractInternal).toHaveBeenCalledWith(
     'market',
     auth,
     expect.objectContaining({
       id: 'mirror',
-      replyToCommentId: 'thread',
+      replyToCommentId: 'reply',
       replyToBetId: undefined,
       isRepost: true,
       socialPostId: 'post',

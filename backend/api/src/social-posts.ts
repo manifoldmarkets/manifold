@@ -22,7 +22,6 @@ import {
   isMarketCommentPostId,
   listCardComments,
   listCommentReplies,
-  marketReplyTarget,
   materializeSocialPost,
   subscribeToSocialThread,
 } from 'shared/social-discussion'
@@ -320,11 +319,6 @@ async function commentFromSocialPost(
   commentId: string,
   auth: AuthedUser
 ) {
-  // In the thread of the comment answered: under its top-level comment, however
-  // many replies to replies lie between the two in older data.
-  const replyToCommentId = source.commentId
-    ? await marketReplyTarget(tx, source.contractId, source.commentId)
-    : undefined
   const {
     result,
     announce,
@@ -338,8 +332,8 @@ async function commentFromSocialPost(
         richContent: row.rich_content,
         imageUrls: row.image_urls,
       }),
-      replyToCommentId,
-      replyToBetId: replyToCommentId ? undefined : source.betId,
+      replyToCommentId: source.commentId,
+      replyToBetId: source.commentId ? undefined : source.betId,
       isRepost: true,
       socialPostId: row.id,
       id: commentId,

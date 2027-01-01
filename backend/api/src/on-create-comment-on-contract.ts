@@ -109,15 +109,16 @@ const getReplyInfo = async (
       `select user_id, data
       from contract_comments where contract_id = $1
         and (coalesce(data->>'replyToCommentId', '') = $2
-            or comment_id = $2)
+            or comment_id = $2
+            or comment_id = $3)
       order by created_time asc`,
-      [contract.id, comment.replyToCommentId]
+      [contract.id, comment.replyToCommentId, comment.parentReplyId ?? null]
     )
     return {
       repliedToAnswer: null,
       repliedToType: 'comment',
       repliedUserId: comments.find(
-        (c) => c.data.id === comment.replyToCommentId
+        (c) => c.data.id === (comment.parentReplyId ?? comment.replyToCommentId)
       )?.user_id,
       commentsInSameReplyChain: comments,
     } as const

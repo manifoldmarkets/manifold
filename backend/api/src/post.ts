@@ -57,6 +57,11 @@ export const post: APIHandler<'post'> = onlyUsersWhoCanPerformAction(
         if (parentComment.hidden)
           throw new APIError(400, 'Cannot post replies to hidden comments')
       }
+      if (existingComment.parentReplyId) {
+        const answered = await getComment(pg, existingComment.parentReplyId)
+        if (answered.hidden)
+          throw new APIError(400, 'Cannot post replies to hidden comments')
+      }
       comment = existingComment
     }
     if (comment.betId) betId = comment.betId
