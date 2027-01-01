@@ -3,9 +3,16 @@ import { NET_WORTH_SNAPSHOT_MAX_AGE_HOURS } from 'common/trophies'
 // Net Worth leaves out mana that other accounts sent this one (managrams,
 // manalinks, bounty awards and cancelled bounties, which anyone can top up),
 // so mana lent for a claim doesn't count (Tod, 17 Dec). A gift counts once a
-// snapshot taken 7 days and an hour after it exists. Only receipts count,
-// never what the account sent on: a snapshot can be a day old or more, and a
-// later send would cancel a receipt the snapshot still holds.
+// snapshot taken 7 days and an hour after it exists.
+//
+// A managram the account sent back to the same sender cancels that sender's
+// receipts, up to their total and never below zero: a repaid loan isn't lent
+// mana, and the snapshot's balance has already dropped by the repayment, so
+// leaving the receipt out as well took it off twice. A send counts only once
+// the snapshot holds it, which is a send made an hour or more before the
+// snapshot's stamp: a snapshot can be a day old or more, and a later send
+// would cancel a receipt the snapshot still holds. Mana sent to any other
+// account cancels nothing.
 export const NET_WORTH_MANAGRAM_WINDOW = `interval '7 days'`
 const received = (
   categories: string[],
@@ -13,6 +20,10 @@ const received = (
 ) => `t.category in (${categories.map((c) => `'${c}'`).join(', ')})
   and t.token = 'M$' and t.amount > 0 and t.to_id <> t.from_id
   and t.created_time > ${since}`
+const sentBack = (since: string, stamp: string) => `t.category = 'MANA_PAYMENT'
+  and t.token = 'M$' and t.amount > 0 and t.to_id <> t.from_id
+  and t.created_time > ${since}
+  and t.created_time <= least(${stamp}, now()) - ${SNAPSHOT_READ_MARGIN}`
 
 // Floor the sum in Postgres before a numeric can round up in JavaScript.
 // One account at a time: the portfolio row is aliased uphl. The window runs
@@ -26,29 +37,58 @@ const received = (
 // 72 hours ago, and one stamped in the future from now. The fixed bound below
 // keeps the scan to the account's last 241 hours of receipts on
 // txns_to_created_time: without it, prod chose the category index and read
-// 24k old bounty awards for one account (3.5 s).
+// 24k old bounty awards for one account (3.5 s). Sends are read the same way
+// on txns_from_created_time.
 const OLDEST_FRESH_SNAPSHOT = `now() - make_interval(hours => ${NET_WORTH_SNAPSHOT_MAX_AGE_HOURS})`
 const SNAPSHOT_READ_MARGIN = `interval '1 hour'`
+const SNAPSHOT_WINDOW_START = `least(greatest(uphl.last_calculated, ${OLDEST_FRESH_SNAPSHOT}), now()) - ${NET_WORTH_MANAGRAM_WINDOW} - ${SNAPSHOT_READ_MARGIN}`
+const SNAPSHOT_SCAN_START = `${OLDEST_FRESH_SNAPSHOT} - ${NET_WORTH_MANAGRAM_WINDOW} - ${SNAPSHOT_READ_MARGIN}`
 export const TROPHY_SNAPSHOT_NET_WORTH = `floor(uphl.balance + uphl.investment_value - coalesce((
-  select sum(t.amount) from txns t
-  where t.to_id = uphl.user_id
-    and t.created_time > ${OLDEST_FRESH_SNAPSHOT} - ${NET_WORTH_MANAGRAM_WINDOW} - ${SNAPSHOT_READ_MARGIN}
-    and ${received(
-      ['MANA_PAYMENT', 'MANALINK', 'BOUNTY_AWARDED', 'BOUNTY_CANCELED'],
-      `least(greatest(uphl.last_calculated, ${OLDEST_FRESH_SNAPSHOT}), now()) - ${NET_WORTH_MANAGRAM_WINDOW} - ${SNAPSHOT_READ_MARGIN}`
-    )}), 0))`
+  select sum(greatest(got.amount - coalesce(back.amount, 0), 0))
+  from (
+    select t.from_id as other_id, sum(t.amount) as amount from txns t
+    where t.to_id = uphl.user_id
+      and t.created_time > ${SNAPSHOT_SCAN_START}
+      and ${received(
+        ['MANA_PAYMENT', 'MANALINK', 'BOUNTY_AWARDED', 'BOUNTY_CANCELED'],
+        SNAPSHOT_WINDOW_START
+      )}
+    group by t.from_id
+  ) got
+  left join (
+    select t.to_id as other_id, sum(t.amount) as amount from txns t
+    where t.from_id = uphl.user_id
+      and t.created_time > ${SNAPSHOT_SCAN_START}
+      and ${sentBack(SNAPSHOT_WINDOW_START, 'uphl.last_calculated')}
+    group by t.to_id
+  ) back on back.other_id = got.other_id), 0))`
 
 // Every account at once (nightly ranks and peaks, which pay nothing). Left
 // join this as recent_managrams on user_id, then use TROPHY_BULK_NET_WORTH.
 // Bounty awards are left out here: they would scan 100k+ rows every night.
-// Cancelled bounties are rare (819 rows on prod), so they stay in.
-export const TROPHY_RECENT_MANAGRAMS_BY_USER = `select t.to_id as user_id,
-    sum(t.amount) as amount
-  from txns t where ${received(
-    ['MANA_PAYMENT', 'MANALINK', 'BOUNTY_CANCELED'],
-    `now() - ${NET_WORTH_MANAGRAM_WINDOW}`
-  )}
-  group by t.to_id`
+// Cancelled bounties are rare (819 rows on prod), so they stay in. Managrams
+// sent back cancel their sender's receipts here too, by the same rule.
+export const TROPHY_RECENT_MANAGRAMS_BY_USER = `select got.user_id,
+    sum(greatest(got.amount - coalesce(back.amount, 0), 0)) as amount
+  from (
+    select t.to_id as user_id, t.from_id as other_id, sum(t.amount) as amount
+    from txns t where ${received(
+      ['MANA_PAYMENT', 'MANALINK', 'BOUNTY_CANCELED'],
+      `now() - ${NET_WORTH_MANAGRAM_WINDOW}`
+    )}
+    group by t.to_id, t.from_id
+  ) got
+  left join (
+    select t.from_id as user_id, t.to_id as other_id, sum(t.amount) as amount
+    from txns t
+    join user_portfolio_history_latest sender on sender.user_id = t.from_id
+    where ${sentBack(
+      `now() - ${NET_WORTH_MANAGRAM_WINDOW}`,
+      'sender.last_calculated'
+    )}
+    group by t.from_id, t.to_id
+  ) back on back.user_id = got.user_id and back.other_id = got.other_id
+  group by got.user_id`
 export const TROPHY_BULK_NET_WORTH = `floor(uphl.balance + uphl.investment_value
   - coalesce(recent_managrams.amount, 0))`
 
