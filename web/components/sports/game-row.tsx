@@ -172,7 +172,9 @@ export const SECONDARY_TIME =
 export function FixtureStart({ time }: { time: string }) {
   return (
     <span title={`Started ${time}`}>
-      <span className={SECONDARY_TIME}>Started </span>
+      <span className={clsx(SECONDARY_TIME, '!whitespace-nowrap')}>
+        Started{' '}
+      </span>
       {time}
     </span>
   )
