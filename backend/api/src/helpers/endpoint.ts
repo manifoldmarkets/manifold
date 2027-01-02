@@ -24,6 +24,7 @@ import {
   LOCAL_ONLY,
 } from 'shared/utils'
 import { createApiKeyCache } from './api-key-cache'
+import { MissingProfileError, requireProfile } from './require-profile'
 export { APIError } from 'common//api/utils'
 
 export type Json = Record<string, unknown> | Json[]
@@ -150,18 +151,21 @@ export const keyRefusedOnRoute = (name: APIPath, uid: string) =>
 
 const HOUSE_KEY_EXPIRED = `House account API keys work for ${HOUSE_API_KEY_LIFETIME_HOURS} hours. Make a new one in settings.`
 
-// lookupUser throws 403 only for a valid credential it refuses: an expired
-// house key. Say so even on routes that allow anonymous calls, rather than
-// quietly answering as signed out. Missing or unknown credentials stay
-// anonymous there.
+// Optional routes still refuse an expired house key, the one valid credential
+// lookupUser throws 403 for, rather than quietly answering as signed out.
+// Missing or unknown credentials stay anonymous there, and a Firebase session
+// that hasn't finished signup can read them as a signed-out visitor.
 const isRefusedCredential = (e: unknown) =>
-  e instanceof APIError && e.code === 403
+  e instanceof APIError && e.code === 403 && !(e instanceof MissingProfileError)
 
 type JwtCredentials = { kind: 'jwt'; data: admin.auth.DecodedIdToken }
 type KeyCredentials = { kind: 'key'; data: string }
 type Credentials = JwtCredentials | KeyCredentials
 
-export const parseCredentials = async (req: Request): Promise<Credentials> => {
+export const parseCredentials = async (
+  req: Request,
+  checkRevoked = false
+): Promise<Credentials> => {
   // LOCAL_ONLY mode: accept X-Local-User header as trusted auth
   // Never fall through to Firebase — it isn't initialized.
   if (LOCAL_ONLY) {
@@ -192,7 +196,10 @@ export const parseCredentials = async (req: Request): Promise<Credentials> => {
         throw new APIError(401, 'Firebase JWT payload undefined.')
       }
       try {
-        return { kind: 'jwt', data: await auth.verifyIdToken(payload) }
+        return {
+          kind: 'jwt',
+          data: await auth.verifyIdToken(payload, checkRevoked),
+        }
       } catch (err) {
         // This is somewhat suspicious, so get it into the firebase console.
         log.error('Error verifying Firebase JWT.', {
@@ -297,10 +304,28 @@ export const jsonEndpoint = <T extends Json>(fn: JsonHandler<T>) => {
   }
 }
 
-export const authEndpoint = <T extends Json>(fn: AuthedHandler<T>) => {
+type AuthOptions = {
+  allowWithoutProfile?: boolean
+  checkRevoked?: boolean
+}
+
+const getEndpointUser = async (req: Request, options: AuthOptions = {}) => {
+  const creds = await parseCredentials(req, options.checkRevoked)
+  const user = await lookupUser(creds)
+  // API keys already belong to a Manifold account.
+  if (user.creds.kind === 'jwt' && !options.allowWithoutProfile) {
+    await requireProfile(user.uid)
+  }
+  return user
+}
+
+export const authEndpoint = <T extends Json>(
+  fn: AuthedHandler<T>,
+  options?: AuthOptions
+) => {
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const authedUser = await lookupUser(await parseCredentials(req))
+      const authedUser = await getEndpointUser(req, options)
       res.status(200).json(await fn(req, authedUser, res))
     } catch (e) {
       next(e)
@@ -314,7 +339,7 @@ export const MaybeAuthedEndpoint = <T extends Json>(
   return async (req: Request, res: Response, next: NextFunction) => {
     let authUser: AuthedUser | undefined = undefined
     try {
-      authUser = await lookupUser(await parseCredentials(req))
+      authUser = await getEndpointUser(req)
     } catch (e) {
       if (isRefusedCredential(e)) return next(e)
       // otherwise it's treated as an anon request
@@ -340,12 +365,15 @@ export const typedEndpoint = <N extends APIPath>(
   name: N,
   handler: APIHandler<N>
 ) => {
-  const { props: propSchema, authed: authRequired, method } = API[name]
+  const route = API[name]
+  const { props: propSchema, authed: authRequired, method } = route
+  const allowWithoutProfile =
+    'allowWithoutProfile' in route && route.allowWithoutProfile
 
   return async (req: Request, res: Response, next: NextFunction) => {
     let authUser: AuthedUser | undefined = undefined
     try {
-      authUser = await lookupUser(await parseCredentials(req))
+      authUser = await getEndpointUser(req, { allowWithoutProfile })
     } catch (e) {
       if (authRequired || isRefusedCredential(e)) return next(e)
     }

@@ -1,10 +1,13 @@
 import { sign } from 'jsonwebtoken'
-import { authEndpoint, APIError } from './helpers/endpoint'
+import { authEndpoint, APIError, AuthedHandler } from './helpers/endpoint'
 import { DEV_CONFIG } from 'common/envs/dev'
 import { PROD_CONFIG } from 'common/envs/prod'
 import { isProd } from 'shared/utils'
 
-export const getsupabasetoken = authEndpoint(async (_req, auth) => {
+const signSupabaseToken: AuthedHandler<{ jwt: string }> = async (
+  _req,
+  auth
+) => {
   // The token lets its holder read the user's private_users row (RLS checks
   // its sub), which includes their API key. Minting one from an API key would
   // let a stolen key outlive a key reset by a day and read the new key.
@@ -33,4 +36,8 @@ export const getsupabasetoken = authEndpoint(async (_req, auth) => {
       subject: auth.uid,
     }),
   }
+}
+
+export const getsupabasetoken = authEndpoint(signSupabaseToken, {
+  checkRevoked: true,
 })

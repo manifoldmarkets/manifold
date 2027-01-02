@@ -1,3 +1,4 @@
+jest.mock('api/helpers/require-profile', () => ({ requireProfile: jest.fn() }))
 jest.mock('./utils', () => ({
   LOCAL_ONLY: true,
   // Every level: the endpoint wrapper also logs requests made by staff.

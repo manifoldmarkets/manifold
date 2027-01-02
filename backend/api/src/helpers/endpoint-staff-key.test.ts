@@ -25,6 +25,8 @@ const mockTx = {
 }
 jest.mock('shared/supabase/init', () => ({
   createSupabaseDirectClient: () => ({
+    // requireProfile finds a profile for every signed-in caller.
+    oneOrNone: async () => ({ id: 'admin' }),
     tx: (_mode: unknown, fn: (tx: typeof mockTx) => unknown) => fn(mockTx),
   }),
 }))

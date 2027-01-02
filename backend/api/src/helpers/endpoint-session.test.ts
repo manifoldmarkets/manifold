@@ -1,6 +1,11 @@
 // An API key must never reach an admin- route or a listed private-data /
 // money route: typedEndpoint refuses it before validation or the handler.
 // Ordinary routes keep taking keys, and signed-in sessions reach everything.
+jest.mock('shared/supabase/init', () => ({
+  createSupabaseDirectClient: () => ({
+    oneOrNone: async () => ({ id: 'admin' }),
+  }),
+}))
 jest.mock('firebase-admin', () => ({
   auth: () => ({
     verifyIdToken: jest.fn(async () => ({ user_id: 'admin' })),

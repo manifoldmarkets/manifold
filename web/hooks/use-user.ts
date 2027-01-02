@@ -3,6 +3,7 @@ import {
   useWebsocketPrivateUser as useWebsocketPrivateUserCommon,
   useWebsocketUser as useWebsocketUserCommon,
 } from 'client-common/hooks/use-websocket-user'
+import type { PrivateUserSession } from 'client-common/lib/private-user-session'
 import { PrivateUser } from 'common/user'
 import { useContext, useEffect, useState } from 'react'
 import { AuthContext } from 'web/components/auth-context'
@@ -40,12 +41,15 @@ export const useWebsocketUser = (
   )
 }
 
-export const useWebsocketPrivateUser = (userId: string | undefined) => {
+export const useWebsocketPrivateUser = (
+  session: PrivateUserSession | undefined
+) => {
   const isPageVisible = useIsPageVisible()
-  return useWebsocketPrivateUserCommon(
-    userId,
+  useWebsocketPrivateUserCommon(
+    session?.uid,
     isPageVisible,
-    getPrivateUserSafe
+    getPrivateUserSafe,
+    session
   )
 }
 
