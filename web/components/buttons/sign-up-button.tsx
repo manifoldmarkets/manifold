@@ -14,6 +14,7 @@ const signUp = (location: string) =>
 export const SidebarSignUpButton = (props: {
   className?: string
   location?: string
+  onSignUp?: () => void
 }) => {
   const { className, location = 'sidebar' } = props
 
@@ -22,7 +23,7 @@ export const SidebarSignUpButton = (props: {
       <Button
         color="gradient"
         size="xl"
-        onClick={signUp(location)}
+        onClick={props.onSignUp ?? signUp(location)}
         className="w-full"
       >
         Sign up

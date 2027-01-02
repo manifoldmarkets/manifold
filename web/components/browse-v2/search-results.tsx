@@ -258,7 +258,7 @@ function SearchPostRow(props: { post: TopLevelPost; preview: boolean }) {
   )
 }
 
-function SearchSection(props: {
+export function SearchSection(props: {
   label: string
   state: {
     loading: boolean

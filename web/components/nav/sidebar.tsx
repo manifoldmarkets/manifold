@@ -49,7 +49,7 @@ import { ReportsIcon } from '../reports-icon'
 import { LiveTVIcon } from '../tv-icon'
 import { useTVIsLive } from '../tv/tv-schedule'
 import { ManifoldLogo } from './manifold-logo'
-import { ProfileSummary } from './profile-summary'
+import { NavProfile, ProfileSummary } from './profile-summary'
 import { NavItem, SidebarItem } from './sidebar-item'
 
 function formatPrizePoolLabel(
@@ -142,14 +142,28 @@ function AprilFoolsBadgeExplosion() {
   )
 }
 
+// A read-only page can display the same navigation with a sample profile
+// without giving descendants an authenticated account.
+export type NavigationPreview = {
+  profile?: NavProfile
+  homeHref: string
+  accountAction?: React.ReactNode
+  onSignUp: () => void
+  currentPage: string
+  item: (item: NavItem) => NavItem
+}
+
 export default function Sidebar(props: {
+  preview?: NavigationPreview
   className?: string
   isMobile?: boolean
 }) {
-  const { className, isMobile } = props
+  const { className, isMobile, preview } = props
   const router = useRouter()
-  const currentPage = usePathname() ?? undefined
+  const pathname = usePathname()
+  const currentPage = preview?.currentPage ?? pathname ?? undefined
   const user = useUser()
+  const profile = preview ? preview.profile : user
   const isAdminOrMod = useAdminOrMod()
   const [isModalOpen, setIsModalOpen] = useState(false)
 
@@ -174,7 +188,13 @@ export default function Sidebar(props: {
   const showJobsNewBadge = useJobsNewBadge(currentPage)
   const showWrapped = useWrappedPromotion()
 
-  const { data: sweepstakesData } = useAPIGetter('get-sweepstakes', {})
+  const { data: sweepstakesData } = useAPIGetter(
+    'get-sweepstakes',
+    {},
+    undefined,
+    undefined,
+    !preview
+  )
   const prizeCloseTime = sweepstakesData?.sweepstakes?.closeTime
   const prizePoolLabel =
     prizeCloseTime && prizeCloseTime > Date.now()
@@ -182,7 +202,7 @@ export default function Sidebar(props: {
       : undefined
 
   const navOptions = isMobile
-    ? getMobileNav(!!user, {
+    ? getMobileNav(!!profile, {
         isNewUser,
         isLiveTV,
         isAdminOrMod: isAdminOrMod,
@@ -190,7 +210,7 @@ export default function Sidebar(props: {
         showJobsNewBadge,
         prizePoolLabel,
       })
-    : getDesktopNav(!!user, () => setIsModalOpen(true), {
+    : getDesktopNav(!!profile, () => setIsModalOpen(true), {
         isNewUser,
         isLiveTV,
         isAdminOrMod: isAdminOrMod,
@@ -198,8 +218,8 @@ export default function Sidebar(props: {
         showJobsNewBadge,
       })
 
-  const bottomNavOptions = bottomNav(
-    !!user,
+  const bottomItems = bottomNav(
+    !!profile,
     theme,
     toggleTheme,
     router,
@@ -208,7 +228,9 @@ export default function Sidebar(props: {
     showWrapped
   )
 
-  const createMarketButton = user && !user.isBannedFromPosting && (
+  const bottomNavOptions = preview ? bottomItems.map(preview.item) : bottomItems
+
+  const createMarketButton = profile && !user?.isBannedFromPosting && (
     <CreateQuestionButton
       key="create-market-button"
       className={'mt-4 w-full'}
@@ -232,9 +254,11 @@ export default function Sidebar(props: {
         className
       )}
     >
-      <ManifoldLogo className="pb-3 pt-6" />
+      <ManifoldLogo className="pb-3 pt-6" href={preview?.homeHref} />
 
-      {user && !isMobile && <ProfileSummary user={user} className="mb-3" />}
+      {profile && !isMobile && (
+        <ProfileSummary user={profile} className="mb-3" />
+      )}
 
       <MobileAppsQRCodeDialog
         key="mobile-apps-qr-code"
@@ -253,7 +277,7 @@ export default function Sidebar(props: {
             'sidebar-scroll -mx-1 -mt-1 min-h-0 scroll-p-1 overflow-y-auto overflow-x-hidden overscroll-contain p-1'
         )}
       >
-        {navOptions.map((item) => (
+        {(preview ? navOptions.map(preview.item) : navOptions).map((item) => (
           <li key={item.name}>
             {item.name === 'Shop' && isAprilFools() ? (
               <div className="relative">
@@ -265,16 +289,16 @@ export default function Sidebar(props: {
             )}
           </li>
         ))}
-        {!user && (
+        {!profile && (
           <li>
-            <SidebarSignUpButton />
+            <SidebarSignUpButton onSignUp={preview?.onSignUp} />
           </li>
         )}
         {(createMarketButton || addFundsButton) && (
           <li>
             <Col className="gap-2">
               {createMarketButton}
-              {addFundsButton}
+              {preview?.accountAction ?? addFundsButton}
             </Col>
           </li>
         )}
@@ -285,7 +309,7 @@ export default function Sidebar(props: {
           isMobile && 'pb-8'
         )}
       >
-        {!!user && (
+        {!!profile && (
           <li className="list-none">
             <AppBadgesOrGetAppButton hideOnDesktop className="mb-2" />
           </li>
