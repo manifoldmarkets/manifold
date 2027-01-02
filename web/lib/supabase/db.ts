@@ -1,7 +1,48 @@
 import { createClient } from 'common/supabase/utils'
 import { ENV_CONFIG } from 'common/envs/constants'
+import { createValueStore, useValueStore } from 'web/hooks/use-value-store'
 
+type AuthClaims = { sub: string; exp?: number }
 let currentToken: string | undefined
+const auth = createValueStore<AuthClaims | undefined>(undefined)
+
+// A sleeping tab can outlive its JWT, so check expiry on each read.
+function activeSubject(claims?: AuthClaims) {
+  if (claims?.exp !== undefined && claims.exp * 1000 <= Date.now())
+    return undefined
+  return claims?.sub
+}
+
+export const useSupabaseAuthUserId = () => activeSubject(useValueStore(auth))
+
+export function getSupabaseAuthUserId() {
+  const subject = activeSubject(auth.get())
+  // If the JWT expired since render, let a same-user refresh retrigger the effect.
+  if (!subject) auth.set(undefined)
+  return subject
+}
+
+// A readiness hint only. Supabase verifies the JWT and firebase_uid() reads sub.
+function tokenClaims(token?: string): AuthClaims | undefined {
+  if (!token) return undefined
+  const parts = token.split('.')
+  if (parts.length !== 3 || !parts.every((part) => /^[\w-]+$/.test(part)))
+    return undefined
+  try {
+    const raw = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'))
+    const bytes = Uint8Array.from(raw, (char) => char.charCodeAt(0))
+    const { sub, exp }: { sub?: unknown; exp?: unknown } = JSON.parse(
+      new TextDecoder().decode(bytes)
+    )
+    if (typeof sub !== 'string' || sub === '') return undefined
+    return {
+      sub,
+      exp: typeof exp === 'number' && Number.isFinite(exp) ? exp : undefined,
+    }
+  } catch {
+    return undefined
+  }
+}
 
 export function getSupabaseInstanceId() {
   return ENV_CONFIG.supabaseInstanceId
@@ -40,6 +81,7 @@ export function updateSupabaseAuth(token?: string) {
       db['rest'].headers['Authorization'] = `Bearer ${token}`
       db['realtime'].setAuth(token)
     }
+    auth.set(tokenClaims(token))
   }
 }
 
