@@ -15,7 +15,9 @@ import {
 } from '@floating-ui/react'
 import clsx from 'clsx'
 import { FullUser } from 'common/api/user-types'
+import type { UserEntitlement } from 'common/shop/types'
 import {
+  hasActiveEntitlement,
   userHasHovercardGlow,
   userHasHovercardSpinningBorder,
   userHasHovercardRoyalBorder,
@@ -46,6 +48,7 @@ import { Col } from '../layout/col'
 import { Row } from '../layout/row'
 import SuperBanControl from '../SuperBanControl'
 import { Avatar } from '../widgets/avatar'
+import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { Linkify } from '../widgets/linkify'
 import { StackedUserNames } from '../widgets/user-link'
@@ -192,110 +195,18 @@ const FetchUserHovercardContent = forwardRef(
       user?.lastBetTime ?? 0
     )
 
-    const aprilFools = isAprilFools()
-    const hasGlow = userHasHovercardGlow(user?.entitlements)
-    const hasSpinningBorder = userHasHovercardSpinningBorder(user?.entitlements)
-    const hasRoyalBorder = userHasHovercardRoyalBorder(user?.entitlements)
-    const background = getActiveHovercardBackground(user?.entitlements)
-    const hasChampionTrophy = userHasCharityChampionTrophy(user?.entitlements)
-
-    // Get background styles based on active background
-    const getBackgroundStyle = (
-      bg: HovercardBackground | null
-    ): React.CSSProperties => {
-      switch (bg) {
-        case 'royalty':
-          return {
-            background:
-              'linear-gradient(135deg, #1a0a2e 0%, #2d1b4e 50%, #1a0a2e 100%)',
-          }
-        case 'mana-printer':
-          return {
-            background:
-              'linear-gradient(135deg, #0a2e1a 0%, #1b4e2d 50%, #0a2e1a 100%)',
-          }
-        case 'oracle':
-          return {
-            background:
-              'radial-gradient(ellipse at top, #1a1a3e 0%, #0a0a1e 50%, #000010 100%)',
-          }
-        case 'trading-floor':
-          return {
-            background: 'linear-gradient(180deg, #1a1a1a 0%, #0a0a0a 100%)',
-          }
-        case 'champions-legacy':
-          return {
-            background:
-              'linear-gradient(135deg, #2a1a00 0%, #1a1000 50%, #2a1a00 100%)',
-          }
-        default:
-          return {}
-      }
-    }
-
-    const hasDarkBackground =
-      background &&
-      [
-        'royalty',
-        'mana-printer',
-        'oracle',
-        'trading-floor',
-        'champions-legacy',
-      ].includes(background)
-
-    return user ? (
-      <div
-        ref={ref}
-        className={clsx(
-          'animate-slide-up-and-fade divide-ink-300 z-30 w-56 divide-y rounded-md shadow-lg focus:outline-none',
-          !background && 'bg-canvas-0 text-ink-1000',
-          background === 'royalty' && 'text-amber-50',
-          background === 'mana-printer' && 'text-emerald-50',
-          background === 'oracle' && 'text-indigo-50',
-          background === 'trading-floor' && 'text-green-50',
-          background === 'champions-legacy' && 'text-amber-50',
-          hasDarkBackground && 'divide-white/20',
-          aprilFools || hasSpinningBorder
-            ? 'hovercard-spinning-border'
-            : hasRoyalBorder
-            ? 'hovercard-royal-border'
-            : hasGlow
-            ? 'shadow-[0_0_15px_rgba(167,139,250,0.5)] ring-2 ring-violet-400'
-            : 'ring-ink-1000 ring-1 ring-opacity-5'
-        )}
-        style={{ ...getBackgroundStyle(background), position: 'relative' }}
-      >
-        {/* Background visual overlays - contained in clipped wrapper */}
-        {(background === 'trading-floor' ||
-          background === 'mana-printer' ||
-          background === 'oracle' ||
-          background === 'champions-legacy') && (
-          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-md">
-            {background === 'trading-floor' && <TradingFloorOverlay />}
-            {background === 'mana-printer' && <ManaPrinterOverlay />}
-            {background === 'oracle' && <StarfieldOverlay />}
-            {background === 'champions-legacy' && <ChampionsLegacyOverlay />}
-          </div>
-        )}
-        {/* Floating 3D trophy for current Charity Champion */}
-        {hasChampionTrophy && <HovercardFloatingTrophy />}
+    if (!user) return null
+    const hasDarkBackground = !!getActiveHovercardBackground(user.entitlements)
+    return (
+      <HovercardFrame ref={ref} entitlements={user.entitlements}>
         <div className="relative z-10 px-4 py-3">
-          <Row className="items-start justify-between">
-            <div className="group">
-              <Avatar
-                username={user.username}
-                avatarUrl={user.avatarUrl}
-                size="lg"
-                entitlements={user.entitlements}
-                displayContext="hovercard"
-              />
-            </div>
+          <HovercardHeader user={user} entitlements={user.entitlements}>
             <FollowButton
               userId={userId}
               size="xs"
-              golden={userHasGoldenFollowButton(user?.entitlements)}
+              golden={userHasGoldenFollowButton(user.entitlements)}
             />
-          </Row>
+          </HovercardHeader>
 
           <StackedUserNames
             usernameClassName={'text-base'}
@@ -365,9 +276,138 @@ const FetchUserHovercardContent = forwardRef(
             )}
           </Row>
         </div>
-        {aprilFools && <FakeAdBanner userId={userId} />}
+        {isAprilFools() && <FakeAdBanner userId={userId} />}
+      </HovercardFrame>
+    )
+  }
+)
+
+// Load the trophy picker's display logic only for equipped cards and the shop.
+const HovercardTrophyPin = dynamic(() => import('./hovercard-trophy-pin'))
+
+export function HovercardHeader(props: {
+  user?: Pick<FullUser, 'id' | 'username' | 'avatarUrl'> | null
+  entitlements?: UserEntitlement[]
+  preview?: boolean
+  children: React.ReactNode
+}) {
+  const { user, entitlements, preview, children } = props
+  const showPin =
+    preview || hasActiveEntitlement(entitlements, 'hovercard-trophy-pin')
+  return (
+    <Row className="items-center justify-between">
+      <div className="group shrink-0">
+        <Avatar
+          username={user?.username}
+          avatarUrl={user?.avatarUrl}
+          size="lg"
+          noLink={preview}
+          constrainHat={showPin}
+          entitlements={entitlements}
+          displayContext="hovercard"
+        />
       </div>
-    ) : null
+      {showPin && <HovercardTrophyPin user={user} preview={preview} />}
+      {children}
+    </Row>
+  )
+}
+
+// Keep the shop preview on the same background, effects and stacking order.
+export const HovercardFrame = forwardRef(
+  (
+    {
+      entitlements,
+      preview,
+      children,
+    }: {
+      entitlements?: UserEntitlement[]
+      preview?: boolean
+      children: React.ReactNode
+    },
+    ref: Ref<HTMLDivElement>
+  ) => {
+    const aprilFools = isAprilFools()
+    const hasGlow = userHasHovercardGlow(entitlements)
+    const hasSpinningBorder = userHasHovercardSpinningBorder(entitlements)
+    const hasRoyalBorder = userHasHovercardRoyalBorder(entitlements)
+    const background = getActiveHovercardBackground(entitlements)
+    const hasChampionTrophy = userHasCharityChampionTrophy(entitlements)
+
+    // Get background styles based on active background
+    const getBackgroundStyle = (
+      bg: HovercardBackground | null
+    ): React.CSSProperties => {
+      switch (bg) {
+        case 'royalty':
+          return {
+            background:
+              'linear-gradient(135deg, #1a0a2e 0%, #2d1b4e 50%, #1a0a2e 100%)',
+          }
+        case 'mana-printer':
+          return {
+            background:
+              'linear-gradient(135deg, #0a2e1a 0%, #1b4e2d 50%, #0a2e1a 100%)',
+          }
+        case 'oracle':
+          return {
+            background:
+              'radial-gradient(ellipse at top, #1a1a3e 0%, #0a0a1e 50%, #000010 100%)',
+          }
+        case 'trading-floor':
+          return {
+            background: 'linear-gradient(180deg, #1a1a1a 0%, #0a0a0a 100%)',
+          }
+        case 'champions-legacy':
+          return {
+            background:
+              'linear-gradient(135deg, #2a1a00 0%, #1a1000 50%, #2a1a00 100%)',
+          }
+        default:
+          return {}
+      }
+    }
+
+    return (
+      <div
+        ref={ref}
+        className={clsx(
+          !preview && 'animate-slide-up-and-fade',
+          'divide-ink-300 z-30 w-56 divide-y rounded-md shadow-lg focus:outline-none',
+          !background && 'bg-canvas-0 text-ink-1000',
+          background === 'royalty' && 'text-amber-50',
+          background === 'mana-printer' && 'text-emerald-50',
+          background === 'oracle' && 'text-indigo-50',
+          background === 'trading-floor' && 'text-green-50',
+          background === 'champions-legacy' && 'text-amber-50',
+          background && 'divide-white/20',
+          aprilFools || hasSpinningBorder
+            ? 'hovercard-spinning-border'
+            : hasRoyalBorder
+            ? 'hovercard-royal-border'
+            : hasGlow
+            ? 'shadow-[0_0_15px_rgba(167,139,250,0.5)] ring-2 ring-violet-400'
+            : 'ring-ink-1000 ring-1 ring-opacity-5'
+        )}
+        style={{ ...getBackgroundStyle(background), position: 'relative' }}
+      >
+        {/* Background visual overlays - contained in clipped wrapper */}
+        {(background === 'trading-floor' ||
+          background === 'mana-printer' ||
+          background === 'oracle' ||
+          background === 'champions-legacy') && (
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-md">
+            {background === 'trading-floor' && <TradingFloorOverlay />}
+            {background === 'mana-printer' && <ManaPrinterOverlay />}
+            {background === 'oracle' && <StarfieldOverlay />}
+            {background === 'champions-legacy' && <ChampionsLegacyOverlay />}
+          </div>
+        )}
+        {/* Floating 3D trophy for current Charity Champion */}
+        {hasChampionTrophy && <HovercardFloatingTrophy />}
+        {children}
+      </div>
+    )
   }
 )
 

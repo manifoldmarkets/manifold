@@ -35,6 +35,7 @@ import { NotificationsIcon } from 'web/components/notifications-icon'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useJobsNewBadge } from 'web/hooks/use-jobs-new-badge'
+import { useWrappedPromotion } from 'web/hooks/use-wrapped-promotion'
 import { useTheme } from 'web/hooks/use-theme'
 import { useUser } from 'web/hooks/use-user'
 import { firebaseLogin, firebaseLogout } from 'web/lib/firebase/users'
@@ -171,6 +172,7 @@ export default function Sidebar(props: {
   // Jobs moves up from "More" with a NEW badge until this browser opens /jobs
   // after the board changes (see use-jobs-new-badge.ts).
   const showJobsNewBadge = useJobsNewBadge(currentPage)
+  const showWrapped = useWrappedPromotion()
 
   const { data: sweepstakesData } = useAPIGetter('get-sweepstakes', {})
   const prizeCloseTime = sweepstakesData?.sweepstakes?.closeTime
@@ -202,7 +204,8 @@ export default function Sidebar(props: {
     toggleTheme,
     router,
     isMobile,
-    showJobsNewBadge
+    showJobsNewBadge,
+    showWrapped
   )
 
   const createMarketButton = user && !user.isBannedFromPosting && (
@@ -512,9 +515,18 @@ const bottomNav = (
   toggleTheme: () => void,
   router: AppRouterInstance,
   isMobile: boolean | undefined,
-  showJobsNewBadge: boolean
+  showJobsNewBadge: boolean,
+  showWrapped: boolean
 ) =>
   buildArray<NavItem>(
+    loggedIn &&
+      showWrapped && {
+        name: 'Wrapped',
+        href: '/wrapped',
+        icon: SparklesIcon,
+        iconClassName: 'text-primary-500',
+        prefetch: false,
+      },
     loggedIn &&
       !isMobile && {
         name: 'Explore',

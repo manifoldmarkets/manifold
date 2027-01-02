@@ -10,7 +10,7 @@ import {
   BROWSE_ENROLLMENT_KEY,
   DEVICE_HISTORY_KEY,
 } from 'common/browse-rollout'
-import { uniq } from 'lodash'
+import { times, uniq } from 'lodash'
 import { safeLocalStorage, safeSessionStorage } from 'web/lib/util/local'
 import { isShellPage } from 'web/lib/native/native-message-source'
 import { api } from '../api/api'
@@ -51,7 +51,8 @@ const getNativeInfo = () => {
 // in-app reload of a client-side route doesn't carry. Carry all of them across
 // the clear so the page keeps rendering as native.
 export const clearLocalStoragePreservingNativeInfo = () => {
-  if (typeof window === 'undefined') return
+  // Without storage we can use, there's nothing to clear and touching it throws.
+  if (typeof window === 'undefined' || !safeLocalStorage) return
   const { isNative, platform } = getNativeInfo()
   // These describe this browser, not the account. Keep the experiment and
   // explicit layout choice stable through logout, as well as native flags.
@@ -61,6 +62,11 @@ export const clearLocalStoragePreservingNativeInfo = () => {
     DEVICE_HISTORY_KEY,
     BROWSE_ENROLLMENT_KEY,
     BROWSE_CHOICE_KEY,
+    // The sign-in itself, in browsers where Firebase has to keep it here. After
+    // a sign-out it's gone already.
+    ...times(localStorage.length, (i) => localStorage.key(i) ?? '').filter(
+      (key) => key.startsWith('firebase:authUser:')
+    ),
   ].map((key) => [key, safeLocalStorage?.getItem(key) ?? null] as const)
   localStorage.clear()
   if (isNative) setIsNativeOld(true, platform ?? '')

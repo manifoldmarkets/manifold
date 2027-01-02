@@ -36,7 +36,7 @@ import {
 } from './utils'
 import { limit as limitSql, renderSql, select } from './sql-builder'
 import { incrementBalance } from './users'
-import { getBetsWithFilter } from './bets'
+import { getBetsWithFilter, getBetsWithFilterSql } from './bets'
 import { getContractPrivacyWhereSQLFilter } from './contracts'
 import { getFollowedReposts } from './reposts'
 import {
@@ -702,6 +702,20 @@ describe('sql-builder', () => {
     expect(renderSql(select('1'), limitSql(10, 20))).toContain(
       'limit 10\noffset 20'
     )
+  })
+
+  it('limit 0 asks for no rows rather than all of them', () => {
+    expect(renderSql(select('1'), limitSql(0))).toContain('limit 0')
+    expect(renderSql(select('1'), limitSql(0, 20))).toContain(
+      'limit 0\noffset 20'
+    )
+    expect(
+      getBetsWithFilterSql({ ...API.bets.props.parse({ limit: 0 }) })
+    ).toContain('limit 0')
+  })
+
+  it('leaves the limit out when none is given', () => {
+    expect(renderSql(select('1'))).not.toContain('limit')
   })
 })
 

@@ -24,6 +24,7 @@ import {
   getEntitlementIdsForSlot,
   CROWN_POSITION_OPTIONS,
   getMerchItems,
+  userHasGoldenFollowButton,
 } from 'common/shop/items'
 import { UserEntitlement } from 'common/shop/types'
 import {
@@ -74,7 +75,11 @@ import {
   DevilHornSvg,
   HaloSvg,
 } from 'web/components/shop/item-svgs'
-import { Button } from 'web/components/buttons/button'
+import { Button, buttonClass } from 'web/components/buttons/button'
+import {
+  HovercardFrame,
+  HovercardHeader,
+} from 'web/components/user/user-hovercard'
 import { Col } from 'web/components/layout/col'
 import { Modal } from 'web/components/layout/modal'
 import { MerchCheckoutModal } from 'web/components/shop/merch-checkout-modal'
@@ -180,6 +185,7 @@ const ITEM_ORDER: Record<string, number> = {
   'avatar-disguise': 31,
   'avatar-fire-item': 32,
   // Hovercard
+  'hovercard-trophy-pin': 39,
   'hovercard-golden-follow': 40,
   'hovercard-royalty': 41,
   'hovercard-trading-floor': 42,
@@ -5193,6 +5199,42 @@ export function HovercardBackgroundPreview(props: {
   )
 }
 
+function TrophyPinPreview(props: {
+  user: User | null | undefined
+  entitlements?: UserEntitlement[]
+}) {
+  const { user, entitlements } = props
+  const golden = userHasGoldenFollowButton(entitlements)
+  return (
+    <div className="bg-canvas-50 flex items-center justify-center rounded-lg py-2">
+      {/* Scale the entire card so avatar decorations keep their spacing. */}
+      <div className="w-56 shrink-0 origin-center scale-75">
+        <HovercardFrame entitlements={entitlements} preview>
+          <div className="relative z-10 px-4 py-3">
+            <HovercardHeader user={user} entitlements={entitlements} preview>
+              <span
+                className={clsx(
+                  buttonClass('xs', golden ? 'gold' : 'indigo'),
+                  'min-w-[80px]',
+                  golden && 'bg-gradient-to-br'
+                )}
+              >
+                Follow
+              </span>
+            </HovercardHeader>
+            <div className="truncate text-lg font-bold">
+              {user?.name ?? 'YourName'}
+            </div>
+            <div className="truncate opacity-70">
+              @{user?.username ?? 'username'}
+            </div>
+          </div>
+        </HovercardFrame>
+      </div>
+    </div>
+  )
+}
+
 function GoldenFollowButtonPreview(props: { user: User | null | undefined }) {
   const { user } = props
   const displayName = user?.name ?? 'YourName'
@@ -5557,6 +5599,8 @@ function ItemPreview(props: {
       return (
         <HovercardBackgroundPreview user={user} background="champions-legacy" />
       )
+    case 'hovercard-trophy-pin':
+      return <TrophyPinPreview user={user} entitlements={allEntitlements} />
     case 'hovercard-golden-follow':
       return <GoldenFollowButtonPreview user={user} />
     case 'pampu-skin':

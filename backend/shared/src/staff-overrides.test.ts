@@ -44,6 +44,7 @@ jest.mock('./record-contract-edit', () => ({ recordContractEdit: jest.fn() }))
 jest.mock('./supabase/contract-comments', () => ({}))
 jest.mock('./analytics', () => ({ track: jest.fn() }))
 jest.mock('./websockets/helpers', () => ({
+  broadcastChartAnnotationChange: jest.fn(),
   broadcastNewChartAnnotation: jest.fn(),
   broadcastTVScheduleUpdate: jest.fn(),
 }))
@@ -71,6 +72,7 @@ import { API } from 'common/api/schema'
 import type { AuthedUser } from 'api/helpers/endpoint'
 import { createchartannotation } from 'api/create-chart-annotation'
 import { deletechartannotation } from 'api/delete-chart-annotation'
+import { editChartAnnotation } from 'api/edit-chart-annotation'
 import { deleteMarket } from 'api/delete-market'
 import { creategroup } from 'api/create-group'
 import { updategroup } from 'api/update-group'
@@ -111,7 +113,18 @@ const pg = {
   manyOrNone: jest.fn(),
   tx: (fn: (tx: unknown) => Promise<unknown>): Promise<unknown> => fn(pg),
 }
-const group = { id: 'g', privacy_status: 'public', member_id: 'other' }
+const note = {
+  creator_id: 'user',
+  contract_id: 'market',
+  contract_creator_id: 'user',
+}
+// One row that every read gets: a topic member and a chart note.
+const group = {
+  id: 'g',
+  privacy_status: 'public',
+  member_id: 'other',
+  ...note,
+}
 const market = { id: 'market', creatorId: 'user', resolution: 'CANCEL' }
 const forbidden = { code: 403 }
 
@@ -255,7 +268,7 @@ it('takes a session to delete an official sports topic', async () => {
 })
 
 it("takes a session to delete a mod's note on someone else's chart, for the mod too", async () => {
-  pg.one.mockResolvedValue({ creator_id: 'house', contract_creator_id: 'user' })
+  pg.oneOrNone.mockResolvedValue({ ...note, creator_id: 'house' })
   await expect(call(deletechartannotation, { id: 1 })).rejects.toMatchObject(
     forbidden
   )
@@ -263,7 +276,8 @@ it("takes a session to delete a mod's note on someone else's chart, for the mod 
   await call(deletechartannotation, { id: 1 }, 'Bearer house')
   expect(pg.none).toHaveBeenCalledTimes(1)
   // A staff key still deletes a note on its owner's own market.
-  pg.one.mockResolvedValue({
+  pg.oneOrNone.mockResolvedValue({
+    ...note,
     creator_id: 'house',
     contract_creator_id: 'house',
   })
@@ -271,9 +285,22 @@ it("takes a session to delete a mod's note on someone else's chart, for the mod 
   expect(pg.none).toHaveBeenCalledTimes(2)
   // An ordinary author's key still deletes its note when the market row is
   // gone.
-  pg.one.mockResolvedValue({ creator_id: 'user', contract_creator_id: null })
+  pg.oneOrNone.mockResolvedValue({ ...note, contract_creator_id: null })
   await call(deletechartannotation, { id: 1 }, 'Key user')
   expect(pg.none).toHaveBeenCalledTimes(3)
+})
+
+it("takes a session to edit a mod's own note on someone else's chart", async () => {
+  const body = { id: 1, eventTime: 1, text: 'Moved', probChange: null }
+  pg.oneOrNone.mockResolvedValue({ ...note, creator_id: 'house' })
+  await expect(call(editChartAnnotation, body)).rejects.toMatchObject(forbidden)
+  // Only the note was read.
+  expect(pg.oneOrNone).toHaveBeenCalledTimes(1)
+  await call(editChartAnnotation, body, 'Bearer house')
+  expect(pg.oneOrNone.mock.calls[2][0]).toMatch(/update chart_annotations/)
+  // An ordinary owner's key still edits a note on its own market.
+  pg.oneOrNone.mockResolvedValue(note)
+  await call(editChartAnnotation, body, 'Key user')
 })
 
 it('takes a session to rename an answer that a staff override added', async () => {

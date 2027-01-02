@@ -76,7 +76,11 @@ async function getHistoryData(contract: Contract) {
     case 'BINARY':
     case 'PSEUDO_NUMERIC':
     case 'STONK': {
-      const allBetPoints = await getBetPoints(contract.id)
+      // Redemptions don't move the odds of these markets, and leaving them out
+      // lets the API read the chart from an index.
+      const allBetPoints = await getBetPoints(contract.id, {
+        filterRedemptions: true,
+      })
       const points = getSingleBetPoints(allBetPoints, contract)
       return points.map(([x, y]) => ({ x, y }))
     }

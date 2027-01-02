@@ -1,3 +1,8 @@
+import {
+  FIRST_WRAPPED_YEAR,
+  wrappedCurrentYear,
+  type WrappedStats,
+} from 'common/wrapped'
 import type {
   MembershipGrantResult,
   MembershipGrantView,
@@ -856,7 +861,7 @@ export const API = (_apiTypeCheck = {
     method: 'GET',
     visibility: 'undocumented',
     authed: true,
-    cache: 'public, max-age=900, stale-while-revalidate=90', // 15 minute cache
+    cache: 'private, max-age=900, stale-while-revalidate=90', // 15 minute cache
     props: z
       .object({
         limit: z.coerce.number(),
@@ -2795,7 +2800,8 @@ export const API = (_apiTypeCheck = {
     visibility: 'public',
     authed: false,
     preferAuth: true,
-    cache: DEFAULT_CACHE_STRATEGY,
+    // Someone's own list also holds their unlisted posts.
+    cache: 'private, max-age=5, stale-while-revalidate=10',
     props: z
       .object({
         sortBy: z
@@ -3307,13 +3313,15 @@ export const API = (_apiTypeCheck = {
   'get-market-loan-max': {
     method: 'GET',
     visibility: 'undocumented',
-    cache: LIGHT_CACHE_STRATEGY,
+    cache: 'private, max-age=1, stale-while-revalidate=0',
     authed: true,
     returns: {} as {
       maxLoan: number
       currentLoan: number
       currentFreeLoan: number
       currentMarginLoan: number
+      // Owed on top of currentMarginLoan and currentLoan
+      currentMarginInterest: number
       available: number
       equityLimit: number
       totalPositionValue: number
@@ -4197,33 +4205,21 @@ export const API = (_apiTypeCheck = {
       .strict(),
     returns: {} as { lastActiveTime: number | null },
   },
-  'get-monthly-bets-2025': {
+  'get-wrapped': {
     method: 'GET',
-    authed: false,
-    visibility: 'undocumented',
+    authed: true,
+    visibility: 'private',
+    cache: 'private, no-store',
     props: z
       .object({
-        userId: z.string(),
+        year: z.coerce
+          .number()
+          .int()
+          .min(FIRST_WRAPPED_YEAR)
+          .refine((year) => year <= wrappedCurrentYear()),
       })
       .strict(),
-    returns: [] as { month: string; bet_count: number; total_amount: number }[],
-  },
-  'get-max-min-profit-2025': {
-    method: 'GET',
-    authed: false,
-    visibility: 'undocumented',
-    props: z
-      .object({
-        userId: z.string(),
-      })
-      .strict(),
-    returns: [] as {
-      profit: number
-      has_yes_shares: boolean
-      has_no_shares: boolean
-      answer_id: string | null
-      data: Contract
-    }[],
+    returns: {} as WrappedStats | { status: 'pending' },
   },
   'get-pending-clarifications': {
     method: 'GET',

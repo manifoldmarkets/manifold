@@ -8,6 +8,7 @@ import {
 import { User } from 'common/user'
 import { getIp, track, trackPublicEvent } from 'shared/analytics'
 import {
+  getCashierResponseToLog,
   getGIDXStandardParams,
   getLocalServerIP,
   getUserRegistrationRequirements,
@@ -74,20 +75,13 @@ export const completeCheckoutSession: APIHandler<
     },
     ...getGIDXStandardParams(MerchantSessionID),
   }
-  const {
-    PaymentMethod: {
-      CardNumber: _,
-      ExpirationDate: __,
-      CVV: ___,
-      ...paymentMethodWithoutCCInfo
-    },
-    ...bodyWithoutPaymentMethod
-  } = body
-  const bodyToLog = {
-    ...bodyWithoutPaymentMethod,
-    PaymentMethod: paymentMethodWithoutCCInfo,
-  }
-  log('Complete checkout session body:', bodyToLog)
+  // Not the whole body: it holds the user's card, phone number and address.
+  log('Complete checkout session body:', {
+    userId,
+    MerchantSessionID,
+    MerchantTransactionID,
+    PaymentAmount: body.PaymentAmount,
+  })
 
   const res = await fetch(ENDPOINT, {
     method: 'POST',
@@ -104,7 +98,7 @@ export const completeCheckoutSession: APIHandler<
     throw new APIError(400, 'GIDX complete checkout session failed')
   }
   const data = (await res.json()) as CompleteSessionDirectCashierResponse
-  log('Complete checkout session response:', data)
+  log('Complete checkout session response:', getCashierResponseToLog(data))
   const {
     SessionStatusCode,
     AllowRetry,

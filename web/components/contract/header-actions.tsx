@@ -1,3 +1,4 @@
+import { MarketShareMenu } from './replay/share-menu'
 import { MenuSeparator } from '@headlessui/react'
 import {
   EyeIcon,
@@ -16,6 +17,7 @@ import { GoGraph } from 'react-icons/go'
 import { IoDuplicate } from 'react-icons/io5'
 import { MdOutlineReport } from 'react-icons/md'
 import { TiVolumeMute } from 'react-icons/ti'
+import { buttonClass } from 'web/components/buttons/button'
 import { CopyLinkOrShareButton } from 'web/components/buttons/copy-link-button'
 import { RepostButton, RepostModal } from 'web/components/comments/repost-modal'
 import { useNativeInfo } from 'web/components/native-message-provider'
@@ -41,6 +43,7 @@ import { FollowMarketModal } from './follow-market-modal'
 import { AddLiquidityModal } from './liquidity-modal'
 
 export function HeaderActions(props: {
+  onReplay?: () => void
   contract: Contract
   // Whether contract.answers holds every answer the market has (see
   // duplicateContractHref)
@@ -243,7 +246,7 @@ export function HeaderActions(props: {
   ]
 
   return (
-    <Row className="mr-4 shrink-0 items-center [&>*]:flex">
+    <Row className="mr-2 shrink-0 items-center gap-1.5 [&>*]:flex">
       {!contract.coverImageUrl && isCreator && (
         <ChangeBannerButton contract={contract} className="ml-3 first:ml-0" />
       )}
@@ -256,15 +259,26 @@ export function HeaderActions(props: {
         />
       )}
       <FollowMarketIconButton contract={contract} user={user} />
-      <CopyLinkOrShareButton
-        url={getShareUrl(contract, user?.username)}
-        tooltip="Copy question share link"
-        className="text-ink-500 hover:text-ink-600"
-        size="xs"
-        eventTrackingName="copy market link"
-        trackingInfo={{ contractId: contract.id }}
+      {props.onReplay ? (
+        <MarketShareMenu
+          compact
+          contract={contract}
+          onReplay={props.onReplay}
+        />
+      ) : (
+        <CopyLinkOrShareButton
+          url={getShareUrl(contract, user?.username)}
+          tooltip="Copy question share link"
+          className="text-ink-500 hover:text-ink-600"
+          size="xs"
+          eventTrackingName="copy market link"
+          trackingInfo={{ contractId: contract.id }}
+        />
+      )}
+      <DropdownMenu
+        items={dropdownItems}
+        buttonClass={buttonClass('xs', 'gray-white')}
       />
-      <DropdownMenu items={dropdownItems} />
       <ContractInfoDialog
         contract={contract}
         user={user}

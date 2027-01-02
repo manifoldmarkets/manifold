@@ -39,6 +39,12 @@ export function prepopulateCache<P extends APIPath>(
   promiseCache[key] = Promise.resolve(data)
 }
 
+// Most answers depend on who asks, and the keys above don't say who did: call
+// this when the page leaves an account.
+export function clearAllAPIGetterCache() {
+  for (const key of Object.keys(promiseCache)) delete promiseCache[key]
+}
+
 // react query at home
 export const useAPIGetterWithCall = <P extends APIPath>(
   path: P,
