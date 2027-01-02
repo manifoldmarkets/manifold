@@ -1335,7 +1335,7 @@ export function PriceChip(props: {
         'min-h-[40px] shrink-0 rounded-lg text-center font-bold tabular-nums transition-colors',
         props.stretch &&
           !disabled &&
-          'after:absolute after:inset-0 after:rounded-lg after:transition-colors hover:after:bg-teal-500/10 focus-visible:outline-none focus-visible:after:bg-teal-500/10 focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-primary-500 active:after:bg-teal-500/20',
+          'focus-visible:after:outline-primary-500 after:absolute after:inset-0 after:rounded-lg after:transition-colors hover:after:bg-teal-500/10 focus-visible:outline-none focus-visible:after:bg-teal-500/10 focus-visible:after:outline focus-visible:after:outline-2 active:after:bg-teal-500/20',
         size === 'sm'
           ? 'w-14 py-1.5 text-sm [@media(pointer:fine)]:min-h-[36px]'
           : 'w-16 py-2 text-base sm:w-20',
