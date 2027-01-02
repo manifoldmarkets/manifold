@@ -58,6 +58,12 @@ test('live previews share the observed clock, including stoppage time, without i
     liveScore: null,
   } as ScheduleGame
   assert.equal(observedGameLabel(live), null)
+  // The schedule shortens only this generic fallback to "Live". A clock
+  // or a more specific provider status must keep its original wording.
+  assert.equal(
+    observedGameLabel({ ...live, gameState: 'live' }),
+    isSportsBdlEnabled() ? 'In progress' : null
+  )
   assert.equal(
     observedGameLabel({
       ...live,

@@ -21,7 +21,7 @@ import { ScheduleGame } from 'common/sports-schedule'
 import { spotlightLabel } from 'common/sports-spotlight'
 import { onTabKeyDown } from 'web/components/layout/tabs'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
-import { spotlightNeighbors } from './board-layout'
+import { carouselNeighbors, spotlightNeighbors } from './board-layout'
 import {
   gameScore,
   getGameDisplayTeams,
@@ -32,6 +32,7 @@ import { TeamBadge } from './game-row'
 import { ScoreAge } from './score-freshness'
 import { SportNavIcon } from './sport-nav-icon'
 import styles from './sports-spotlight.module.css'
+import { slideFrame, useSpotlightSwipe } from './use-spotlight-swipe'
 
 /** How long each item has the spotlight. */
 export const SPOTLIGHT_TURN_MS = 7000
@@ -43,8 +44,8 @@ type SpotlightItem = ScheduleGame | RaceSessionEvent
 /**
  * One scoreboard flanked by previews. With only two events, use the
  * two-row picker to avoid repeating a preview. In tighter spaces the
- * fixtures take turns in a carousel. Its segments
- * name each event and fill toward the next turn. Picking one shows it.
+ * fixtures take turns in a swipeable carousel. The selected dot fills
+ * toward the next turn. Picking a preview or a dot shows that event.
  * The turns wait while the mouse is over the spotlight or focus is in it
  * (a bet dialog opened from it included), for a
  * while after a pick, and while paused; under reduced motion they don't run.
@@ -78,6 +79,11 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
   }, [activeIndex, active?.id, activeId])
 
   const multiple = items.length > 1
+  const adjacent = carouselNeighbors(items.length, activeIndex)
+  const previews = (['previous', 'next'] as const).flatMap((side) => {
+    const index = adjacent[side]
+    return index === undefined ? [] : [{ side, index }]
+  })
   const neighbors = showPicker && spotlightNeighbors(items.length, activeIndex)
   const cards = !!neighbors
   const list = showPicker && !cards
@@ -95,9 +101,6 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
   const holdTimer = useRef<ReturnType<typeof setTimeout>>()
   useEffect(() => () => clearTimeout(holdTimer.current), [])
   const rotates = carousel && !reducedMotion
-  // Scrolled out of view it waits, so the page never changes under a reader.
-  const running =
-    rotates && !paused && !hovered && !focused && !held && visible && inView
   // On a phone a short hero padded to the tallest one wastes a screen of
   // space, so the box takes the shown hero's height and eases between them.
   const phone = useIsPhone()
@@ -120,9 +123,35 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
     [itemsKey, cards, reducedMotion]
   )
 
-  const pick = (index: number) => {
+  const select = (index: number) => {
     const item = items[index]
     if (!item) return
+    setActiveId(item.id)
+    setHeld(true)
+    clearTimeout(holdTimer.current)
+    holdTimer.current = setTimeout(() => setHeld(false), SPOTLIGHT_PICK_HOLD_MS)
+  }
+
+  const swipe = useSpotlightSwipe(
+    carousel,
+    reducedMotion,
+    itemsKey,
+    activeIndex,
+    items.length,
+    select
+  )
+  const running =
+    rotates &&
+    !swipe.pressed &&
+    !paused &&
+    !hovered &&
+    !focused &&
+    !held &&
+    visible &&
+    inView
+
+  const pick = (index: number) => {
+    if (!items[index]) return
     if (
       neighbors &&
       index !== activeIndex &&
@@ -135,14 +164,14 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
         index === neighbors.next ? 1 : -1
       )
     }
-    setActiveId(item.id)
-    setHeld(true)
-    clearTimeout(holdTimer.current)
-    holdTimer.current = setTimeout(() => setHeld(false), SPOTLIGHT_PICK_HOLD_MS)
+    if (carousel) swipe.slide(index, index === adjacent.next ? 1 : -1)
+    select(index)
   }
   const advance = () => {
-    const next = items[(activeIndex + 1) % items.length]
-    if (next) setActiveId(next.id)
+    const nextIndex = adjacent.next ?? adjacent.previous
+    if (!running || nextIndex === undefined) return
+    swipe.slide(nextIndex, nextIndex === adjacent.next ? 1 : -1)
+    setActiveId(items[nextIndex].id)
   }
   // Focus anywhere inside, a bet dialog included (React events follow
   // portals), holds the turn: someone is reading or betting. A segment
@@ -179,67 +208,66 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
       {multiple && (
         <div
           className={clsx(
-            '@container/turns flex min-w-0',
+            'flex min-w-0',
             cards
               ? 'relative col-span-3 row-start-1 items-center justify-center'
               : list
               ? 'border-ink-200 bg-canvas-0 col-start-2 row-start-1 flex-col overflow-hidden rounded-2xl border'
-              : 'items-center gap-1'
+              : 'items-center justify-between gap-1'
           )}
         >
-          {showPicker && (
-            <div
-              className={clsx(
-                'flex items-center gap-1',
-                cards ? 'h-8 w-full' : 'border-ink-100 border-b py-1 pl-4 pr-2'
-              )}
+          <div
+            className={clsx(
+              'flex items-center gap-1',
+              list
+                ? 'border-ink-100 border-b py-1 pl-4 pr-2'
+                : cards
+                ? 'h-8 w-full'
+                : 'mr-auto'
+            )}
+          >
+            <h2 className="text-ink-900 mr-auto text-sm font-semibold">
+              Featured events
+            </h2>
+            <span
+              className={
+                !list ? 'sr-only' : 'text-ink-500 mr-1 text-xs tabular-nums'
+              }
+              aria-live={running ? 'off' : 'polite'}
             >
-              <h2 className="text-ink-900 mr-auto text-sm font-semibold">
-                Featured events
-              </h2>
-              <span
-                className={
-                  cards ? 'sr-only' : 'text-ink-500 mr-1 text-xs tabular-nums'
-                }
-                aria-live="polite"
-              >
-                {activeIndex + 1} / {items.length}
-                {cards && <span> · {eventLabel(active).title}</span>}
-              </span>
-              {list &&
-                ([ChevronLeftIcon, ChevronRightIcon] as const).map(
-                  (Icon, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      aria-label={
-                        i ? 'Next featured event' : 'Previous featured event'
-                      }
-                      onClick={() =>
-                        pick(
-                          (activeIndex + (i ? 1 : -1) + items.length) %
-                            items.length
-                        )
-                      }
-                      className="hover:bg-ink-100 text-ink-600 hover:text-ink-1000 focus-visible:ring-primary-500 flex h-8 w-8 items-center justify-center rounded-lg focus-visible:ring-2"
-                    >
-                      <Icon className="h-4 w-4" aria-hidden />
-                    </button>
-                  )
-                )}
-            </div>
-          )}
+              {activeIndex + 1} / {items.length}
+              {!list && <span> · {eventLabel(active).title}</span>}
+            </span>
+            {list &&
+              ([ChevronLeftIcon, ChevronRightIcon] as const).map((Icon, i) => (
+                <button
+                  key={i}
+                  type="button"
+                  aria-label={
+                    i ? 'Next featured event' : 'Previous featured event'
+                  }
+                  onClick={() =>
+                    pick(
+                      (activeIndex + (i ? 1 : -1) + items.length) % items.length
+                    )
+                  }
+                  className="hover:bg-ink-100 text-ink-600 hover:text-ink-1000 focus-visible:ring-primary-500 flex h-8 w-8 items-center justify-center rounded-lg focus-visible:ring-2"
+                >
+                  <Icon className="h-4 w-4" aria-hidden />
+                </button>
+              ))}
+          </div>
           <div
             role="tablist"
             aria-label="Spotlight events"
             aria-orientation={list ? 'vertical' : 'horizontal'}
             className={clsx(
-              'grid min-w-0 flex-1',
+              'grid min-w-0',
               cards
                 ? 'absolute left-1/2 -translate-x-1/2 grid-flow-col'
                 : list
-                ? 'divide-ink-100 auto-rows-fr divide-y'
-                : 'auto-cols-fr grid-flow-col gap-1'
+                ? 'divide-ink-100 flex-1 auto-rows-fr divide-y'
+                : 'grid-flow-col'
             )}
           >
             {items.map((item, index) => (
@@ -247,7 +275,6 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
                 key={item.id}
                 item={item}
                 list={list}
-                cards={cards}
                 selected={index === activeIndex}
                 id={tabId(index)}
                 controls={panelId(index)}
@@ -300,7 +327,7 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
               onClick={() => setPaused(!paused)}
               aria-label={paused ? 'Play the spotlight' : 'Pause the spotlight'}
               title={paused ? 'Play' : 'Pause'}
-              className="text-ink-500 hover:bg-ink-50 hover:text-ink-1000 focus-visible:ring-primary-500 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2"
+              className="text-ink-500 hover:bg-ink-50 hover:text-ink-1000 focus-visible:ring-primary-500 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2"
             >
               {paused ? (
                 <TbPlayerPlayFilled className="h-3.5 w-3.5" aria-hidden />
@@ -326,13 +353,17 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
           )
         })}
       <div
+        ref={swipe.ref}
+        {...swipe.handlers}
         data-spotlight-center
         className={clsx(
           'grid min-w-0 grow',
           cards &&
             'relative z-[1] col-start-2 row-start-2 origin-[50%_9rem] rounded-2xl shadow-md',
           list && 'col-start-1 row-start-1',
-          phone && carousel && 'items-start overflow-hidden'
+          carousel &&
+            'relative -mx-3 overflow-hidden px-[var(--peek)] [--peek:clamp(21px,7vw,36px)] [touch-action:pan-y_pinch-zoom] data-[sliding]:after:absolute data-[sliding]:after:inset-0 data-[sliding]:after:z-[3]',
+          phone && carousel && 'items-start'
         )}
         style={
           phone && carousel && phoneHeight !== undefined
@@ -351,12 +382,51 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
             labelledBy={multiple ? tabId(index) : undefined}
             active={index === activeIndex}
             carousel={carousel}
+            side={
+              carousel && index !== activeIndex
+                ? index === adjacent.next
+                  ? 1
+                  : -1
+                : undefined
+            }
             onHeight={phone && carousel ? setPhoneHeight : undefined}
           >
             {renderHero(item)}
           </SpotlightSlide>
         ))}
+        {/* The cards peeking in are inert, including their prices. Let a
+            tap there select the card, just like its labelled preview below. */}
+        {carousel &&
+          previews.map(({ side, index }) => (
+            <button
+              key={previews.length === 1 ? 'other' : side}
+              type="button"
+              tabIndex={-1}
+              data-spotlight-tab
+              aria-label={`Show ${eventLabel(items[index]).title}`}
+              aria-controls={panelId(index)}
+              onClick={() => pick(index)}
+              className={clsx(
+                'absolute inset-y-2 z-[2] w-[var(--peek)]',
+                side === 'next' ? 'right-0' : 'left-0'
+              )}
+            />
+          ))}
       </div>
+      {carousel && (
+        <div className="flex gap-2">
+          {previews.map(({ side, index }) => (
+            <SpotlightPreview
+              key={previews.length === 1 ? 'other' : side}
+              compact
+              direction={side}
+              item={items[index]}
+              onPick={() => pick(index)}
+              controls={panelId(index)}
+            />
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -422,11 +492,10 @@ function eventLabel(item: SpotlightItem) {
   return label
 }
 
-/** A segment: the sport's icon, the league and the matchup, and its turn. */
+/** An event dot, or a full fixture summary in the two-item picker. */
 function SpotlightTab(props: {
   item: SpotlightItem
   list: boolean
-  cards: boolean
   selected: boolean
   id: string
   controls: string
@@ -436,9 +505,9 @@ function SpotlightTab(props: {
   /** The bar that fills over the turn, shown while selected. */
   progress: ReactNode
 }) {
-  const { item, selected, progress, list, cards } = props
-  const { family, league, title, live } = eventLabel(item)
-  const name = cards
+  const { item, selected, progress, list } = props
+  const { league, title, live } = eventLabel(item)
+  const name = !list
     ? `${league} · ${title}${live ? ' · Live' : ''}`
     : undefined
   return (
@@ -456,64 +525,30 @@ function SpotlightTab(props: {
       onClick={props.onPick}
       onKeyDown={props.onKeyDown}
       className={
-        cards
-          ? 'focus-visible:ring-primary-500 group flex h-8 w-8 items-center justify-center rounded-lg focus-visible:ring-2'
-          : clsx(
-              'relative flex min-h-[48px] min-w-0 flex-col justify-center text-left transition-colors',
-              list
-                ? 'px-4 py-2 focus-visible:ring-inset'
-                : '@[28rem]/turns:px-3 rounded-lg px-2 pb-2.5 pt-1.5',
-              'focus-visible:ring-primary-500 focus-visible:outline-none focus-visible:ring-2',
+        list
+          ? clsx(
+              'focus-visible:ring-primary-500 relative flex min-h-[48px] min-w-0 flex-col justify-center px-4 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset',
               selected
-                ? list
-                  ? 'bg-primary-50 text-ink-1000'
-                  : 'bg-primary-50 ring-primary-200 text-ink-1000 ring-1 ring-inset'
+                ? 'bg-primary-50 text-ink-1000'
                 : 'text-ink-600 hover:bg-ink-50 hover:text-ink-1000'
             )
+          : 'focus-visible:ring-primary-500 group flex h-8 w-8 items-center justify-center rounded-lg focus-visible:ring-2'
       }
     >
-      {cards ? (
+      {list ? (
+        <FixtureSummary item={item} selected={selected} />
+      ) : (
         <span
           aria-hidden
           className={clsx(
-            'h-1.5 rounded-full motion-safe:transition-all',
+            'relative h-1.5 overflow-hidden rounded-full motion-safe:transition-all',
             selected
-              ? 'bg-primary-600 w-6'
+              ? 'bg-primary-300 w-6'
               : 'bg-ink-300 group-hover:bg-primary-400 w-2 group-hover:w-4'
           )}
-        />
-      ) : list ? (
-        <FixtureSummary item={item} selected={selected} />
-      ) : (
-        <>
-          <span
-            className={clsx(
-              '@[28rem]/turns:gap-1.5 flex min-w-0 items-center gap-1 text-[11px] font-semibold uppercase leading-4 tracking-wide',
-              selected ? 'text-primary-700' : 'text-ink-500'
-            )}
-          >
-            <SportNavIcon sport={family} className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{league}</span>
-            {live && (
-              <span className="text-scarlet-600 ml-auto flex shrink-0 items-center gap-1 pl-0.5">
-                <span
-                  aria-hidden
-                  className="bg-scarlet-500 h-1.5 w-1.5 rounded-full motion-safe:animate-pulse"
-                />
-                <span className="@[28rem]/turns:not-sr-only sr-only">Live</span>
-              </span>
-            )}
-          </span>
-          <span className="@[28rem]/turns:text-sm truncate text-[13px] font-semibold leading-5">
-            {title}
-          </span>
-          <span
-            aria-hidden
-            className="bg-ink-200 @[28rem]/turns:inset-x-3 absolute inset-x-2 bottom-1 h-[3px] overflow-hidden rounded-full"
-          >
-            {selected && progress}
-          </span>
-        </>
+        >
+          {selected && progress}
+        </span>
       )}
     </button>
   )
@@ -539,6 +574,7 @@ function PreviewScore({ score }: { score: number }) {
 
 /** Only the selected scoreboard has live controls. A preview is one target. */
 function SpotlightPreview(props: {
+  compact?: boolean
   direction: 'previous' | 'next'
   item: SpotlightItem
   onPick: () => void
@@ -550,6 +586,53 @@ function SpotlightPreview(props: {
   const Arrow = previous ? ChevronLeftIcon : ChevronRightIcon
   const teams = 'session' in item ? [] : getGameDisplayTeams(item)
   const score = 'session' in item ? null : gameScore(item)
+  if (props.compact) {
+    return (
+      <button
+        type="button"
+        data-spotlight-tab
+        aria-controls={controls}
+        onClick={onPick}
+        className="border-ink-200 hover:border-primary-300 bg-canvas-0 focus-visible:ring-primary-500 group relative isolate flex min-w-0 flex-1 touch-manipulation items-center gap-1.5 overflow-hidden rounded-xl border px-2 py-1.5 text-left transition-colors focus-visible:ring-2 motion-safe:active:scale-[.98]"
+      >
+        <span className="sr-only">
+          {previous ? 'Previous' : 'Next'} featured event,{' '}
+        </span>
+        <span
+          aria-hidden
+          className={clsx(
+            'text-primary-500 absolute inset-0 -z-10 from-current to-transparent opacity-10 group-hover:opacity-20',
+            previous ? 'bg-gradient-to-r' : 'bg-gradient-to-l'
+          )}
+          style={{ color: teams[previous ? 0 : 1]?.team.color ?? undefined }}
+        />
+        <Arrow
+          className={clsx(
+            'text-ink-600 h-4 w-4 shrink-0',
+            !previous && 'order-last'
+          )}
+          aria-hidden
+        />
+        <span className="min-w-0 flex-1">
+          <span className="text-ink-600 flex items-center gap-1 text-[11px] font-medium">
+            <SportNavIcon sport={family} className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{league}</span>
+            {live && (
+              <span className="ml-auto shrink-0 whitespace-nowrap font-semibold tabular-nums text-red-600">
+                Live {score && teams.map(({ side }) => score[side]).join('–')}
+              </span>
+            )}
+          </span>
+          <span className="text-ink-900 line-clamp-2 break-words text-[13px] font-semibold leading-4">
+            {title}
+          </span>
+          <span className="text-ink-600 block text-[11px] leading-4">
+            <FixtureTime item={item} compact />
+          </span>
+        </span>
+      </button>
+    )
+  }
   return (
     <button
       type="button"
@@ -642,7 +725,13 @@ function SpotlightPreview(props: {
   )
 }
 
-export function FixtureTime({ item }: { item: SpotlightItem }) {
+export function FixtureTime({
+  item,
+  compact,
+}: {
+  item: SpotlightItem
+  compact?: boolean
+}) {
   const { live } = eventLabel(item)
   const race = 'session' in item
   if (race && item.weekend.sessions.length > 1)
@@ -661,7 +750,7 @@ export function FixtureTime({ item }: { item: SpotlightItem }) {
       </span>
     )
   }
-  if (live) return <>In progress</>
+  if (live) return compact ? null : <>In progress</>
   if (!race) {
     const gameState = previewGameState(item)
     const status =
@@ -682,7 +771,7 @@ export function FixtureTime({ item }: { item: SpotlightItem }) {
   // Also used inline in the season panel's upcoming fixture.
   return (
     <span className="tabular-nums">
-      {dayjs(item.startTime).format('ddd, MMM D')} ·{' '}
+      {dayjs(item.startTime).format(compact ? 'ddd' : 'ddd, MMM D')} ·{' '}
       {!race && !item.kickoffKnown && 'Closes '}
       {formatJustTime(item.startTime).replace(':00', '')}
     </span>
@@ -755,6 +844,7 @@ function SpotlightSlide(props: {
   id: string
   itemId: string
   carousel: boolean
+  side?: 1 | -1
   labelledBy?: string
   active: boolean
   /** While shown, reports its own height as it changes (the phone layout). */
@@ -785,15 +875,17 @@ function SpotlightSlide(props: {
       ref={setInert}
       id={props.id}
       data-spotlight-id={props.itemId}
+      style={props.side && slideFrame(props.side)}
       role={labelledBy ? 'tabpanel' : undefined}
       aria-roledescription={props.carousel ? 'slide' : undefined}
       aria-labelledby={labelledBy}
       aria-hidden={active ? undefined : true}
       className={clsx(
         'flex min-w-0 flex-col',
-        labelledBy &&
-          'col-start-1 row-start-1 transition-opacity ease-out motion-reduce:transition-none',
-        props.carousel ? 'duration-500' : 'duration-150',
+        props.carousel && 'origin-[50%_8rem]',
+        labelledBy && 'col-start-1 row-start-1',
+        !props.carousel &&
+          'transition-opacity duration-150 ease-out motion-reduce:transition-none',
         // A hidden game's expanded props must not stretch the selected one.
         !props.carousel && !active && 'h-0 overflow-hidden',
         active ? 'relative z-[1] opacity-100' : 'pointer-events-none opacity-0'

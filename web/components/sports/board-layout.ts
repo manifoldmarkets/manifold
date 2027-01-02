@@ -43,3 +43,22 @@ export function spotlightNeighbors(count: number, current: number) {
     next: (current + 1) % count,
   }
 }
+
+// With two panels each one has a fixed place. Move back and forth without
+// duplicating the other panel or teleporting it across the center.
+export function carouselNeighbors(count: number, current: number) {
+  return (
+    spotlightNeighbors(count, current) ?? {
+      previous: current > 0 ? current - 1 : undefined,
+      next: current + 1 < count ? current + 1 : undefined,
+    }
+  )
+}
+
+/** Advance one event on a deliberate pull or a short, quick flick. */
+export function swipeStep(dx: number, width: number, elapsedMs: number) {
+  const distance = Math.abs(dx)
+  if (width <= 0 || !Number.isFinite(distance)) return 0
+  const flick = elapsedMs > 0 && distance >= 32 && distance / elapsedMs >= 0.5
+  return flick || distance >= Math.min(96, width * 0.22) ? (dx < 0 ? 1 : -1) : 0
+}

@@ -7,16 +7,16 @@ export type BoardTile = { key: string; kind: TileKind; node: ReactNode }
 
 /**
  * The card view's board: a grid of tiles sized by the board's own width, not
- * the window's. A phone's board is one column; from 32rem it's 4 columns
- * (two tiles across), from 60rem 6 (three across). Each tile's span comes
- * from its kind alone (tileSpan), in schedule order, and a row's tiles share
- * its height.
+ * the window's. Use a single column under the carousel, then 4 columns
+ * (two tiles across) at 47.5rem, then 6 from 60rem. Match highlightLayout's
+ * 760px at the default font size, but leave room for larger type. Keep both
+ * breakpoints in rem so Tailwind emits them in ascending order.
  */
 export function BoardGrid(props: { tiles: BoardTile[] }) {
   const { tiles } = props
   return (
     <div className="@container/board min-w-0">
-      <div className="@[32rem]/board:grid-cols-4 @[60rem]/board:grid-cols-6 grid grid-cols-1 gap-3">
+      <div className="@[47.5rem]/board:grid-cols-4 @[60rem]/board:grid-cols-6 grid grid-cols-1 gap-3">
         {tiles.map((tile) => (
           <div
             key={tile.key}
@@ -36,10 +36,10 @@ export function BoardGrid(props: { tiles: BoardTile[] }) {
 
 // Written out in full so Tailwind generates each one.
 const MEDIUM_SPAN: Record<number, string> = {
-  1: '@[32rem]/board:col-span-1',
-  2: '@[32rem]/board:col-span-2',
-  3: '@[32rem]/board:col-span-3',
-  4: '@[32rem]/board:col-span-4',
+  1: '@[47.5rem]/board:col-span-1',
+  2: '@[47.5rem]/board:col-span-2',
+  3: '@[47.5rem]/board:col-span-3',
+  4: '@[47.5rem]/board:col-span-4',
 }
 const WIDE_SPAN: Record<number, string> = {
   1: '@[60rem]/board:col-span-1',
