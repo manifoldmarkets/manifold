@@ -53,7 +53,7 @@ import { getIp } from 'shared/analytics'
 import { cacheGetJson, cacheSetJson } from 'shared/redis/cache'
 import { getPrivateUser, log } from 'shared/utils'
 import { z } from 'zod'
-import { APIError, type APIHandler } from './helpers/endpoint'
+import { APIError, type APIHandler, type AuthedUser } from './helpers/endpoint'
 
 export const searchMarketsLite: APIHandler<'search-markets'> = async (
   props,
@@ -64,7 +64,7 @@ export const searchMarketsLite: APIHandler<'search-markets'> = async (
   // searchMatchType marker, so similarity neighbours would be
   // indistinguishable from real matches to API consumers doing exact-title
   // existence checks, and to the MCP server, which shares this handler.
-  const contracts = await search(props, auth?.uid, {
+  const contracts = await search(props, auth, {
     markSearchMatches: false,
     allowSemanticFallback: false,
     discoveryVariant: 'control',
@@ -102,7 +102,7 @@ export const searchMarketsFull: APIHandler<'search-markets-full'> = async (
   }
   const results: FullMarketSearchResult[] = await search(
     query,
-    auth?.uid,
+    auth,
     props.enableSemanticSearch
       ? {
           ...fullSearchOptions,
@@ -124,7 +124,7 @@ export const getRecentMarkets: APIHandler<'recent-markets'> = async (
   props,
   auth
 ) => {
-  return await search(props, auth.uid, {
+  return await search(props, auth, {
     markSearchMatches: false,
     allowSemanticFallback: false,
     discoveryVariant: 'control',
@@ -156,14 +156,16 @@ type SearchOptions =
 
 const search = async (
   requestProps: z.infer<typeof searchProps> & { beforeId?: string },
-  userId: string | undefined,
+  auth: AuthedUser | undefined,
   options: SearchOptions & { excludeOfficialSports?: boolean }
 ) => {
   // Control deliberately ignores a supplied seen anchor. This leaves the
   // reliability/privacy fixes common to both arms while reproducing the old
   // product behavior for ranking, repetition, and semantic fallback.
+  const userId = auth?.uid
   const props = {
     ...requestProps,
+    staffPowers: auth?.creds?.kind === 'jwt',
     excludeOfficialSports: options.excludeOfficialSports,
     discoveryVariant: options.discoveryVariant,
     seenMarketCutoffTime:

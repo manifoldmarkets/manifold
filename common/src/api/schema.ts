@@ -172,7 +172,7 @@ import {
   checkoutParams,
   verificationParams,
 } from 'common/gidx/gidx'
-import { Notification } from 'common/notification'
+import { DELETE_PUSH_TOKEN, Notification } from 'common/notification'
 import { isExpoPushToken } from 'common/push-token'
 import { RegistrationReturnType } from 'common/reason-codes'
 import { NON_POINTS_BETS_LIMIT } from 'common/supabase/bets'
@@ -2157,7 +2157,8 @@ export const API = (_apiTypeCheck = {
       .object({
         email: z.string().email().optional(),
         // API keys are made on the server: see 'me/api-key/create'.
-        pushToken: z.string().optional(),
+        // Registration goes through set-push-token to reclaim the device.
+        pushToken: z.literal(DELETE_PUSH_TOKEN).optional(),
         rejectedPushNotificationsOn: z.number().optional(),
         lastPromptedToEnablePushNotifications: z.number().optional(),
         interestedInPushNotifications: z.boolean().optional(),

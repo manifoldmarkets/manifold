@@ -1,4 +1,9 @@
-import { type APIHandler, APIError } from 'api/helpers/endpoint'
+import {
+  type APIHandler,
+  APIError,
+  AuthedUser,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { updateData } from 'shared/supabase/utils'
@@ -16,7 +21,7 @@ interface EditProps {
   hidden?: boolean
 }
 
-async function _editPostCommentInternal(props: EditProps, authId: string) {
+async function _editPostCommentInternal(props: EditProps, auth: AuthedUser) {
   const pg = createSupabaseDirectClient()
 
   const { commentId, postId, content, hidden } = props
@@ -25,7 +30,7 @@ async function _editPostCommentInternal(props: EditProps, authId: string) {
     throw new APIError(400, 'Must provide content or hidden status to update.')
   }
 
-  const editor = await getUser(authId)
+  const editor = await getUser(auth.uid)
   if (!editor) throw new APIError(401, 'Your account was not found')
 
   const comment = await pg.oneOrNone(
@@ -38,18 +43,10 @@ async function _editPostCommentInternal(props: EditProps, authId: string) {
   const post = await getPost(pg, postId)
   if (!post) throw new APIError(404, `Post ${postId} not found`)
 
-  if (!isAdminId(editor.id) && !isModId(editor.id)) {
-    // Editing content is creators, mods, admins only
-    if (editor.id !== comment.userId && hidden === undefined) {
+  if (editor.id !== comment.userId || hidden !== undefined) {
+    if (!isAdminId(editor.id) && !isModId(editor.id))
       throw new APIError(403, 'User is not the creator of the comment.')
-    }
-    // If only hidden is being changed, allow only admin/mod to proceed
-    if (content === undefined) {
-      throw new APIError(
-        403,
-        'User is not the creator of the comment and cannot edit content.'
-      )
-    }
+    requireSignedInSession(auth, 'moderate post comments')
   }
 
   const updatePayload: Partial<PostComment> & { comment_id: string } = {
@@ -94,7 +91,7 @@ export const editPostComment: APIHandler<'edit-post-comment'> =
     }
     const { post } = await _editPostCommentInternal(
       { ...props, content: content },
-      auth.uid
+      auth
     )
 
     return {
@@ -113,7 +110,7 @@ const updatePostCommentMain: APIHandler<'update-post-comment'> = async (
 
   const { updatedComment, post } = await _editPostCommentInternal(
     { commentId, postId, hidden },
-    auth.uid
+    auth
   )
 
   if (!updatedComment) throw new APIError(500, 'Failed to update comment')

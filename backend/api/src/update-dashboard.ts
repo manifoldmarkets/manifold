@@ -2,9 +2,13 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { log, revalidateStaticProps } from 'shared/utils'
 import { DashboardItemSchema } from 'common/api/zod-types'
 import { z } from 'zod'
-import { APIError, authEndpoint, validate } from './helpers/endpoint'
+import {
+  APIError,
+  authEndpoint,
+  validate,
+  hasModeratorSession,
+} from './helpers/endpoint'
 import { throwIfBannedFromAction } from './helpers/rate-limit'
-import { isAdminId, isModId } from 'common/envs/constants'
 import { updateDashboardGroups } from 'shared/supabase/dashboard'
 import { MAX_DASHBOARD_TITLE_LENGTH } from 'common/dashboard'
 import { track } from 'shared/analytics'
@@ -23,7 +27,7 @@ export const updatedashboard = authEndpoint(async (req, auth) => {
 
   log('updating dashboard')
 
-  const isMod = isAdminId(auth.uid) || isModId(auth.uid)
+  const isMod = hasModeratorSession(auth)
 
   const pg = createSupabaseDirectClient()
   await throwIfBannedFromAction(auth.uid, 'post', pg)

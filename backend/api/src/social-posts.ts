@@ -35,7 +35,12 @@ import { ContractComment } from 'common/comment'
 import { contractPath } from 'common/contract'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { User } from 'common/user'
-import { APIHandler, APIError, AuthedUser } from './helpers/endpoint'
+import {
+  APIHandler,
+  APIError,
+  AuthedUser,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import {
   onlyUsersWhoCanPerformAction,
   throwIfBannedFromAction,
@@ -456,8 +461,21 @@ async function syncSocialComment(
 // matching market edits, moderation and first-time materialization. A comment
 // that is on Yap without a post gets its post first, which takes the same two
 // locks in the same order.
-async function lockPostForCommentChange(tx: SupabaseTransaction, id: string) {
-  if (isMarketCommentPostId(id)) await materializeSocialPost(tx, id)
+async function lockPostForCommentChange(
+  tx: SupabaseTransaction,
+  id: string,
+  editor?: AuthedUser
+) {
+  if (isMarketCommentPostId(id)) {
+    // Edits and removals must not create a copy before refusing the key.
+    // Reactions don't require authorship. Recheck the locked row below.
+    if (editor?.creds?.kind === 'key') {
+      const post = await getSocialPostForRead(tx, id)
+      if (post.user_id !== editor.uid)
+        requireSignedInSession(editor, "change someone else's comment")
+    }
+    await materializeSocialPost(tx, id)
+  }
   await tx.oneOrNone(
     `select cc.comment_id from contract_comments cc join social_posts p
     on p.market_comment_id=cc.comment_id where p.id=$1 for update of cc`,
@@ -472,12 +490,12 @@ export const editSocialPost: APIHandler<'edit-social-post'> =
     await socialAuthor(auth.uid)
     const viewer = await getSocialViewer(auth.uid)
     const { row, commentContract } = await pg.tx(async (tx) => {
-      const post = await lockPostForCommentChange(tx, id)
-      if (
-        post.user_id !== auth.uid &&
-        !(post.market_comment_id && isAdminId(auth.uid))
-      )
-        throw new APIError(403, 'Only the author can edit this post')
+      const post = await lockPostForCommentChange(tx, id, auth)
+      if (post.user_id !== auth.uid) {
+        if (!post.market_comment_id || !isAdminId(auth.uid))
+          throw new APIError(403, 'Only the author can edit this post')
+        requireSignedInSession(auth, "edit someone else's comment")
+      }
       if (post.canonical_key?.match(/^(market|bet):/))
         throw new APIError(
           400,
@@ -543,8 +561,8 @@ export const deleteSocialPost: APIHandler<'delete-social-post'> = async (
   const pg = createSupabaseDirectClient()
   await socialAuthor(auth.uid)
   const removed = await pg.tx(async (tx) => {
-    const post = await lockPostForCommentChange(tx, id)
-    return removeLockedPost(tx, post, auth.uid)
+    const post = await lockPostForCommentChange(tx, id, auth)
+    return removeLockedPost(tx, post, auth)
   })
   if (removed) {
     await revalidateContractStaticProps(removed.contract).catch((e) =>
@@ -565,8 +583,9 @@ export const deleteSocialPost: APIHandler<'delete-social-post'> = async (
 async function removeLockedPost(
   tx: SupabaseTransaction,
   post: SocialRow,
-  actorId: string
+  auth: AuthedUser
 ) {
+  const actorId = auth.uid
   const moderator = isAdminId(actorId) || isModId(actorId)
   if (post.user_id !== actorId && !moderator)
     throw new APIError(
@@ -584,11 +603,14 @@ async function removeLockedPost(
       403,
       'You cannot remove a shared comment by an admin or moderator'
     )
-  if (post.canonical_key?.match(/^(market|bet):/) && !moderator)
+  const isCard = post.canonical_key?.match(/^(market|bet):/)
+  if (isCard && !moderator)
     throw new APIError(
       403,
       'Undo your re-Yap to remove your share of this item'
     )
+  if (post.user_id !== actorId || isCard)
+    requireSignedInSession(auth, 'remove posts as a moderator')
   if (post.deleted_time) return undefined
   if (removesComment) await throwIfBannedFromAction(actorId, 'hideComment', tx)
   await withdrawLockedPost(tx, post, actorId)
@@ -664,11 +686,11 @@ export const getSocialPosts: APIHandler<'get-social-posts'> = async (
   props,
   auth
 ) => {
-  if (
-    props.forModeration &&
-    (!auth || (!isAdminId(auth.uid) && !isModId(auth.uid)))
-  )
-    throw new APIError(403, 'Only moderators can request moderation content')
+  if (props.forModeration) {
+    if (!auth || (!isAdminId(auth.uid) && !isModId(auth.uid)))
+      throw new APIError(403, 'Only moderators can request moderation content')
+    requireSignedInSession(auth, 'view moderation content')
+  }
   const pg = createSupabaseDirectClient()
   const viewer = props.forModeration
     ? { id: auth?.uid, blocked: [] }
@@ -832,7 +854,11 @@ export const getSocialPost: APIHandler<'get-social-post'> = async (
     post.removed ||
     row.deleted_time ||
     (auth.uid !== row.user_id &&
-      !(row.market_comment_id && isAdminId(auth.uid)))
+      !(
+        row.market_comment_id &&
+        isAdminId(auth.uid) &&
+        auth.creds.kind === 'jwt'
+      ))
   )
     return detail
   if (row.market_comment_id) {

@@ -176,6 +176,14 @@ export const manifoldSportsUserId = (isProd: boolean) =>
   isProd ? MANIFOLD_SPORTS_USER_ID_PROD : MANIFOLD_SPORTS_USER_ID_DEV
 
 /** Every account the automated sports pipelines create markets as. */
+/**
+ * Whether a topic slug is in the official Manifold Sports namespace. A sports
+ * job or a signed-in admin makes these topics, and the sports pages list
+ * markets by them.
+ */
+export const isOfficialSportsGroupSlug = (slug: string) =>
+  /^ms-official(-|$)/.test(slug)
+
 export const MANIFOLD_SPORTS_USER_IDS = [
   MANIFOLD_SPORTS_USER_ID_PROD,
   MANIFOLD_SPORTS_USER_ID_DEV,

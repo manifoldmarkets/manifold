@@ -1,6 +1,7 @@
 import { PGlite, type Transaction } from '@electric-sql/pglite'
 import type { Request } from 'express'
 
+import type { AuthedUser } from 'api/helpers/endpoint'
 import { updatePost } from 'api/update-post'
 import type { ValidatedAPIParams } from 'common/api/schema'
 import { MOD_IDS } from 'common/envs/constants'
@@ -61,7 +62,9 @@ const edit = (
 ) =>
   updatePost(
     { id: 'post', ...changes },
-    { uid, creds: { kind: 'key', data: 'test' } },
+    MOD_IDS.includes(uid)
+      ? ({ uid, creds: { kind: 'jwt', data: {} } } as unknown as AuthedUser)
+      : { uid, creds: { kind: 'key', data: 'test' } },
     {} as Request
   )
 
@@ -128,10 +131,16 @@ it('refuses an unlisting by an unrelated user', async () => {
   expect((await read()).visibility).toBe('public')
 })
 
-it('keeps the first unlisting when the author and moderator edit together', async () => {
-  await Promise.all([
-    edit(MOD_IDS[0], { visibility: 'unlisted' }),
-    edit('author', { visibility: 'unlisted' }),
-  ])
-  expect((await read()).unlistedById).toBe(MOD_IDS[0])
-})
+it.each([
+  [MOD_IDS[0], 'author'],
+  ['author', MOD_IDS[0]],
+])(
+  'records the moderator when %s and then %s unlist the post',
+  async (first, second) => {
+    await Promise.all([
+      edit(first, { visibility: 'unlisted' }),
+      edit(second, { visibility: 'unlisted' }),
+    ])
+    expect((await read()).unlistedById).toBe(MOD_IDS[0])
+  }
+)

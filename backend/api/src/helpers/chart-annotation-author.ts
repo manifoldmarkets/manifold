@@ -1,4 +1,8 @@
-import { APIError } from 'api/helpers/endpoint'
+import {
+  APIError,
+  type AuthedUser,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import { getActiveUserBans } from 'api/helpers/rate-limit'
 import { isUserBanned } from 'common/ban-utils'
 import type { Contract } from 'common/contract'
@@ -9,8 +13,9 @@ import { getContractSupabase, getUser } from 'shared/utils'
 // require current market permissions, even for the original note author.
 export async function getChartAnnotationAuthor(
   contractId: string,
-  uid: string
+  auth: AuthedUser
 ) {
+  const { uid } = auth
   const [contract, creator, bans] = await Promise.all([
     getContractSupabase(contractId),
     getUser(uid),
@@ -18,7 +23,11 @@ export async function getChartAnnotationAuthor(
   ])
   if (!contract || contract.deleted)
     throw new APIError(404, 'Market no longer exists.')
-  if (contract.creatorId !== uid) await throwErrorIfNotMod(uid)
+  if (contract.creatorId !== uid) {
+    await throwErrorIfNotMod(uid)
+    // A mod's API key is an ordinary key: staff powers take a session.
+    requireSignedInSession(auth, "annotate someone else's market")
+  }
   if (!creator || creator.userDeleted)
     throw new APIError(403, 'This account is unavailable.')
   if (

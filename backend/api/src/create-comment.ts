@@ -24,7 +24,12 @@ import { sanitizeJsonContent } from 'shared/utils'
 import { runTxnInBetQueue } from 'shared/txn/run-txn'
 import { getContract, getUser, log } from 'shared/utils'
 import { broadcastNewComment } from 'shared/websockets/helpers'
-import { APIError, type APIHandler, AuthedUser } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  AuthedUser,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 import { onCreateCommentOnContract } from './on-create-comment-on-contract'
 import { linkCommentToOpenDiscussion } from 'shared/social-discussion'
@@ -47,8 +52,10 @@ export const createComment: APIHandler<'comment'> =
       isModComment,
       isAiComment,
     } = props
-    if (isModComment && !isModId(auth.uid) && !isAdminId(auth.uid)) {
-      throw new APIError(403, 'Only moderators can post mod comments')
+    if (isModComment) {
+      if (!isModId(auth.uid) && !isAdminId(auth.uid))
+        throw new APIError(403, 'Only moderators can post mod comments')
+      requireSignedInSession(auth, 'post a moderator comment')
     }
     // A comment written on the market is always the market's own comment, as
     // written and under the market's rules. Whether it also shows on Yap never

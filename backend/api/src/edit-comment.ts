@@ -1,5 +1,9 @@
 import { validateComment } from 'api/create-comment'
-import { APIError, type APIHandler } from 'api/helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  requireSignedInSession,
+} from 'api/helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from 'api/helpers/rate-limit'
 import { JSONContent } from '@tiptap/core'
 import { ContractComment } from 'common/comment'
@@ -30,8 +34,16 @@ export const editComment: APIHandler<'edit-comment'> =
       if (comment.contractId !== contractId)
         throw new APIError(400, 'Comment does not belong to this market')
 
-      if (editor.id !== comment.userId && !isAdminId(editor.id))
-        throw new APIError(403, 'User is not the creator of the comment.')
+      if (editor.id !== comment.userId) {
+        if (!isAdminId(editor.id))
+          throw new APIError(403, 'User is not the creator of the comment.')
+        requireSignedInSession(auth, "edit someone else's comment")
+      }
+      // A mod comment keeps its label when it is edited, so the new text
+      // still speaks as a moderator. Editing one needs a session, for its
+      // author too.
+      if (comment.isModComment)
+        requireSignedInSession(auth, 'edit a mod comment')
 
       // An edit made on the market follows the market's rules and stores the
       // document as written. If the comment is also on Yap, its copy there is
