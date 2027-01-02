@@ -1,7 +1,7 @@
 import { PGlite, Transaction } from '@electric-sql/pglite'
 
 import { API } from 'common/api/schema'
-import { STARTING_BALANCE } from 'common/economy'
+import { getStartingBalance } from 'common/economy'
 import { createUserMain } from './create-user-main'
 import { generateAvatarUrl } from './helpers/generate-and-update-avatar-urls'
 import { onCreateUser } from './helpers/on-create-user'
@@ -110,16 +110,15 @@ const signup = (visitedContractIds?: string[]) =>
   createUserMain({ visitedContractIds }, 'alice', '192.0.2.1', undefined)
 
 it('returns the balance and deposits committed by the signup credit', async () => {
+  const grant = getStartingBalance()
   const { result } = await signup()
   const { rows } = await db.query(
     "select balance, total_deposits from users where id = 'alice'"
   )
-  expect(rows).toEqual([
-    { balance: STARTING_BALANCE, total_deposits: STARTING_BALANCE },
-  ])
+  expect(rows).toEqual([{ balance: grant, total_deposits: grant }])
   expect(result.user).toMatchObject({
-    balance: STARTING_BALANCE,
-    totalDeposits: STARTING_BALANCE,
+    balance: grant,
+    totalDeposits: grant,
   })
   expect(result.privateUser.id).toBe('alice')
 })
