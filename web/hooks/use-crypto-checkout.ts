@@ -242,6 +242,7 @@ export const useCryptoCheckout = (props: {
               clientSecret: openOrder.clientSecret,
               onMethodPicked: () => noteProgress(openOrder.orderId, 'method'),
               onPaid: () => {
+                if (progress.current?.orderId !== openOrder.orderId) return
                 noteProgress(openOrder.orderId, 'payment')
                 setReceivedBefore(order?.receivedDollars ?? 0)
               },

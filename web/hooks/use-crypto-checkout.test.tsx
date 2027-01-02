@@ -261,6 +261,21 @@ test('paying the rest never asks for the same money twice', async () => {
   assert.equal(checkout.payment?.isMoreComing, false)
 })
 
+test('a late answer for an old order does not touch a part payment', async () => {
+  const first = await openWindow()
+  await settled(first.onMethodPicked)
+  await settled(first.onClose)
+  await settled(() => void checkout.cancel())
+
+  created = async () => ({ orderId: 'order-2', clientSecret: 'secret-2' })
+  latest = async () => makeOrder('processing', { receivedDollars: 6 })
+  await settled(() => void checkout.start({ amountDollars: 10 }))
+  await settled(paymentWindow().onPaid)
+  await settled(paymentWindow().onClose)
+  await settled(first.onPaid)
+  assert.equal(checkout.payment?.isMoreComing, true)
+})
+
 test('a payment made while canceling stays on screen', async () => {
   let answer = () => {}
   canceled = () =>

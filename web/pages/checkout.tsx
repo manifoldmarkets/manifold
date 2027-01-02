@@ -10,6 +10,7 @@ import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
 import { useUser } from 'web/hooks/use-user'
 import { useAdmin } from 'web/hooks/use-admin'
 import { clearAPIGetterCache } from 'client-common/hooks/use-api-getter'
+import { removePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { useCryptoCheckout } from 'web/hooks/use-crypto-checkout'
 import { useEffect, useRef, useState } from 'react'
@@ -225,11 +226,17 @@ function CheckoutContent() {
       refreshCryptoStatus()
     },
   })
-  // Mana can arrive after the buyer leaves, so the next visit asks again.
+  // Mana can arrive after the buyer leaves, so the next visit starts over
+  // instead of showing an old bonus or offer.
   useEffect(
     () => () => {
-      clearAPIGetterCache('get-crypto-purchase-status')
-      clearAPIGetterCache('get-personalized-mana-offers')
+      for (const path of [
+        'get-crypto-purchase-status',
+        'get-personalized-mana-offers',
+      ] as const) {
+        clearAPIGetterCache(path)
+        removePersistentInMemoryState(path)
+      }
     },
     []
   )
