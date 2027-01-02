@@ -459,8 +459,11 @@ function PreviewVolume({
 }) {
   const [level, setLevel] = useState(100)
   const previous = useRef(100)
+  // Remember the level before a gesture, not each step on the way to zero.
+  const remember = () => {
+    if (level > 0) previous.current = level
+  }
   const change = (percent: number) => {
-    if (percent > 0) previous.current = percent
     setLevel(percent)
     player.setVolume(percent / 100)
   }
@@ -485,7 +488,7 @@ function PreviewVolume({
           Preview volume
           <span className="tabular-nums">{level}%</span>
         </div>
-        <div className="-ml-2 flex items-center gap-1">
+        <div className="-mr-2 flex items-center gap-1">
           <input
             type="range"
             aria-label="Preview volume"
@@ -494,13 +497,21 @@ function PreviewVolume({
             max={100}
             value={level}
             aria-valuetext={level + '%'}
+            onPointerDown={remember}
+            onKeyDown={(e) => {
+              // Repeated small decrements shouldn't set a near-silent restore point.
+              if (!e.repeat && (level >= 10 || e.key === 'Home')) remember()
+            }}
             onChange={(e) => change(e.currentTarget.valueAsNumber)}
             className="accent-primary-600 h-9 w-0 min-w-0 flex-1 cursor-pointer"
           />
           <button
             type="button"
-            className="hover:text-primary-600 hover:bg-primary-50 order-first flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-            onClick={() => change(level ? 0 : previous.current)}
+            className="hover:text-primary-600 hover:bg-primary-50 flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+            onClick={() => {
+              remember()
+              change(level ? 0 : previous.current)
+            }}
             aria-label={action}
             disabled={disabled}
             title={action}
