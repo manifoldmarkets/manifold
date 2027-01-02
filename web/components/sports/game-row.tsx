@@ -523,7 +523,7 @@ function GameCard(props: GameRowProps) {
                           label={`Bet on ${team.name}`}
                           onClick={() => onBet(outcome)}
                           className={clsx(
-                            'ring-ink-900/5 relative max-w-full shadow-sm ring-1',
+                            'ring-ink-900/5 relative max-w-full shadow-sm ring-1 enabled:active:ring-2 enabled:active:ring-teal-500',
                             !held &&
                               '!bg-canvas-0 enabled:hover:!bg-teal-500 enabled:hover:!text-white',
                             game.draw
