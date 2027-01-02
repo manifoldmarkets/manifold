@@ -144,6 +144,8 @@ const newDatabase = async (state: StartState) => {
     -- Only so the March migration file can run as written.
     create table kyc_bonus_rewards (user_id text);
     create table audit_events (id text);
+    create table users (id text primary key);
+    insert into users (id) values ('${USER}'), ('${MOD}'), ('${ADMIN}');
 
     alter table reports owner to table_owner;
     alter table mod_reports owner to table_owner;
