@@ -26,12 +26,14 @@ const waitForImagesAbove = (element: HTMLElement, timeoutMs: number) => {
 }
 
 export const scrollIntoViewCentered = (element: HTMLElement) => {
+  let cancelled = false
   // Small delay to ensure iOS scroll container is set up (it's applied via useEffect)
   // and layout is complete
-  setTimeout(async () => {
+  const timer = setTimeout(async () => {
     // Wait for images above the target to load so the layout settles before we scroll;
     // otherwise late-loading images push the target below the centered position.
     await waitForImagesAbove(element, 1500)
+    if (cancelled || !element.isConnected) return
 
     // On iOS, we use a .page-scroll-container with position:fixed and overflow-y:auto,
     // so we need to scroll that container instead of the window.
@@ -72,4 +74,9 @@ export const scrollIntoViewCentered = (element: HTMLElement) => {
       window.scrollTo(0, middle)
     }
   }, 100)
+
+  return () => {
+    cancelled = true
+    clearTimeout(timer)
+  }
 }
