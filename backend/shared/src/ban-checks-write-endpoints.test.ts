@@ -131,7 +131,7 @@ const typed = (handler: unknown, props: object): Run => {
 }
 const legacy = (handler: unknown, body: object): Run => {
   const run = handler as (req: object, auth: object) => unknown
-  return async (uid) => run({ body }, { uid })
+  return async (uid) => run({ body }, { uid, creds: { kind: 'jwt', data: {} } })
 }
 const dashboard = { title: 'Board', items: [], topics: [] }
 
@@ -357,11 +357,13 @@ describe('a margin loan that waited in the queue', () => {
 
 describe('tasks', () => {
   const postingBan = () => ({ [USER]: { bans: [ban('posting')] } })
+  const isTaskLock = (query: string) =>
+    /from tasks[\s\S]*for update/.test(query)
   const taskRow = (creator_id: string, assignee_id: string) => {
     answer = (_method, query) => {
-      if (query.includes('select creator_id, assignee_id from tasks'))
-        return { creator_id, assignee_id }
+      if (isTaskLock(query)) return { creator_id, assignee_id, category_id: -1 }
       if (query.startsWith('update tasks')) return { id: 7 }
+      if (query.includes('from categories c')) return { id: 3 }
       return NOT_ANSWERED
     }
   }
@@ -412,8 +414,8 @@ describe('tasks', () => {
       success: true,
     })
     expect(queries[1]).toMatchObject({
-      query: expect.stringContaining('set assignee_id = $3'),
-      params: [7, USER, USER],
+      query: expect.stringMatching(/^update tasks/),
+      params: [7, USER, `"assignee_id"='${USER}'`],
     })
     expect(banChecks()).toHaveLength(0)
   })
@@ -437,15 +439,26 @@ describe('tasks', () => {
       { completed: true },
       { priority: 2 },
       { archived: true },
-      { category_id: 3 },
     ]) {
       await expect(update(props)).resolves.toEqual({ success: true })
     }
-    expect(queries).toHaveLength(4)
-    for (const { query, client } of queries) {
-      expect(query).toMatch(/^update tasks/)
-      expect(client).toBe(db)
-    }
+    expect(banChecks()).toHaveLength(0)
+    expect(
+      queries.filter(({ query }) => query.startsWith('update tasks'))
+    ).toHaveLength(3)
+    // A move checks the category in the write's transaction, not the ban.
+    queries = []
+    await expect(update({ category_id: 3 })).resolves.toEqual({
+      success: true,
+    })
+    const [lock, check, write] = queries
+    expect(queries).toHaveLength(3)
+    expect(isTaskLock(lock.query)).toBe(true)
+    expect(check.query).toContain('from categories c')
+    expect(write.query).toMatch(/^update tasks/)
+    expect(check.client).toBe(lock.client)
+    expect(write.client).toBe(lock.client)
+    expect(lock.client).not.toBe(db)
   })
 
   it('locks, checks the message ban and edits a shared task in one transaction', async () => {
@@ -464,15 +477,12 @@ describe('tasks', () => {
     expect(check.params).toEqual([USER])
     expect(check.client).toBe(lock.client)
     expect(write.query).toContain('update tasks')
-    expect(write.params).toEqual([7, USER, 'reworded'])
+    expect(write.params).toEqual([7, USER, `"text"='reworded'`])
     expect(write.client).toBe(lock.client)
   })
 
   it('still says not found for a task that is not theirs', async () => {
-    answer = (_method, query) =>
-      query.includes('select creator_id, assignee_id from tasks')
-        ? null
-        : NOT_ANSWERED
+    answer = (_method, query) => (isTaskLock(query) ? null : NOT_ANSWERED)
     await expect(update({ text: 'reworded' })).rejects.toMatchObject({
       code: 404,
     })

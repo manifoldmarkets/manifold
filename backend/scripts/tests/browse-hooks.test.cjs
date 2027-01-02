@@ -903,6 +903,50 @@ test('the notification bell resumes from the newest HTTP row after a live delive
   assert.equal(stored.get('latest-notification-time-bob'), live.createdTime)
 })
 
+test("a late notification read never lands in the next account's cache", async () => {
+  const reads = { alice: deferred(), bob: deferred() }
+  let userId = 'alice'
+  const api = () => reads[userId].promise
+
+  const stored = new Map()
+  // Like the real hook: the setter writes to whichever key is current.
+  function usePersistentLocalState(initialValue, key) {
+    const [value, setValue] = React.useState(
+      () => stored.get(key) ?? initialValue
+    )
+    React.useEffect(() => {
+      if (value !== undefined) stored.set(key, value)
+    }, [key, value])
+    return [value, setValue, true]
+  }
+  const { useNotifications } = load(
+    'client-common/src/hooks/use-notifications.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'client-common/hooks/use-api-subscription': {
+        useApiSubscription: () => {},
+      },
+    }
+  )
+  const bell = await mount(() =>
+    useNotifications(userId, api, usePersistentLocalState, 30, true)
+  )
+
+  userId = 'bob'
+  await bell.rerender()
+  await act(async () => reads.bob.resolve([{ id: 'bob-1', createdTime: 5 }]))
+  await act(async () =>
+    reads.alice.resolve([{ id: 'alice-private', createdTime: 10 }])
+  )
+
+  assert.deepEqual(
+    Array.from(stored.get('notifications-bob'), (n) => n.id),
+    ['bob-1']
+  )
+  assert.equal(stored.get('latest-notification-time-bob'), 5)
+})
+
 test('same-user refresh failure retains the JWT, and a later refresh replaces it', async () => {
   const f = await authFixture()
   await act(async () => f.change('alice'))
