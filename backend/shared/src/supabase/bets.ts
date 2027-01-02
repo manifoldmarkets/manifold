@@ -58,6 +58,20 @@ export const getBetsWithFilterSql = (options: APIParams<'bets'>) => {
     excludeApi,
   } = options
 
+  // One market's chart without redemptions: everything it needs is in the
+  // index contract_bets_historical_probs_non_redemption.
+  const isIndexedChart =
+    !!points &&
+    !!filterRedemptions &&
+    // An empty id is no market: see the first condition below.
+    !!contractId &&
+    !Array.isArray(contractId) &&
+    !userId &&
+    !kinds &&
+    !commentRepliesOnly &&
+    !excludeApi &&
+    minAmount === undefined
+
   const conditions = buildArray(
     !contractId && [
       join('contracts on contracts.id = contract_bets.contract_id'),
@@ -115,11 +129,12 @@ export const getBetsWithFilterSql = (options: APIParams<'bets'>) => {
 
     filterRedemptions && where('is_redemption = false'),
 
-    // With redemptions filtered out above, every row left passes this, and a
-    // count that has to check it reads each row from the table when the index
-    // alone would do. Other queries keep it, so their plans don't change.
+    // With redemptions filtered out above, every row left passes this. A count
+    // or a chart that has to check it reads each row from the table when the
+    // index alone would do. Other queries keep it, so their plans don't change.
     !includeZeroShareRedemptions &&
       !(count && filterRedemptions) &&
+      !isIndexedChart &&
       where(`(shares != 0 or is_redemption = false or loan_amount != 0)`),
 
     excludeApi &&
@@ -150,10 +165,21 @@ export const getBetsWithFilterSql = (options: APIParams<'bets'>) => {
       )
     : select('contract_bets.*')
 
+  // A limited points query returns a random sample from across the whole
+  // history; callers sort it by createdTime later.
   const ordering = points
-    ? // Intentionally order by random bet_id so limited points queries
-      // sample across the full history; callers sort by createdTime later.
-      orderBy('contract_bets.bet_id')
+    ? isIndexedChart
+      ? // A hash of the trade's time is as random as its id, and the time is in
+        // the index. Sampling by bet_id, which is not, fetched every one of the
+        // market's trades from the table: over a minute on a big market, so its
+        // chart never loaded. The rest settles ties the same way every time:
+        // trades on several answers at once share a time.
+        orderBy(
+          'hashint8((extract(epoch from contract_bets.created_time) * 1000000)::bigint), contract_bets.created_time, contract_bets.answer_id'
+        )
+      : // The rest read the table anyway. In id order, one that wants few rows
+        // can stop early.
+        orderBy('contract_bets.bet_id')
     : orderBy(
         `contract_bets.created_time ${order ? order.toLowerCase() : 'desc'}`
       )
