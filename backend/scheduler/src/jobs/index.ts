@@ -32,6 +32,7 @@ import { denormalizeAnswers } from './denormalize-answers'
 import { drizzleLiquidity } from './drizzle-liquidity'
 import { createJob as createCronJob, JobContext, JobOptions } from './helpers'
 import { pollPollResolutions } from './poll-poll-resolutions'
+import { processMembershipGrants } from './process-membership-grants'
 import { processMembershipRenewals } from './process-membership-renewals'
 import { checkSubscriptionExpiry } from './check-subscription-expiry'
 import { expirePersonalizedManaOffers } from './expire-personalized-mana-offers'
@@ -58,8 +59,10 @@ import { scoreContracts } from './score-contracts'
 import { sendMarketCloseEmails } from './send-market-close-emails'
 import { sendPrizeEndingSoonNotifications } from './send-prize-ending-soon-notifications'
 import { sendStreakExpirationNotification } from './streak-expiration-notice'
+import { settleTrophyPrizes } from './settle-trophy-prizes'
 import { unbanUsers } from './unban-users'
 import { updateLeague } from './update-league'
+import { updateTrophyRanks } from './update-trophy-ranks'
 import { updateLeagueRanks } from './update-league-ranks'
 import { updateStatsCore } from './update-stats'
 import { checkStatsFreshness } from './check-stats-freshness'
@@ -327,6 +330,16 @@ export function createJobs(jobSet: SchedulerJobSet) {
       updateClassificationAudit
     ),
     createJob(
+      'process-membership-grants',
+      '0 */2 * * * *',
+      processMembershipGrants
+    ),
+    createJob(
+      'settle-trophy-prizes',
+      '30 */2 * * * *', // every 2 minutes, between membership grant runs
+      settleTrophyPrizes
+    ),
+    createJob(
       'process-membership-renewals',
       '0 0 8 * * *', // daily at 8:00 AM LA
       processMembershipRenewals
@@ -414,6 +427,7 @@ export function createJobs(jobSet: SchedulerJobSet) {
       '0 50 3 * * *', // daily at 3:50 AM LA
       refreshAchAccountAge
     ),
+    createJob('update-trophy-ranks', '0 10 4 * * *', updateTrophyRanks),
     createJob(
       'update-user-metric-periods',
       '0 0 2 * * *', // daily at 2:00 AM LA

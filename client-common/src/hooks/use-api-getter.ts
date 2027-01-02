@@ -4,6 +4,7 @@ import { usePersistentInMemoryState } from './use-persistent-in-memory-state'
 import { useEvent } from './use-event'
 import { apiWithoutAuth } from '../lib/api'
 import { APIError } from 'common/api/utils'
+import { BaseApiCallOptions } from 'common/util/api'
 const promiseCache: Record<string, Promise<unknown> | undefined> = {}
 
 // Forgets every cached read of `path`, or those whose props `matches`:
@@ -36,6 +37,12 @@ export function prepopulateCache<P extends APIPath>(
 ) {
   const key = `${path}-${JSON.stringify(props)}`
   promiseCache[key] = Promise.resolve(data)
+}
+
+// Most answers depend on who asks, and the keys above don't say who did: call
+// this when the page leaves an account.
+export function clearAllAPIGetterCache() {
+  for (const key of Object.keys(promiseCache)) delete promiseCache[key]
 }
 
 // react query at home
@@ -74,7 +81,7 @@ export const useAPIGetterWithCall = <P extends APIPath>(
   // call (different props, or a refresh) is dropped: the setter always writes
   // to the latest key, so applying it would show stale data under new props.
   const generation = useRef(0)
-  const getAndSetData = useEvent(async () => {
+  const getAndSetData = useEvent(async (options?: BaseApiCallOptions) => {
     if (!props || !enabled) return
     setError(undefined)
     const mine = ++generation.current
@@ -82,7 +89,7 @@ export const useAPIGetterWithCall = <P extends APIPath>(
     let promise = promiseCache[key] as Promise<APIResponse<P>> | undefined
     if (!promise) {
       // A fresh copy for each call, whatever the call does with it.
-      promise = apiCall(path, { ...props })
+      promise = apiCall(path, { ...props }, options)
       promiseCache[key] = promise
     }
 
@@ -120,7 +127,15 @@ export const useAPIGetterWithCall = <P extends APIPath>(
     await getAndSetData()
   }
 
-  return { data, error, refresh, setData, loading }
+  // A refresh that skips the browser's HTTP cache. Use it after a mutation:
+  // an endpoint with a cache policy can otherwise hand back the response from
+  // before it.
+  const refreshFresh = async () => {
+    promiseCache[key] = undefined
+    await getAndSetData({ cache: 'no-store' })
+  }
+
+  return { data, error, refresh, refreshFresh, setData, loading }
 }
 
 function deepCopyWithoutKeys(obj: any, keysToRemove: string[]): any {

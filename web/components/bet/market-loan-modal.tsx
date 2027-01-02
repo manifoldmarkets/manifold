@@ -28,7 +28,8 @@ export function MarketLoanModal(props: {
   }, [isOpen, user.hasSeenLoanModal])
 
   const currentFreeLoan = loanData?.currentFreeLoan ?? 0
-  const currentMarginLoan = loanData?.currentMarginLoan ?? 0
+  const marginInterest = loanData?.currentMarginInterest ?? 0
+  const currentMarginLoan = (loanData?.currentMarginLoan ?? 0) + marginInterest
   const totalOutstandingLoan = currentFreeLoan + currentMarginLoan
 
   return (
@@ -107,6 +108,11 @@ export function MarketLoanModal(props: {
                     <span className="text-xs text-amber-600 dark:text-amber-400">
                       Outstanding
                     </span>
+                    {marginInterest > 0 && (
+                      <span className="text-xs text-amber-600 dark:text-amber-400">
+                        Incl. ~{formatMoney(marginInterest)} accrued interest
+                      </span>
+                    )}
                   </Col>
                 </Row>
               </div>

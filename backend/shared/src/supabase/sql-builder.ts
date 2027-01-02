@@ -42,7 +42,8 @@ export function buildSql(...parts: Args): SqlBuilder {
     where: definedParts.flatMap((part) => part.where || []),
     orderBy: definedParts.flatMap((part) => part.orderBy || []),
     groupBy: definedParts.flatMap((part) => part.groupBy || []),
-    limit: last(definedParts.filter((part) => part.limit))?.limit,
+    // 0 is a real limit, so test for null rather than truthiness.
+    limit: last(definedParts.filter((part) => part.limit != null))?.limit,
     offset: last(definedParts.filter((part) => part.offset))?.offset,
   }
 }
@@ -123,7 +124,7 @@ export function renderSql(...args: Args) {
       `where ${where.map((clause) => `(${clause})`).join(' and ')}`,
     groupBy.length && `group by ${groupBy.join(', ')}`,
     orderBy.length && `order by ${orderBy.join(', ')}`,
-    limit && `limit ${limit}`,
-    limit && offset && `offset ${offset}`
+    limit != null && `limit ${limit}`,
+    limit != null && offset && `offset ${offset}`
   ).join('\n')
 }

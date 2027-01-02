@@ -11,6 +11,7 @@ import { convertContract } from 'common/supabase/contracts'
 import { HOUR_MS } from 'common/util/time'
 import { log } from 'shared/monitoring/log'
 import { getContractsDirect } from 'shared/supabase/contracts'
+import { RELATED_MARKETS_BY_GROUP_SQL } from 'shared/supabase/related-markets-by-group'
 import { cleanContractForStaticProps } from 'api/get-related-markets'
 
 type cacheType = {
@@ -30,79 +31,8 @@ export const getRelatedMarketsByGroup: APIHandler<
     return refreshedRelatedMarkets(contractId, cachedResults, pg)
   }
 
-  const query = `
-    with group_related as (
-      select distinct on (other_contracts.importance_score, other_contracts.slug) 
-        other_contracts.data,
-        other_contracts.importance_score,
-        other_contracts.slug
-      from contracts
-        join group_contracts on contracts.id = group_contracts.contract_id
-        join contracts as other_contracts on other_contracts.id in (
-          select gc.contract_id
-          from group_contracts gc
-          where gc.group_id in (
-            select group_id
-            from group_contracts
-            where contract_id = $1
-          )
-        )
-      where contracts.id = $1
-        and other_contracts.resolution_time is null
-        and other_contracts.visibility = 'public'
-        and other_contracts.deleted = false
-        and (
-          other_contracts.close_time > now()
-          or (
-            other_contracts.mechanism = 'perp'
-            and other_contracts.close_time is null
-          )
-        )
-        and other_contracts.id != $1
-        and other_contracts.creator_id != contracts.creator_id
-    ),
-    group_and_creator_related as (
-      select distinct on (other_contracts.importance_score, other_contracts.slug) 
-        other_contracts.data,
-        other_contracts.importance_score,
-        other_contracts.slug
-      from contracts
-        join group_contracts on contracts.id = group_contracts.contract_id
-        join contracts as other_contracts on other_contracts.id in (
-          select gc.contract_id
-          from group_contracts gc
-          where gc.group_id in (
-            select group_id
-            from group_contracts
-            where contract_id = $1
-          )
-        )
-      where contracts.id = $1
-        and other_contracts.resolution_time is null
-        and other_contracts.visibility = 'public'
-        and other_contracts.deleted = false
-        and (
-          other_contracts.close_time > now()
-          or (
-            other_contracts.mechanism = 'perp'
-            and other_contracts.close_time is null
-          )
-        )
-        and other_contracts.id != $1
-        and other_contracts.creator_id = contracts.creator_id
-    ),
-    combined_results as (
-      select * from group_related
-      union all
-      select * from group_and_creator_related
-    )
-    select data
-    from combined_results
-    order by importance_score desc, slug
-    offset $3 limit $2
-  `
   const groupContracts = await pg.map(
-    query,
+    RELATED_MARKETS_BY_GROUP_SQL,
     [contractId, limit, offset],
     convertContract
   )

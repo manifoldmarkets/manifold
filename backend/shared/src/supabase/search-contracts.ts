@@ -373,6 +373,33 @@ export type SearchTypes =
   // Perp tickers, matched on data->>'ticker' (no tsvector covers them).
   | 'ticker'
 
+// Markets of these types have no rows in `answers`, so a lookup of answer
+// text can never find one.
+const CONTRACT_TYPES_WITHOUT_ANSWERS: readonly string[] = [
+  'BINARY',
+  'STONK',
+  'BOUNTIED_QUESTION',
+  'POLL',
+  'PERP',
+]
+
+/** The lookups a search runs. The API merges and ranks what they return. */
+export const getLexicalSearchTypes = (term: string, contractType: string) =>
+  buildArray<SearchTypes>(
+    // A single token might be a perp ticker ("BTC"), which no tsvector
+    // covers; a multi-word query never is, so that lookup is skipped.
+    isPerpTickerSearchTerm(term) && 'ticker',
+    'prefix',
+    'without-stopwords',
+    // This lookup joins on the answers whose text matches the term, with or
+    // without a term. No answer matches an empty one.
+    term.length > 0 &&
+      !CONTRACT_TYPES_WITHOUT_ANSWERS.includes(contractType) &&
+      'answer',
+    'with-stopwords',
+    'description'
+  )
+
 // Full-text search finds nothing unless the user guesses a word that is
 // literally in the question, so a near miss lands on "only nothingness"
 // while a well-matched market sits one synonym away. Every open market
