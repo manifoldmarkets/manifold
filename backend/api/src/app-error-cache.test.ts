@@ -58,12 +58,20 @@ describe('cacheController', () => {
     return appendHeader
   }
 
+  // Public policies set here, so the tests don't depend on a route's own.
+  const publicRoute = {
+    ...API['get-posts'],
+    cache: 'public, max-age=5, stale-while-revalidate=10',
+  }
+  const authedRoute = {
+    ...API['get-daily-changed-metrics-and-contracts'],
+    cache: 'public, max-age=900, stale-while-revalidate=90',
+  }
+
   it.each(['Bearer token', undefined])(
     'keeps an auth-required route private with Authorization %s',
     (authorization) => {
-      expect(
-        header(API['get-daily-changed-metrics-and-contracts'], authorization)
-      ).toHaveBeenCalledWith(
+      expect(header(authedRoute, authorization)).toHaveBeenCalledWith(
         'Cache-Control',
         'private, max-age=900, stale-while-revalidate=90'
       )
@@ -71,14 +79,14 @@ describe('cacheController', () => {
   )
 
   it('keeps anonymous reads public on a route with optional auth', () => {
-    const route = API['get-posts']
+    const route = publicRoute
     expect(header(route)).toHaveBeenCalledWith('Cache-Control', route.cache)
   })
 
   it.each(['Bearer token', 'Key token', ''])(
     'makes a public policy private whenever Authorization is present (%s)',
     (authorization) => {
-      expect(header(API['get-posts'], authorization)).toHaveBeenCalledWith(
+      expect(header(publicRoute, authorization)).toHaveBeenCalledWith(
         'Cache-Control',
         'private, max-age=5, stale-while-revalidate=10'
       )
@@ -86,7 +94,7 @@ describe('cacheController', () => {
   )
 
   it('treats X-Local-User as signed in only in local mode', () => {
-    const route = API['get-posts']
+    const route = publicRoute
     mockLocalOnly = true
     expect(header(route, undefined, 'alice')).toHaveBeenCalledWith(
       'Cache-Control',
@@ -96,7 +104,7 @@ describe('cacheController', () => {
   })
 
   it('ignores X-Local-User in deployed mode', () => {
-    const route = API['get-posts']
+    const route = publicRoute
     expect(header(route, undefined, 'alice')).toHaveBeenCalledWith(
       'Cache-Control',
       route.cache
