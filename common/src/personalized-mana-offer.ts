@@ -5,6 +5,11 @@ export const OFFER_PRICE_STRIPE = 40
 export const OFFER_PRICE_CRYPTO = 35
 export const OFFER_DURATION_MS = 72 * 60 * 60 * 1000
 
+// An offer paid for in time still gets its price if the payment is confirmed
+// up to this long after the offer ends. Keep in sync with the Stripe and Daimo
+// webhooks and the expire-personalized-mana-offers job, which spell it out.
+export const OFFER_REDEMPTION_GRACE_MINUTES = 120
+
 // Standard rate is 100 mana / $1, so M5,000 normally costs $50. Best
 // discount path is crypto, so e.g. $35 = 30% off the $50 anchor. While crypto
 // is switched off the best price is the card's, e.g. $40 = 20% off, so offer
@@ -16,7 +21,7 @@ export const OFFER_MAX_DISCOUNT_PCT = Math.round(
     100
 )
 
-// Cross-method lock window. When a Stripe or Daimo session is opened for an
+// Cross-method lock window. When a Stripe or crypto session is opened for an
 // offer, we mark the offer pending for this many minutes; further session
 // attempts (any payment method) are rejected with a 409 until the lock
 // expires or the session resolves. Prevents the "I accidentally paid full

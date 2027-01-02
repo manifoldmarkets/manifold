@@ -124,6 +124,7 @@ export const createcheckoutsession = async (req: Request, res: Response) => {
       status: string
       expires_at: string | null
       payment_pending_at: string | null
+      payment_pending_session_id: string
     }>(
       `update personalized_mana_offers
           set payment_pending_session_id = 'pending-' || gen_random_uuid()::text,
@@ -136,7 +137,7 @@ export const createcheckoutsession = async (req: Request, res: Response) => {
             payment_pending_at is null
             or payment_pending_at < now() - ($3 || ' minutes')::interval
           )
-       returning id, status, expires_at, payment_pending_at`,
+       returning id, status, expires_at, payment_pending_at, payment_pending_session_id`,
       [offerId, userId, String(PAYMENT_PENDING_LOCK_MINUTES)]
     )
 
@@ -181,13 +182,14 @@ export const createcheckoutsession = async (req: Request, res: Response) => {
       promotionCodeId = await getOrCreateStripePromotionCodeForOffer(offerId)
     } catch (e: unknown) {
       // Roll back the pending lock so the user can retry — the Stripe API
-      // call failed, which is on us, not them.
+      // call failed, which is on us, not them. Only this checkout's own lock:
+      // another one may have taken the offer since.
       await pg.none(
         `update personalized_mana_offers
             set payment_pending_session_id = null,
                 payment_pending_at = null
-          where id = $1`,
-        [offerId]
+          where id = $1 and payment_pending_session_id = $2`,
+        [offerId, offer.payment_pending_session_id]
       )
       console.error('Failed to create Stripe promotion code:', e)
       res.status(500).send('Failed to start personalized offer checkout')
@@ -378,9 +380,7 @@ const issueMoneys = async (session: StripeSession) => {
   const fs = getFirestore()
   const id = await fs.runTransaction(async (trans) => {
     const query = await trans.get(
-      fs
-        .collection('stripe-transactions')
-        .where('sessionId', '==', sessionId)
+      fs.collection('stripe-transactions').where('sessionId', '==', sessionId)
     )
     if (!query.empty) {
       log('session', sessionId, 'already processed')
@@ -438,16 +438,22 @@ const issueMoneys = async (session: StripeSession) => {
           // and still expects offer-rate value for their $40 payment.
           // Try to claim any other active offer for this user, soonest-
           // expiring first. SKIP LOCKED so we don't deadlock with a peer
-          // webhook running the same fallback.
+          // webhook running the same fallback. Not one that a crypto order is
+          // being paid for right now.
           const fallback = await tx.oneOrNone<{ id: string }>(
             `select id from personalized_mana_offers
               where user_id = $1
                 and status = 'active'
                 and expires_at + interval '2 hours' > now()
+                and not coalesce(
+                  payment_pending_session_id like 'crypto-%'
+                    and payment_pending_at >= now() - $2 * interval '1 minute',
+                  false
+                )
               order by expires_at asc
               limit 1
               for update skip locked`,
-            [userId]
+            [userId, PAYMENT_PENDING_LOCK_MINUTES]
           )
           if (fallback) {
             const fallbackClaim = await tx.result(
@@ -473,7 +479,13 @@ const issueMoneys = async (session: StripeSession) => {
             deposit = tierDeposit ?? price * 100
             log.warn(
               'Stripe offer not claimable + no fallback, falling back to standard rate',
-              { offerId, userId, sessionId, intendedDeposit, actualDeposit: deposit }
+              {
+                offerId,
+                userId,
+                sessionId,
+                intendedDeposit,
+                actualDeposit: deposit,
+              }
             )
           }
         }

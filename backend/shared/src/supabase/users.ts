@@ -153,17 +153,26 @@ export const updateUser = async (
 // webhooks so the promotion rule has a single source of truth.
 export const recordManaPurchase = async (
   tx: SupabaseDirectClient,
-  userId: string
+  userId: string,
+  // Pass false inside a transaction and broadcast after it commits.
+  options?: { broadcast?: boolean }
 ) => {
   const row = await tx.oneOrNone<{ bonusEligibility: string | null }>(
     `select data->>'bonusEligibility' as "bonusEligibility"
        from users where id = $1`,
     [userId]
   )
-  await updateUser(tx, userId, {
-    purchasedMana: true,
-    ...(row?.bonusEligibility ? {} : { bonusEligibility: 'eligible' as const }),
-  })
+  return await updateUser(
+    tx,
+    userId,
+    {
+      purchasedMana: true,
+      ...(row?.bonusEligibility
+        ? {}
+        : { bonusEligibility: 'eligible' as const }),
+    },
+    options
+  )
 }
 
 // private_users has 2 columns that aren't in the data column

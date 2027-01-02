@@ -5,6 +5,7 @@ import { creategroup } from './create-group'
 import { unsubscribe } from './unsubscribe'
 import { stripewebhook, createcheckoutsession } from './stripe-endpoints'
 import { daimowebhook } from './daimo-webhook'
+import { unifoldwebhook } from './unifold-webhook'
 import { printfulWebhook } from './printful-webhook'
 import { markallnotifications } from './mark-all-notifications'
 import { updatememberrole } from './update-group-member-role'
@@ -106,6 +107,12 @@ export const addOldRoutes = (app: express.Application) => {
     allowCorsUnrestricted,
     express.raw({ type: 'application/json' }),
     daimowebhook
+  )
+  app.post(
+    '/unifold-webhook',
+    allowCorsUnrestricted,
+    express.raw({ type: 'application/json' }),
+    unifoldwebhook
   )
   app.post(
     '/printfulwebhook',

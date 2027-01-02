@@ -8019,6 +8019,11 @@
   resolved "https://registry.yarnpkg.com/@ungap/structured-clone/-/structured-clone-1.2.0.tgz#756641adb587851b5ccb3e095daf27ae581c8406"
   integrity sha512-zuVdFrMJiuCDQUMCzQaD6KL28MjnqqN8XnAqiEq9PNm/hCPTSGfrXCOfwj1ow4LFb/tNymJPwsNbVePc1xFqrQ==
 
+"@unifold/node@0.5.0":
+  version "0.5.0"
+  resolved "https://registry.yarnpkg.com/@unifold/node/-/node-0.5.0.tgz#39a8bc2cf44c8acdc633963d555383dbd42ce298"
+  integrity sha512-HKnV+vjBmbMoOROAIBS7+1Yma7x+z36xfFuM+qTV/7dASklO9EVzmzGuSVM/MFzPXSk2POdytd5qAG+IKM5EsA==
+
 "@vercel/og@0.5.20":
   version "0.5.20"
   resolved "https://registry.yarnpkg.com/@vercel/og/-/og-0.5.20.tgz#dedd4b433bc3c1fec67d70a577b5ce8569a67838"

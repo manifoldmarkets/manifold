@@ -239,12 +239,18 @@ type ManaPurchase = {
         daimoSessionId?: string
         daimoEventId?: string
         daimoTxHash?: string
+        unifoldPaymentId?: string
+        // crypto_orders.id
+        cryptoOrderId?: string
         type: 'crypto'
         paidInCents: number
         bonusAmount: number
         bonusPct: number
         isFirstCryptoPurchase: boolean
         isBulkPurchase: boolean
+        // Set when the purchase redeemed a personalized offer.
+        offerId?: string
+        personalizedOffer?: boolean
       }
 }
 

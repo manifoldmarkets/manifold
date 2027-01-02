@@ -8,7 +8,8 @@ import { createSupabaseDirectClient } from 'shared/supabase/init'
  *
  * Only clears the lock for offers that are still 'active' — once redeemed,
  * the lock is moot anyway. Self-targeted: a user can only release locks on
- * their own offers.
+ * their own offers. A crypto order's lock stays: only cancel-crypto-order
+ * knows whether its payment is already on the way.
  */
 export const releasePersonalizedManaOfferLock: APIHandler<
   'release-personalized-mana-offer-lock'
@@ -21,7 +22,8 @@ export const releasePersonalizedManaOfferLock: APIHandler<
             payment_pending_at = null
       where id = $1
         and user_id = $2
-        and status = 'active'`,
+        and status = 'active'
+        and payment_pending_session_id not like 'crypto-%'`,
     [offerId, auth.uid]
   )
 

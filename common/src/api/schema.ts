@@ -52,6 +52,10 @@ import {
   CREATEABLE_OUTCOME_TYPES,
   MarketContract,
 } from 'common/contract'
+import {
+  type CryptoOrder,
+  isCryptoPurchaseAmount,
+} from 'common/crypto-checkout'
 import { Dashboard } from 'common/dashboard'
 import { SWEEPS_MIN_BET } from 'common/economy'
 import {
@@ -305,7 +309,7 @@ export const API = (_apiTypeCheck = {
     authed: true,
     props: z
       .object({
-        token: z.enum(['MANA', 'CASH', 'LOAN']),
+        token: z.enum(['MANA', 'CASH', 'LOAN', 'CRYPTO']),
       })
       .strict(),
     returns: {} as { status: boolean },
@@ -4493,6 +4497,40 @@ export const API = (_apiTypeCheck = {
       sessionId: string
       clientSecret: string
     },
+  },
+  'create-crypto-order': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    // Either one of the fixed amounts, or an offer at its own price.
+    props: z.union([
+      z
+        .object({
+          amountDollars: z
+            .number()
+            .refine(isCryptoPurchaseAmount, 'Pick one of the listed amounts'),
+        })
+        .strict(),
+      z.object({ offerId: z.string().min(1) }).strict(),
+    ]),
+    returns: {} as {
+      orderId: string
+      clientSecret: string
+    },
+  },
+  'get-crypto-order': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.object({ orderId: z.string().uuid() }).strict(),
+    returns: {} as CryptoOrder,
+  },
+  'cancel-crypto-order': {
+    method: 'POST',
+    visibility: 'undocumented',
+    authed: true,
+    props: z.object({ orderId: z.string().uuid() }).strict(),
+    returns: {} as CryptoOrder,
   },
   'get-personalized-mana-offers': {
     method: 'GET',

@@ -94,7 +94,7 @@ VALUES (
 
 -- Enable trading (both MANA and CASH tokens)
 INSERT INTO system_trading_status (token, status)
-VALUES ('MANA', true), ('CASH', true)
+VALUES ('MANA', true), ('CASH', true), ('CRYPTO', true)
 ON CONFLICT (token) DO UPDATE SET status = true;
 
 -- Sample binary market

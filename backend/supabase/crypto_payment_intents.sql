@@ -1,5 +1,6 @@
--- Table for tracking processed Daimo Pay crypto payments
--- Used for idempotency to prevent double-crediting mana
+-- Crypto payments that were credited with mana. The unique intent_id (the
+-- provider's payment id) is what stops a second credit. Unpaid orders belong in
+-- crypto_orders: every row here counts as a past purchase.
 create table if not exists
   crypto_payment_intents (
     id bigint primary key generated always as identity not null,
@@ -8,7 +9,8 @@ create table if not exists
     created_time timestamp with time zone default now() not null,
     usdc_amount numeric(20, 6),
     mana_amount integer,
-    offer_id text
+    offer_id text,
+    provider text default 'daimo'::text not null
   );
 
 -- Foreign Keys
