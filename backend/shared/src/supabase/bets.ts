@@ -1,5 +1,6 @@
 import { APIParams } from 'common/api/schema'
 import { Bet, LimitBet } from 'common/bet'
+import { BET_COUNT_CAP } from 'common/bet-count'
 import { ContractComment } from 'common/comment'
 import { ContractMetric } from 'common/contract-metric'
 import { convertBet } from 'common/supabase/bets'
@@ -35,6 +36,10 @@ export const getBetsWithFilter = async (
   pg: SupabaseDirectClient,
   options: APIParams<'bets'>
 ) => {
+  return await pg.map(getBetsWithFilterSql(options), undefined, convertBet)
+}
+
+export const getBetsWithFilterSql = (options: APIParams<'bets'>) => {
   const {
     contractId,
     userId,
@@ -52,6 +57,20 @@ export const getBetsWithFilter = async (
     minAmount,
     excludeApi,
   } = options
+
+  // One market's chart without redemptions: everything it needs is in the
+  // index contract_bets_historical_probs_non_redemption.
+  const isIndexedChart =
+    !!points &&
+    !!filterRedemptions &&
+    // An empty id is no market: see the first condition below.
+    !!contractId &&
+    !Array.isArray(contractId) &&
+    !userId &&
+    !kinds &&
+    !commentRepliesOnly &&
+    !excludeApi &&
+    minAmount === undefined
 
   const conditions = buildArray(
     !contractId && [
@@ -110,7 +129,12 @@ export const getBetsWithFilter = async (
 
     filterRedemptions && where('is_redemption = false'),
 
+    // With redemptions filtered out above, every row left passes this. A count
+    // or a chart that has to check it reads each row from the table when the
+    // index alone would do. Other queries keep it, so their plans don't change.
     !includeZeroShareRedemptions &&
+      !(count && filterRedemptions) &&
+      !isIndexedChart &&
       where(`(shares != 0 or is_redemption = false or loan_amount != 0)`),
 
     excludeApi &&
@@ -121,33 +145,52 @@ export const getBetsWithFilter = async (
         minAmount,
       })
   )
-  const selection = count
-    ? select('count(contract_bets.*)')
-    : points
+  if (count) {
+    // Count takes precedence over points. A count has no chart ordering.
+    // Counts at most BET_COUNT_CAP rows, so the work is bounded whatever the
+    // market's size. `select 1` keeps the scan off the table where an index
+    // covers the filters. The request's `limit` never applied to a count.
+    const cappedRows = renderSql(
+      select('1'),
+      from('contract_bets'),
+      ...conditions,
+      limit(BET_COUNT_CAP)
+    )
+    return `select count(*) from (\n${cappedRows}\n) as capped_bets`
+  }
+
+  const selection = points
     ? select(
         'contract_bets.created_time, contract_bets.prob_before, contract_bets.prob_after, contract_bets.answer_id'
       )
     : select('contract_bets.*')
 
+  // A limited points query returns a random sample from across the whole
+  // history; callers sort it by createdTime later.
   const ordering = points
-    ? // Intentionally order by random bet_id so limited points queries
-      // sample across the full history; callers sort by createdTime later.
-      orderBy('contract_bets.bet_id')
-    : !count &&
-      orderBy(
+    ? isIndexedChart
+      ? // A hash of the trade's time is as random as its id, and the time is in
+        // the index. Sampling by bet_id, which is not, fetched every one of the
+        // market's trades from the table: over a minute on a big market, so its
+        // chart never loaded. The rest settles ties the same way every time:
+        // trades on several answers at once share a time.
+        orderBy(
+          'hashint8((extract(epoch from contract_bets.created_time) * 1000000)::bigint), contract_bets.created_time, contract_bets.answer_id'
+        )
+      : // The rest read the table anyway. In id order, one that wants few rows
+        // can stop early.
+        orderBy('contract_bets.bet_id')
+    : orderBy(
         `contract_bets.created_time ${order ? order.toLowerCase() : 'desc'}`
       )
 
-  const query = renderSql(
+  return renderSql(
     selection,
     from('contract_bets'),
     ...conditions,
     ordering,
-    limitValue && limit(limitValue)
+    limitValue != null && limit(limitValue)
   )
-  // console.log('getBetsWithFilter query:\n', query)
-
-  return await pg.map(query, undefined, convertBet)
 }
 
 export const getBetsRepliedToComment = async (

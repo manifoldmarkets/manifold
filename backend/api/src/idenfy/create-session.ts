@@ -92,7 +92,11 @@ export const createIdenfySession: APIHandler<'create-idenfy-session'> = async (
   log('iDenfy token response:', { scanRef: data.scanRef, clientId: data.clientId })
 
   if (!data.authToken || !data.scanRef) {
-    log.error('iDenfy response missing required fields:', data)
+    log.error('iDenfy response missing required fields:', {
+      userId: auth.uid,
+      scanRef: data.scanRef,
+      hasAuthToken: !!data.authToken,
+    })
     throw new APIError(500, 'Invalid response from verification service')
   }
 

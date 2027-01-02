@@ -179,7 +179,7 @@ export const FeedComment = memo(function FeedComment(props: {
 
         <Col
           className={clsx(
-            'grow rounded-lg rounded-tl-none px-3 pb-0.5 pt-1 transition-colors',
+            'min-w-0 grow rounded-lg rounded-tl-none px-3 pb-0.5 pt-1 transition-colors [&_iframe]:max-w-full',
             highlighted
               ? 'bg-primary-100 border-primary-300 border-2'
               : isPinned

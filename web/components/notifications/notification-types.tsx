@@ -6,6 +6,7 @@ import {
 } from '@heroicons/react/solid'
 import clsx from 'clsx'
 import { TRADED_TERM } from 'common/envs/constants'
+import { formatMembershipDate } from 'common/membership-grants'
 import {
   AirdropData,
   BetFillData,
@@ -15,6 +16,7 @@ import {
   ExtraPurchasedManaData,
   getSourceUrl,
   MembershipSubscriptionData,
+  freeDaysExpiryMessage,
   Notification,
   PaymentCompletedData,
   PrizeDrawingNotificationData,
@@ -1876,14 +1878,14 @@ function LiquidityReturnedNotification(props: {
   )
 }
 
-function ReferralProgramNotification(props: {
+function ReferralProgramNotification(_props: {
   notification: Notification
   highlighted: boolean
   setHighlighted: (highlighted: boolean) => void
   isChildOfGroup?: boolean
 }) {
   return null
-  // const { notification, highlighted, setHighlighted } = props
+  // const { notification, highlighted, setHighlighted } = _props
   // const [showModal, setShowModal] = useState(false)
   // const user = useUser()
   // return (
@@ -2832,13 +2834,23 @@ function MembershipSubscriptionNotification(props: {
   const newExpiresTime = data?.newExpiresTime
 
   const isRenewal = type === 'renewed'
+  const membershipUpdate = type === 'extended' || type === 'upgraded'
+  const freeDays =
+    data?.expiryReason === 'free_days' && data.grantEndsTime != null
+      ? freeDaysExpiryMessage(
+          tierName,
+          data.grantEndsTime,
+          amount,
+          data.nextMembership ?? data.paidTierName
+        )
+      : undefined
 
   const subtitle = isRenewal
     ? newExpiresTime
-      ? `Your membership will renew again on ${new Date(
-          newExpiresTime
-        ).toLocaleDateString()}`
+      ? `Paid through ${formatMembershipDate(newExpiresTime)}`
       : undefined
+    : type === 'expiring_soon' || membershipUpdate
+    ? undefined
     : `Add funds to resubscribe at the shop`
 
   return (
@@ -2847,12 +2859,12 @@ function MembershipSubscriptionNotification(props: {
       isChildOfGroup={isChildOfGroup}
       highlighted={highlighted}
       setHighlighted={setHighlighted}
-      link="/shop"
+      link={freeDays || membershipUpdate ? '/membership' : '/shop'}
       icon={
         <NotificationIcon
-          symbol={isRenewal ? '✨' : '⚠️'}
+          symbol={isRenewal || membershipUpdate ? '✨' : '⚠️'}
           symbolBackgroundClass={
-            isRenewal
+            isRenewal || membershipUpdate
               ? 'bg-gradient-to-br from-amber-400 to-amber-200'
               : 'bg-gradient-to-br from-red-400 to-red-200'
           }
@@ -2860,7 +2872,20 @@ function MembershipSubscriptionNotification(props: {
       }
       subtitle={subtitle}
     >
-      {isRenewal ? (
+      {membershipUpdate ? (
+        <span>{notification.sourceText}</span>
+      ) : type === 'expiring_soon' ? (
+        <span>
+          {freeDays ??
+            `Your ${tierName} membership expires in ${
+              data?.daysUntilExpiry ?? 3
+            } days.${
+              data?.expiryReason === 'insufficient_balance'
+                ? ` You need ${formatMoney(amount)} to renew.`
+                : ''
+            }`}
+        </span>
+      ) : isRenewal ? (
         <span>
           Your <span className="font-semibold">{tierName}</span> membership was
           auto-renewed for{' '}

@@ -1,3 +1,8 @@
+import dynamic from 'next/dynamic'
+import { FilmIcon } from '@heroicons/react/outline'
+import { canCreateReplay } from './replay/eligible'
+import { MarketShareMenu } from './replay/share-menu'
+import { Modal as ReplayModal } from 'web/components/layout/modal'
 import { StarIcon, XIcon } from '@heroicons/react/solid'
 import { useContractBets } from 'client-common/hooks/use-bets'
 import { getMultiBetPointsFromBets } from 'client-common/lib/choice'
@@ -95,6 +100,16 @@ import { LogoIcon } from '../icons/logo-icon'
 import { CreatorSharePanel, NonCreatorSharePanel } from './creator-share-panel'
 import { YourTrades } from './your-trades'
 
+// Keep the renderer and MP4 encoder off the normal market page.
+const ReplayEditor = dynamic(() => import('./replay/editor'), {
+  ssr: false,
+  loading: () => (
+    <div className="text-ink-500 p-8 text-center" role="status">
+      Preparing replay…
+    </div>
+  ),
+})
+
 export function ContractPageContent(props: ContractParams) {
   const {
     comments,
@@ -107,6 +122,7 @@ export function ContractPageContent(props: ContractParams) {
     pinnedComments,
     totalComments,
     totalAnswers,
+    isMissingPoints,
   } = props
 
   // Just use the contract that was navigated to directly
@@ -182,6 +198,7 @@ export function ContractPageContent(props: ContractParams) {
       totalBets: props.totalBets,
       pointsString: pointsString,
       multiPointsString: multiPointsString,
+      isMissingPoints: !!isMissingPoints,
     })
 
   const { isResolved, outcomeType, resolution, closeTime, creatorId } =
@@ -214,6 +231,10 @@ export function ContractPageContent(props: ContractParams) {
   const [showUnresolver, setShowUnresolver] = useState(false)
   const [imageError, setImageError] = useState(false)
   const [showReview, setShowReview] = useState(false)
+  const [replayOpen, setReplayOpen] = useState(false)
+  const onReplay = canCreateReplay(liveContract, totalBets)
+    ? () => setReplayOpen(true)
+    : undefined
 
   const [replyTo, setReplyTo] = useState<Answer | Bet>()
 
@@ -264,6 +285,26 @@ export function ContractPageContent(props: ContractParams) {
   const creatorUser = useDisplayUserById(props.contract.creatorId)
   return (
     <>
+      {replayOpen && onReplay && (
+        <ReplayModal
+          open
+          setOpen={setReplayOpen}
+          ariaLabel="Create replay"
+          size="xl"
+          closeButtonPosition="inside"
+          className="bg-canvas-0 overflow-hidden rounded-t-2xl shadow-xl sm:rounded-2xl"
+        >
+          <ReplayEditor
+            key={liveContract.id}
+            contract={liveContract}
+            initialAnswer={
+              typeof router.query.answerId === 'string'
+                ? router.query.answerId
+                : undefined
+            }
+          />
+        </ReplayModal>
+      )}
       {/* Mobile header for signed-out users */}
       {!user && (
         <Row className="bg-canvas-0 sticky top-0 z-50 flex items-center justify-between px-4 py-2 md:hidden">
@@ -274,7 +315,16 @@ export function ContractPageContent(props: ContractParams) {
             <LogoIcon className="h-8 w-8 stroke-indigo-700 dark:stroke-white" />
             <span className="text-lg font-thin">MANIFOLD</span>
           </Link>
-          <SignUpButton location="market page header" />
+          <Row className="items-center gap-2">
+            {onReplay && (
+              <MarketShareMenu
+                compact
+                contract={liveContract}
+                onReplay={onReplay}
+              />
+            )}
+            <SignUpButton location="market page header" />
+          </Row>
         </Row>
       )}
       <Row className="w-full items-start justify-center gap-8">
@@ -364,6 +414,7 @@ export function ContractPageContent(props: ContractParams) {
               </Row>
               {(headerStuck || !coverImageUrl) && (
                 <HeaderActions
+                  onReplay={onReplay}
                   contract={liveContract}
                   hasAllAnswers={hasAllAnswers}
                   initialHideGraph={initialHideGraph}
@@ -386,6 +437,7 @@ export function ContractPageContent(props: ContractParams) {
                 <BackButton className="pr-8" />
               </div>
               <HeaderActions
+                onReplay={onReplay}
                 contract={liveContract}
                 hasAllAnswers={hasAllAnswers}
                 initialHideGraph={initialHideGraph}
@@ -471,6 +523,21 @@ export function ContractPageContent(props: ContractParams) {
                     graphUser={graphUser}
                     setGraphUser={setGraphUser}
                   />
+                  {isResolved && onReplay && (
+                    <Row className="border-ink-200 my-1 flex-wrap items-center justify-between gap-2 border-t pt-3">
+                      <span className="text-ink-600 text-sm">
+                        See how the odds changed
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onReplay}
+                        className="text-primary-600 hover:bg-primary-50 inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-semibold"
+                      >
+                        <FilmIcon className="h-5 w-5" aria-hidden />
+                        Create replay
+                      </button>
+                    </Row>
+                  )}
                   <NextMarketPrompt
                     contract={liveContract}
                     placement="page"
@@ -578,7 +645,10 @@ export function ContractPageContent(props: ContractParams) {
             {!isResolved && !isClosed && isCreator && (
               <>
                 {showResolver && <Spacer h={4} />}
-                <CreatorSharePanel contract={liveContract} />
+                <CreatorSharePanel
+                  onReplay={onReplay}
+                  contract={liveContract}
+                />
               </>
             )}
             {liveContract.token === 'CASH' ? (
@@ -621,7 +691,10 @@ export function ContractPageContent(props: ContractParams) {
 
             <Row className="flex-wrap">
               {!isResolved && !isClosed && !isCreator && !!user ? (
-                <NonCreatorSharePanel contract={liveContract}>
+                <NonCreatorSharePanel
+                  onReplay={onReplay}
+                  contract={liveContract}
+                >
                   <FollowMarketButton contract={liveContract} user={user} />
                 </NonCreatorSharePanel>
               ) : !isResolved && !isCreator ? (
@@ -666,6 +739,7 @@ export function ContractPageContent(props: ContractParams) {
                 liveContract={liveContract}
                 bets={bets}
                 totalBets={totalBets}
+                totalBetsUnknown={props.totalBetsUnknown}
                 comments={comments}
                 totalPositions={props.totalPositions}
                 replyTo={replyTo}
@@ -675,12 +749,13 @@ export function ContractPageContent(props: ContractParams) {
                 setActiveIndex={setActiveTabIndex}
                 pinnedComments={pinnedComments}
                 totalComments={totalComments}
+                totalCommentsUnknown={props.totalCommentsUnknown}
                 setGraphUser={setGraphUser}
                 setHideGraph={setHideGraph}
               />
             </div>
             {showExplainerPanel && (
-              <div className="bg-canvas-50 -mx-4 p-4 pb-0 md:-mx-8 xl:hidden">
+              <div className="bg-canvas-50 -mx-4 p-4 pb-0 lg:-mx-8 xl:hidden">
                 <ExplainerPanel showAccuracy={false} />
               </div>
             )}
@@ -727,6 +802,8 @@ const useBetData = (props: {
   totalBets: number
   pointsString: string | undefined
   multiPointsString: MultiBase64Points | undefined
+  // Whether the page was built without the chart points it should have.
+  isMissingPoints: boolean
 }) => {
   const {
     contractId,
@@ -736,6 +813,7 @@ const useBetData = (props: {
     lastBetTime,
     pointsString,
     multiPointsString,
+    isMissingPoints,
   } = props
 
   const isNumber = outcomeType === 'NUMBER'
@@ -782,6 +860,8 @@ const useBetData = (props: {
       outcomeType === 'MULTI_NUMERIC' ||
       outcomeType === 'DATE'
     ) {
+      // Drawn on their own, the bets made since would pass for the whole history.
+      if (isMissingPoints) return {}
       const newData = getMultiBetPointsFromBets(newBets)
       // Only the answers with new bets get a new array, so a chart line with
       // nothing new is not rebuilt.
@@ -794,6 +874,7 @@ const useBetData = (props: {
       }
       return merged
     } else {
+      if (isMissingPoints) return []
       const points = pointsString ? base64toPoints(pointsString) : []
       const newPoints = newBetsWithoutRedemptions.map((bet) => ({
         x: bet.createdTime,
@@ -801,7 +882,13 @@ const useBetData = (props: {
       }))
       return [...points, ...newPoints] as HistoryPoint<Partial<Bet>>[]
     }
-  }, [pointsString, serverMultiPoints, newBets.length, chartAddsNewBets])
+  }, [
+    pointsString,
+    serverMultiPoints,
+    newBets.length,
+    chartAddsNewBets,
+    isMissingPoints,
+  ])
 
   // The time of the newest bet this feed has brought since the page was
   // rendered that moved a probability, if it has brought any. An order that

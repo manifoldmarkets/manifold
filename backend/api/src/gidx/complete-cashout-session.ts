@@ -10,6 +10,7 @@ import {
 } from 'common/gidx/gidx'
 import { track } from 'shared/analytics'
 import {
+  getCashierResponseToLog,
   getGIDXStandardParams,
   getUserRegistrationRequirements,
   GIDX_BASE_URL,
@@ -63,7 +64,14 @@ export const completeCashoutSession: APIHandler<
       PhoneNumber: phoneNumberWithCode,
     },
   }
-  log('complete cashout session body:', body)
+  // Not the whole body: it holds the user's bank details.
+  log('complete cashout session body:', {
+    userId,
+    txnId,
+    MerchantSessionID,
+    MerchantTransactionID,
+    PaymentAmount: body.PaymentAmount,
+  })
 
   const res = await fetch(ENDPOINT, {
     method: 'POST',
@@ -84,7 +92,10 @@ export const completeCashoutSession: APIHandler<
   }
   const cashierResponse =
     (await res.json()) as CompleteSessionDirectCashierResponse
-  log('Complete checkout session response:', cashierResponse)
+  log(
+    'Complete checkout session response:',
+    getCashierResponseToLog(cashierResponse)
+  )
   const {
     SessionStatusCode,
     AllowRetry,
