@@ -20,6 +20,7 @@ import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
 import { Row } from 'web/components/layout/row'
 import { Spacer } from 'web/components/layout/spacer'
+import { setStoredContent } from 'web/components/editor/utils'
 import { JsonLd } from 'web/components/JsonLd'
 import { SEO } from 'web/components/SEO'
 import { PostCommentsActivity } from 'web/components/top-level-posts/post-comments'
@@ -76,13 +77,30 @@ export async function getStaticPaths() {
   return { paths: [], fallback: 'blocking' }
 }
 
-export default function PostPage(props: {
+type PostPageProps = {
   post: TopLevelPost | null
   creator: DisplayUser | null
   comments: PostComment[]
   watched?: string[] //user ids
   skipped?: string[] //user ids
-}) {
+}
+
+export default function PostPage(props: PostPageProps) {
+  const { post, creator } = props
+  if (!post || !creator) {
+    return <Custom404 />
+  }
+  return (
+    <Page trackPageView={'post slug page'}>
+      {/* Next keeps the page when a link leads from one post to another. The
+          key starts the new one afresh: without it, the first post's text stays
+          in the edit box and could be saved over the second. */}
+      <PostPageContent key={post.id} {...props} />
+    </Page>
+  )
+}
+
+function PostPageContent(props: PostPageProps) {
   const { creator } = props
   const { comments, highlightedCommentId } = usePostComments(
     props.post?.id,
@@ -131,9 +149,7 @@ export default function PostPage(props: {
     }
   }, [currentUser, props.post])
 
-  if (!post || !creator) {
-    return <Custom404 />
-  }
+  if (!post || !creator) return null
   const shareUrl = getPostShareUrl(post, currentUser?.username)
   const isCreator = currentUser?.id === post.creatorId
   const hasTippedPost = userTippedAmount > 0
@@ -205,7 +221,7 @@ export default function PostPage(props: {
   }
 
   return (
-    <Page trackPageView={'post slug page'}>
+    <>
       <SEO
         title={post.title}
         description={richTextToString(post.content)}
@@ -382,7 +398,7 @@ export default function PostPage(props: {
           highlightedCommentId={highlightedCommentId}
         />
       </Col>
-    </Page>
+    </>
   )
 }
 
@@ -420,6 +436,7 @@ function RichEditPost(props: {
           onClick={() => {
             setEditing(false)
             setEditableTitle(post.title)
+            if (editor) setStoredContent(editor, post.content)
             editor?.commands.focus('end')
           }}
         >
