@@ -1,7 +1,4 @@
-import {
-  createSupabaseClient,
-  createSupabaseDirectClient,
-} from './supabase/init'
+import { createSupabaseDirectClient } from './supabase/init'
 import type { ContractComment } from 'common/src/comment'
 import { getContract } from './utils'
 import { APIError } from 'common/api/utils'
@@ -20,19 +17,10 @@ export const insertModReport = async (comment: ContractComment) => {
     )
   }
 
-  const db = createSupabaseClient()
-
-  const reportData = {
-    comment_id,
-    contract_id,
-    user_id,
-    status: 'new' as const,
-    mod_note: '',
-  }
-
-  const { error } = await db.from('mod_reports').insert(reportData)
-
-  if (error) {
-    throw new APIError(404, 'Error inserting mod report:')
-  }
+  // Written with the direct client: mod_reports is closed to the REST roles.
+  await pg.none(
+    `insert into mod_reports (comment_id, contract_id, user_id, status, mod_note)
+    values ($1, $2, $3, 'new', '')`,
+    [comment_id, contract_id, user_id]
+  )
 }

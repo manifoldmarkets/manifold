@@ -101,6 +101,9 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   'set-model-classification',
   'set-openrouter-lab-classification',
   'shop-reset-all',
+  // Reports name the reporter and carry mod notes.
+  'get-user-reports',
+  'get-mod-reports',
   // Mod report updates pay the mod from the bank.
   'update-mod-report',
 ])
