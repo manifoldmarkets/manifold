@@ -1,4 +1,9 @@
-import { TouchEvent, useEffect, useRef, useState } from 'react'
+import {
+  TouchEvent as ReactTouchEvent,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { swipeStep } from './board-layout'
 
 const SLIDE_MS = 290
@@ -104,7 +109,7 @@ export function useSpotlightSwipe(
   }
 
   const neighbor = (dx: number) => (current + (dx < 0 ? 1 : -1) + count) % count
-  const finish = (event: TouchEvent, cancel = false) => {
+  const finish = (event: ReactTouchEvent, cancel = false) => {
     const start = drag.current
     reset()
     if (!start) return
@@ -128,8 +133,42 @@ export function useSpotlightSwipe(
     } else slide(target, start.dx < 0 ? 1 : -1, 'return', start.dx)
   }
 
+  // React's passive touchmove cannot claim a horizontal gesture. If the
+  // browser starts a fling, it can consume the next tap just to stop it.
+  // Only prevent that default once the axis is clear. Leave scrolling and
+  // multi-touch zoom to the browser.
+  useEffect(() => {
+    const el = ref.current
+    if (!enabled || !el) return
+    const onMove = (e: TouchEvent) => {
+      const start = drag.current
+      if (!start) return
+      if (e.touches.length !== 1) {
+        stop()
+        return reset()
+      }
+      const dx = e.touches[0].clientX - start.x
+      const dy = e.touches[0].clientY - start.y
+      if (start.dx === undefined) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return
+        if (Math.abs(dx) <= Math.abs(dy)) return reset()
+      }
+      if (e.cancelable) e.preventDefault()
+      if (!start.dx || Math.sign(dx) !== Math.sign(start.dx)) {
+        slide(neighbor(dx), dx < 0 ? 1 : -1, 'drag')
+        for (const animation of motion.current) animation.pause()
+      }
+      start.dx = dx
+      const fraction = Math.min(1, Math.abs(dx) / slideWidth(el, current))
+      for (const animation of motion.current)
+        animation.currentTime = SLIDE_MS * fraction
+    }
+    el.addEventListener('touchmove', onMove, { passive: false })
+    return () => el.removeEventListener('touchmove', onMove)
+  }, [enabled, itemsKey, current, reducedMotion])
+
   const handlers = {
-    onTouchStart(e: TouchEvent<HTMLDivElement>) {
+    onTouchStart(e: ReactTouchEvent<HTMLDivElement>) {
       // React events from a portalled dialog also bubble through its slide.
       if (!e.currentTarget.contains(e.target as Node)) return
       if (e.touches.length !== 1) {
@@ -146,33 +185,8 @@ export function useSpotlightSwipe(
       }
       setPressed(true)
     },
-    onTouchMove(e: TouchEvent<HTMLDivElement>) {
-      const start = drag.current
-      if (!start) return
-      if (e.touches.length !== 1) {
-        stop()
-        return reset()
-      }
-      const dx = e.touches[0].clientX - start.x
-      const dy = e.touches[0].clientY - start.y
-      if (start.dx === undefined) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return
-        if (Math.abs(dx) <= Math.abs(dy)) return reset()
-      }
-      if (!start.dx || Math.sign(dx) !== Math.sign(start.dx)) {
-        slide(neighbor(dx), dx < 0 ? 1 : -1, 'drag')
-        for (const animation of motion.current) animation.pause()
-      }
-      start.dx = dx
-      const fraction = Math.min(
-        1,
-        Math.abs(dx) / slideWidth(e.currentTarget, current)
-      )
-      for (const animation of motion.current)
-        animation.currentTime = SLIDE_MS * fraction
-    },
-    onTouchEnd: (e: TouchEvent) => finish(e),
-    onTouchCancel: (e: TouchEvent) => finish(e, true),
+    onTouchEnd: (e: ReactTouchEvent) => finish(e),
+    onTouchCancel: (e: ReactTouchEvent) => finish(e, true),
   }
   return { ref, pressed, slide, handlers: enabled ? handlers : undefined }
 }
