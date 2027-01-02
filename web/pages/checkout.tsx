@@ -1,18 +1,22 @@
 'use client'
-import { DaimoModal } from '@daimo/sdk/web'
 import clsx from 'clsx'
 import { useRouter } from 'next/router'
 
 import { isUserBanned } from 'common/ban-utils'
 import { Col } from 'web/components/layout/col'
 import { Page } from 'web/components/layout/page'
-import { DaimoProviders } from 'web/components/crypto/crypto-providers'
 import { SEO } from 'web/components/SEO'
 import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
 import { useUser } from 'web/hooks/use-user'
+import { useAdmin } from 'web/hooks/use-admin'
+import { clearAPIGetterCache } from 'client-common/hooks/use-api-getter'
+import { removePersistentInMemoryState } from 'client-common/hooks/use-persistent-in-memory-state'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
+import { useCryptoCheckout } from 'web/hooks/use-crypto-checkout'
 import { useEffect, useRef, useState } from 'react'
 import { usePersonalizedManaOffers } from 'web/hooks/use-personalized-mana-offers'
+import { CryptoAmountPicker } from 'web/components/checkout/crypto-amount-picker'
+import { CryptoPaymentStatus } from 'web/components/checkout/crypto-payment-status'
 import { PersonalizedOfferCard } from 'web/components/checkout/personalized-offer-card'
 import { HiddenOfferChip } from 'web/components/checkout/hidden-offer-chip'
 import { HolidaySaleNote } from 'web/components/checkout/holiday-sale-note'
@@ -26,7 +30,7 @@ import {
 } from 'web/lib/service/stripe'
 import { Row } from 'web/components/layout/row'
 import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
-import { Button } from 'web/components/buttons/button'
+import { buttonClass } from 'web/components/buttons/button'
 import { Modal, MODAL_CLASS } from 'web/components/layout/modal'
 import { PriceTile, useLoadingPrice } from 'web/components/add-funds-modal'
 import { usePrices } from 'web/hooks/use-prices'
@@ -44,29 +48,15 @@ import Link from 'next/link'
 import {
   CRYPTO_BULK_PURCHASE_BONUS_PCT,
   CRYPTO_BULK_THRESHOLD_DISPLAY,
-  CRYPTO_FIRST_PURCHASE_BONUS_PCT,
   CRYPTO_MANA_PER_DOLLAR,
   CRYPTO_PURCHASES_ENABLED,
 } from 'common/economy'
+import {
+  CRYPTO_PURCHASE_AMOUNTS,
+  getCryptoPurchaseMana,
+} from 'common/crypto-checkout'
 import { formatMoney } from 'common/util/format'
 import { api } from 'web/lib/api/api'
-
-const MANA_TIERS_USD = [10, 25, 50, 100, 500, 1000, 2500]
-
-type SessionState =
-  | { status: 'idle' }
-  | { status: 'creating' }
-  | {
-      status: 'ready'
-      sessionId: string
-      clientSecret: string
-      // Captured at session creation so the lock release on close uses the
-      // exact offer the lock was taken on — not the live effectiveOfferId,
-      // which can flip to null if the user dismisses during payment.
-      offerId: string | null
-    }
-  | { status: 'completed' }
-  | { status: 'error'; message: string }
 
 function ManaRewardsTable(props: { isFirstCryptoPurchase: boolean }) {
   const { isFirstCryptoPurchase } = props
@@ -93,18 +83,12 @@ function ManaRewardsTable(props: { isFirstCryptoPurchase: boolean }) {
             </tr>
           </thead>
           <tbody className="divide-ink-100 dark:divide-ink-200 divide-y">
-            {MANA_TIERS_USD.map((dollars) => {
-              const base = dollars * CRYPTO_MANA_PER_DOLLAR
-              const bulkBonus =
-                dollars >= CRYPTO_BULK_THRESHOLD_DISPLAY
-                  ? Math.floor(base * CRYPTO_BULK_PURCHASE_BONUS_PCT)
-                  : 0
-              const firstBonus = isFirstCryptoPurchase
-                ? Math.floor(base * CRYPTO_FIRST_PURCHASE_BONUS_PCT)
-                : 0
-              const bonus = bulkBonus + firstBonus
-              const total = base + bonus
-              const isBulk = dollars >= CRYPTO_BULK_THRESHOLD_DISPLAY
+            {CRYPTO_PURCHASE_AMOUNTS.map((dollars) => {
+              const {
+                manaAmount: total,
+                bonusAmount: bonus,
+                isBulkPurchase: isBulk,
+              } = getCryptoPurchaseMana(dollars, isFirstCryptoPurchase)
               return (
                 <tr
                   key={dollars}
@@ -188,21 +172,42 @@ function CreditCardPurchaseGrid() {
   )
 }
 
+function CreditCardButton(props: { onClick: () => void; disabled?: boolean }) {
+  return (
+    <button
+      onClick={props.onClick}
+      disabled={props.disabled}
+      className={clsx(
+        'group relative w-full overflow-hidden rounded-xl border-2',
+        'px-8 py-4 text-lg font-semibold shadow-sm transition-all duration-200',
+        'active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50',
+        'bg-canvas-0 border-indigo-600 text-indigo-700 hover:bg-indigo-50 dark:border-indigo-400 dark:text-indigo-300 dark:hover:bg-indigo-950/30'
+      )}
+    >
+      <Row className="items-center justify-center gap-3">
+        <FaCreditCard className="h-5 w-5 transition-transform group-hover:scale-110" />
+        <span>Buy with credit card</span>
+      </Row>
+    </button>
+  )
+}
+
 function CheckoutContent() {
   const user = useUser()
-  const [sessionState, setSessionState] = useState<SessionState>({
-    status: 'idle',
-  })
+  const [cardPaymentCompleted, setCardPaymentCompleted] = useState(false)
+  const [cryptoAmount, setCryptoAmount] = useState<number>(
+    CRYPTO_PURCHASE_AMOUNTS[0]
+  )
+  // Admins can buy with crypto before it is switched on, to test it.
+  const isAdmin = useAdmin()
+  const cryptoAvailable = CRYPTO_PURCHASES_ENABLED || isAdmin
   const [creditCardModalOpen, setCreditCardModalOpen] = useState(false)
 
   // Check if user has made a crypto purchase before
-  const { data: cryptoStatus } = useAPIGetter(
+  const { data: cryptoStatus, refresh: refreshCryptoStatus } = useAPIGetter(
     'get-crypto-purchase-status',
-    CRYPTO_PURCHASES_ENABLED ? {} : undefined
+    cryptoAvailable ? {} : undefined
   )
-  const isFirstCryptoPurchase = cryptoStatus
-    ? !cryptoStatus.hasCryptoPurchase
-    : true // Default to true while loading
 
   // Check if user is banned from purchasing
   const { data: userBansData } = useAPIGetter(
@@ -215,6 +220,35 @@ function CheckoutContent() {
   const canPay = !!user?.id && !isPurchaseBanned
 
   const offers = usePersonalizedManaOffers()
+  const checkout = useCryptoCheckout({
+    onOrderChange: () => {
+      offers.refresh()
+      refreshCryptoStatus()
+    },
+  })
+  // Mana can arrive after the buyer leaves, so the next visit starts over
+  // instead of showing an old bonus or offer.
+  useEffect(
+    () => () => {
+      for (const path of [
+        'get-crypto-purchase-status',
+        'get-personalized-mana-offers',
+      ] as const) {
+        clearAPIGetterCache(path)
+        removePersistentInMemoryState(path)
+      }
+    },
+    []
+  )
+  const [hasJustBought, setHasJustBought] = useState(false)
+  const isCredited = checkout.payment?.order?.status === 'credited'
+  useEffect(() => {
+    if (isCredited) setHasJustBought(true)
+  }, [isCredited])
+  // False until we know, so the page never promises a bonus it can't give.
+  const isFirstCryptoPurchase =
+    cryptoStatus?.hasCryptoPurchase === false && !hasJustBought
+
   const router = useRouter()
   // ?showOffer=1 is set by the personalized-offer notification deep link.
   // When the user has only dismissed offers, this temporarily forces the
@@ -261,36 +295,6 @@ function CheckoutContent() {
     ? offers.dismissedNextRedeemableOfferId
     : offers.nextRedeemableOfferId
 
-  const handleBuyManaClick = async (offerId?: string) => {
-    if (!canPay) return
-
-    setSessionState({ status: 'creating' })
-
-    try {
-      const result = await api(
-        'create-daimo-session',
-        offerId ? { offerId } : {}
-      )
-      setSessionState({
-        status: 'ready',
-        sessionId: result.sessionId,
-        clientSecret: result.clientSecret,
-        offerId: offerId ?? null,
-      })
-    } catch (e: unknown) {
-      // 409 = another payment session is already in flight for this offer.
-      // Surface a specific message so the user understands what to do.
-      const message =
-        e instanceof Error && /already in progress/i.test(e.message)
-          ? 'You already have a checkout in progress for this offer. Complete or close it first.'
-          : 'Failed to start payment. Please try again.'
-      console.error('Failed to create Daimo session:', e)
-      setSessionState({ status: 'error', message })
-      // Refresh in case server state changed (e.g. offer just redeemed elsewhere).
-      offers.refresh()
-    }
-  }
-
   const handleOfferStripe = () => {
     if (!user?.id || !effectiveOfferId || !canPay) return
     // /createcheckoutsession is POST-only on the backend; navigate via a
@@ -309,56 +313,22 @@ function CheckoutContent() {
     form.submit()
   }
 
-  const handlePaymentCompleted = () => {
-    setSessionState({ status: 'completed' })
-  }
-
   // Someone who paid by card comes back here from Stripe.
   const { purchaseSuccess } = router.query
   useEffect(() => {
     if (purchaseSuccess === undefined) return
     const paidHere = takeCardPaymentStarted()
-    if (paidHere && purchaseSuccess === 'true') handlePaymentCompleted()
+    if (paidHere && purchaseSuccess === 'true') setCardPaymentCompleted(true)
     // So a reload or a bookmark doesn't say it again.
     router.replace('/checkout', undefined, { shallow: true })
   }, [purchaseSuccess])
 
-  // After a successful Daimo payment the webhook commits offer redemption
-  // server-side. A brief delay catches the typical webhook latency so the
-  // next render sees fresh offer state. useEffect cleanup cancels the
-  // timer if the user navigates away before it fires.
+  // The webhook redeems the offer, usually a moment after the buyer is back.
   useEffect(() => {
-    if (sessionState.status !== 'completed') return
+    if (!cardPaymentCompleted) return
     const t = setTimeout(() => offers.refresh(), 1500)
     return () => clearTimeout(t)
-  }, [sessionState.status])
-
-  const handleModalClose = () => {
-    const wasReady = sessionState.status === 'ready'
-    // Capture the session's offerId BEFORE clearing state — handleModalClose
-    // is called when the Daimo modal closes (abandoned or completed), and
-    // by the time the release fires the user may have dismissed, so
-    // effectiveOfferId could be null. The session-captured value is the
-    // exact lock that was taken.
-    const sessionOfferId =
-      sessionState.status === 'ready' ? sessionState.offerId : null
-    if (wasReady) {
-      setSessionState({ status: 'idle' })
-    }
-    // If the user abandoned a personalized-offer session, release the pending
-    // lock server-side so they can immediately retry. The 30-minute TTL would
-    // catch it eventually, but this is instant.
-    if (wasReady && sessionOfferId) {
-      api('release-personalized-mana-offer-lock', {
-        offerId: sessionOfferId,
-      }).catch((e) =>
-        console.warn('Failed to release personalized offer lock:', e)
-      )
-    }
-    // Refresh on abandon too — the offer may have expired or been voided
-    // while the modal was open.
-    offers.refresh()
-  }
+  }, [cardPaymentCompleted])
 
   // Ticking clock for the offer countdown. Keyed on the offer's expiry so it
   // stays inert when there's no offer. This is the single source of truth for
@@ -372,17 +342,16 @@ function CheckoutContent() {
     return () => clearInterval(id)
   }, [effectiveNextExpiresAt])
 
-  const cryptoLoading =
-    sessionState.status === 'creating' || sessionState.status === 'ready'
+  const isBuyingOfferWithCrypto = !!checkout.offerId
 
   // The offer card and hidden-offer chip nest INSIDE the standard Buy mana
   // card body, above the mana image. They're only meaningful when we're
-  // showing the normal payment state (success / error states swap the body
-  // out entirely, naturally hiding the offer UI).
+  // showing the normal payment state (a payment that is done or on its way
+  // takes their place).
   //
   // Gate on the card's exact render predicate (incl. the `: 0` null-expiry
-  // mapping): active AND (not expired OR a payment is in flight). The
-  // cryptoLoading exception keeps an in-flight session visible through the
+  // mapping): active AND (not expired OR a payment for it is in flight). That
+  // exception keeps an in-flight payment visible through the
   // backend's redemption grace window, exactly as the card does — without it
   // an expired-but-active offer hides the standard buy UI while the card
   // renders nothing, leaving the page blank.
@@ -393,8 +362,8 @@ function CheckoutContent() {
   // is untouched and shows again after the sale if it hasn't expired.
   const showOfferCard =
     effectiveActiveCount > 0 &&
-    (offerRemaining > 0 || cryptoLoading) &&
-    (!holidaySale || cryptoLoading)
+    (offerRemaining > 0 || isBuyingOfferWithCrypto) &&
+    (!holidaySale || isBuyingOfferWithCrypto)
   const showHiddenChip =
     !holidaySale &&
     !showOfferCard &&
@@ -420,42 +389,52 @@ function CheckoutContent() {
         </div>
 
         {/* Payment Status States */}
-        {sessionState.status === 'completed' ? (
-          <Col className="items-center p-6 text-center sm:p-8">
-            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-teal-100 dark:bg-teal-900/30">
-              <CheckCircleIcon className="h-8 w-8 text-teal-600" />
-            </div>
-            <h2 className="mb-2 text-xl font-semibold text-teal-600">
-              Payment Successful!
-            </h2>
-            <p className="text-ink-600 mb-6 text-sm">
-              Your mana is being credited to your account. This may take a few
-              minutes.
-            </p>
-            <Link href="/">
-              <Button color="indigo" size="lg">
-                Start Predicting
-              </Button>
-            </Link>
-          </Col>
-        ) : sessionState.status === 'error' ? (
-          <Col className="items-center p-6 text-center sm:p-8">
-            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-red-100 dark:bg-red-900/30">
-              <BanIcon className="h-8 w-8 text-red-600" />
-            </div>
-            <h2 className="text-ink-900 mb-2 text-lg font-semibold">
-              Payment Error
-            </h2>
-            <p className="text-ink-500 mb-4 text-sm">{sessionState.message}</p>
-            <Button
-              color="indigo"
-              onClick={() => setSessionState({ status: 'idle' })}
-            >
-              Try Again
-            </Button>
+        {checkout.payment || cardPaymentCompleted ? (
+          <Col className="gap-4 p-6 sm:p-8">
+            {checkout.payment ? (
+              <CryptoPaymentStatus
+                payment={checkout.payment}
+                onSent={checkout.confirmSent}
+                onReopen={checkout.reopenWindow}
+                onCancel={checkout.cancel}
+                onDone={checkout.reset}
+              />
+            ) : (
+              <Col className="items-center text-center">
+                <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-teal-100 dark:bg-teal-900/30">
+                  <CheckCircleIcon className="h-8 w-8 text-teal-600" />
+                </div>
+                <h2 className="mb-2 text-xl font-semibold text-teal-600">
+                  Payment Successful!
+                </h2>
+                <p className="text-ink-600 mb-6 text-sm">
+                  Your mana is being credited to your account. This may take a
+                  few minutes.
+                </p>
+                <Link href="/" className={buttonClass('lg', 'indigo')}>
+                  Start Predicting
+                </Link>
+              </Col>
+            )}
+            {canPay && (
+              <Col className="mx-auto w-full max-w-sm">
+                <CreditCardButton
+                  onClick={() => setCreditCardModalOpen(true)}
+                />
+              </Col>
+            )}
           </Col>
         ) : (
           <Col className="gap-4 p-6 sm:p-8">
+            {checkout.error && (
+              <p
+                role="alert"
+                className="rounded-lg bg-red-50 px-4 py-3 text-center text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300"
+              >
+                {checkout.error}
+              </p>
+            )}
+
             {/* Personalized mana sale — nests at the top of the buy area so
                 the standard Buy mana shell stays the visual anchor; offer is
                 a section ON the screen, not a replacement FOR it. Hidden
@@ -468,13 +447,14 @@ function CheckoutContent() {
                 manaAmount={offers.manaAmount}
                 priceUsdStripe={offers.priceUsdStripe}
                 priceUsdCrypto={offers.priceUsdCrypto}
-                cryptoLoading={cryptoLoading}
-                cryptoAvailable={CRYPTO_PURCHASES_ENABLED}
+                cryptoLoading={checkout.isBusy}
+                cryptoAvailable={cryptoAvailable}
                 cryptoDisabled={!canPay}
-                creditCardDisabled={!canPay}
-                onBuyWithCrypto={() =>
-                  handleBuyManaClick(effectiveOfferId ?? undefined)
-                }
+                creditCardDisabled={!canPay || checkout.isBusy}
+                onBuyWithCrypto={() => {
+                  if (canPay && effectiveOfferId)
+                    checkout.start({ offerId: effectiveOfferId })
+                }}
                 onBuyWithCreditCard={handleOfferStripe}
                 onDismiss={
                   isOverrideOnly
@@ -524,8 +504,8 @@ function CheckoutContent() {
                 </div>
 
                 <p className="text-ink-600 text-center text-sm">
-                  {CRYPTO_PURCHASES_ENABLED
-                    ? 'Pay with USDC from any wallet or chain, or use a credit card'
+                  {cryptoAvailable
+                    ? 'Pay with crypto from any wallet, or use a credit card'
                     : 'Crypto payments are temporarily unavailable. You can still buy mana with a credit card.'}
                 </p>
 
@@ -561,9 +541,19 @@ function CheckoutContent() {
                     </button>
                   ) : (
                     <>
+                      {cryptoAvailable && (
+                        <CryptoAmountPicker
+                          amount={cryptoAmount}
+                          setAmount={setCryptoAmount}
+                          isFirstCryptoPurchase={isFirstCryptoPurchase}
+                          disabled={checkout.isBusy}
+                        />
+                      )}
                       <button
-                        onClick={() => handleBuyManaClick()}
-                        disabled={cryptoLoading || !CRYPTO_PURCHASES_ENABLED}
+                        onClick={() =>
+                          checkout.start({ amountDollars: cryptoAmount })
+                        }
+                        disabled={checkout.isBusy || !cryptoAvailable}
                         className={clsx(
                           'group relative w-full overflow-hidden rounded-xl border-2 border-transparent',
                           'bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-600 bg-[length:200%_100%]',
@@ -574,7 +564,7 @@ function CheckoutContent() {
                         )}
                       >
                         <Row className="items-center justify-center gap-3">
-                          {sessionState.status === 'creating' ? (
+                          {checkout.isBusy ? (
                             <>
                               <LoadingIndicator
                                 size="sm"
@@ -586,7 +576,7 @@ function CheckoutContent() {
                             <>
                               <CurrencyDollarIcon className="h-6 w-6 transition-transform group-hover:scale-110" />
                               <span>
-                                {CRYPTO_PURCHASES_ENABLED
+                                {cryptoAvailable
                                   ? 'Buy with crypto'
                                   : 'Crypto temporarily unavailable'}
                               </span>
@@ -595,20 +585,10 @@ function CheckoutContent() {
                         </Row>
                       </button>
 
-                      <button
+                      <CreditCardButton
                         onClick={() => setCreditCardModalOpen(true)}
-                        className={clsx(
-                          'group relative w-full overflow-hidden rounded-xl border-2',
-                          'px-8 py-4 text-lg font-semibold shadow-sm transition-all duration-200',
-                          'active:scale-[0.98]',
-                          'bg-canvas-0 border-indigo-600 text-indigo-700 hover:bg-indigo-50 dark:border-indigo-400 dark:text-indigo-300 dark:hover:bg-indigo-950/30'
-                        )}
-                      >
-                        <Row className="items-center justify-center gap-3">
-                          <FaCreditCard className="h-5 w-5 transition-transform group-hover:scale-110" />
-                          <span>Buy with credit card</span>
-                        </Row>
-                      </button>
+                        disabled={checkout.isBusy}
+                      />
                     </>
                   )}
                 </Col>
@@ -638,7 +618,7 @@ function CheckoutContent() {
                 offer is showing — keeps the offer block as the focal point.
                 Both describe crypto-only bonuses, so they're also hidden
                 while crypto is switched off. */}
-            {!showOfferCard && CRYPTO_PURCHASES_ENABLED && (
+            {!showOfferCard && cryptoAvailable && (
               <>
                 {/* Promotional Banner */}
                 {isFirstCryptoPurchase ? (
@@ -684,14 +664,8 @@ function CheckoutContent() {
         )}
       </div>
 
-      {/* Daimo Modal - rendered when session is ready */}
-      {sessionState.status === 'ready' && (
-        <DaimoModal
-          sessionId={sessionState.sessionId}
-          clientSecret={sessionState.clientSecret}
-          onPaymentCompleted={handlePaymentCompleted}
-          onClose={handleModalClose}
-        />
+      {checkout.paymentWindow && (
+        <checkout.paymentWindow.Window {...checkout.paymentWindow.props} />
       )}
 
       {/* Credit Card Purchase Modal */}
@@ -725,9 +699,7 @@ export default function CheckoutPage() {
         image="/buy-mana-graphics/100k.png"
       />
 
-      <DaimoProviders>
-        <CheckoutContent />
-      </DaimoProviders>
+      <CheckoutContent />
     </Page>
   )
 }
