@@ -133,10 +133,12 @@ export function listenStory(
 export class Player {
   private bus?: { ctx: AudioContext; gain: GainNode }
   private volume = 1
+  private directSample?: HTMLAudioElement
 
   // Only browser playback goes through this gain. MP4 export reads Score directly.
   setVolume(level: number) {
     this.volume = clamp(level)
+    if (this.directSample) this.applyDirectVolume(this.directSample)
     if (this.bus) {
       const { ctx, gain } = this.bus
       gain.gain.setTargetAtTime(this.volume, ctx.currentTime, 0.008)
@@ -159,6 +161,35 @@ export class Player {
     // Closing the editor can interrupt a pending resume.
     void bus.ctx.resume().catch(() => {})
     return bus
+  }
+
+  private applyDirectVolume(el: HTMLAudioElement) {
+    el.muted = this.volume === 0
+    el.volume = this.volume
+  }
+
+  musicSample(url: string) {
+    if (typeof AudioContext !== 'undefined') {
+      try {
+        const { ctx, gain } = this.sampleOutput()
+        const el = new Audio(url)
+        const node = ctx.createMediaElementSource(el)
+        node.connect(gain)
+        return { el, disconnect: () => node.disconnect() }
+      } catch {
+        // Some browsers expose Web Audio but refuse a new context or source.
+      }
+    }
+    // A routed element can't be detached from its source. Use a fresh one.
+    const el = new Audio(url)
+    this.directSample = el
+    this.applyDirectVolume(el)
+    return {
+      el,
+      disconnect: () => {
+        if (this.directSample === el) this.directSample = undefined
+      },
+    }
   }
 
   private nodes = new Set<AudioBufferSourceNode>()

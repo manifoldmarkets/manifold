@@ -1,10 +1,10 @@
 import {
   ChevronDownIcon,
-  FlagIcon,
   PencilIcon,
   PlusIcon,
   TrashIcon,
 } from '@heroicons/react/outline'
+import { TbPencilPlus } from 'react-icons/tb'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   chartEvents,
@@ -379,7 +379,7 @@ export function ReplayMarkers({
           className="flex min-h-[40px] items-center gap-1.5 font-medium"
           onClick={() => markers.setOpen(!open)}
         >
-          <FlagIcon className="text-ink-500 h-4 w-4" aria-hidden />
+          <TbPencilPlus className="text-ink-500 h-4 w-4" aria-hidden />
           Replay markers{events.length ? ' · ' + selected.length : ''}
           <ChevronDownIcon
             className={'h-4 w-4 ' + (open ? 'rotate-180' : '')}

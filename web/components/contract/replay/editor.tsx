@@ -1,16 +1,17 @@
+import { Popover, PopoverButton, PopoverPanel } from '@headlessui/react'
 import {
   DownloadIcon,
   PencilIcon,
   ChevronDownIcon,
   AdjustmentsIcon,
   FilmIcon,
-  FlagIcon,
   LinkIcon,
   RefreshIcon,
   ShareIcon,
   VolumeOffIcon,
   VolumeUpIcon,
 } from '@heroicons/react/outline'
+import { TbPencilPlus } from 'react-icons/tb'
 import { PauseIcon, PlayIcon } from '@heroicons/react/solid'
 import { isMultiCpmm, type Contract } from 'common/contract'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -451,10 +452,10 @@ function usePreview(
 
 function PreviewVolume({
   player,
-  hidden,
+  disabled,
 }: {
   player: Player
-  hidden: boolean
+  disabled: boolean
 }) {
   const [level, setLevel] = useState(100)
   const previous = useRef(100)
@@ -466,35 +467,49 @@ function PreviewVolume({
   const action = level ? 'Mute preview' : 'Unmute preview'
   const Icon = level ? VolumeUpIcon : VolumeOffIcon
   return (
-    <div
-      className={
-        hidden ? 'hidden' : 'text-ink-600 flex items-center gap-2 text-xs'
-      }
-      title="Only changes playback here. Exported audio stays the same."
-    >
-      <button
-        type="button"
-        className="hover:text-primary-600 hover:bg-primary-50 flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-        onClick={() => change(level ? 0 : previous.current)}
-        aria-label={action}
-        title={action}
+    <Popover className="shrink-0">
+      <PopoverButton
+        className="text-ink-600 hover:text-primary-600 hover:bg-primary-50 data-[open]:bg-primary-50 data-[open]:text-primary-600 flex h-9 w-9 items-center justify-center rounded-full"
+        aria-label="Preview volume"
+        disabled={disabled}
+        title={level ? `Preview volume: ${level}%` : 'Preview muted'}
       >
         <Icon className="h-5 w-5" aria-hidden />
-      </button>
-      <label className="flex min-w-0 flex-1 items-center gap-3">
-        <span className="shrink-0">Preview volume</span>
-        <input
-          type="range"
-          min={0}
-          max={100}
-          value={level}
-          aria-valuetext={level + '%'}
-          onChange={(e) => change(e.currentTarget.valueAsNumber)}
-          className="accent-primary-600 h-9 w-0 min-w-0 flex-1 cursor-pointer"
-        />
-      </label>
-      <span className="w-9 text-right tabular-nums">{level}%</span>
-    </div>
+      </PopoverButton>
+      <PopoverPanel
+        focus
+        anchor={{ to: 'top end', gap: 6 }}
+        className="bg-canvas-0 border-ink-200 text-ink-700 z-[60] w-52 rounded-xl border px-3 pb-1.5 pt-3 shadow-lg"
+      >
+        <div className="flex justify-between text-xs font-medium">
+          Preview volume
+          <span className="tabular-nums">{level}%</span>
+        </div>
+        <div className="-ml-2 flex items-center gap-1">
+          <input
+            type="range"
+            aria-label="Preview volume"
+            disabled={disabled}
+            min={0}
+            max={100}
+            value={level}
+            aria-valuetext={level + '%'}
+            onChange={(e) => change(e.currentTarget.valueAsNumber)}
+            className="accent-primary-600 h-9 w-0 min-w-0 flex-1 cursor-pointer"
+          />
+          <button
+            type="button"
+            className="hover:text-primary-600 hover:bg-primary-50 order-first flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+            onClick={() => change(level ? 0 : previous.current)}
+            aria-label={action}
+            disabled={disabled}
+            title={action}
+          >
+            <Icon className="h-5 w-5" aria-hidden />
+          </button>
+        </div>
+      </PopoverPanel>
+    </Popover>
   )
 }
 
@@ -960,23 +975,12 @@ function Studio({
       }
       return
     }
-    const el = new Audio(trackUrl(sound.track))
-    let node: MediaElementAudioSourceNode | undefined
-    try {
-      if (hasWebAudio) {
-        const { ctx, gain } = player.sampleOutput()
-        node = ctx.createMediaElementSource(el)
-        node.connect(gain)
-      }
-    } catch {
-      setError('Could not play this soundtrack. Please try again.')
-      return
-    }
+    const { el, disconnect } = player.musicSample(trackUrl(sound.track))
     const playback = {
       pause: () => {
         el.onended = null
         el.pause()
-        node?.disconnect()
+        disconnect()
       },
     }
     sample.current = playback
@@ -1232,32 +1236,36 @@ function Studio({
             }
           />
         </div>
-        {!plan ? (
-          importError ? (
-            <div className="mt-3 flex flex-col items-center gap-2 text-sm">
-              <p role="alert" className="text-scarlet-600">
-                {importError}
-              </p>
-              <Button onClick={retry} size="sm">
-                Try again
-              </Button>
-            </div>
+        {position && <LabelHeight markers={markers} />}
+        <div
+          className={
+            position ? 'hidden' : 'mt-3 flex items-center gap-1 text-sm'
+          }
+        >
+          {!plan ? (
+            importError ? (
+              <div className="flex min-w-0 flex-1 flex-col items-center gap-2">
+                <p role="alert" className="text-scarlet-600">
+                  {importError}
+                </p>
+                <Button onClick={retry} size="sm">
+                  Try again
+                </Button>
+              </div>
+            ) : (
+              <div
+                className="text-ink-700 min-h-9 flex min-w-0 flex-1 items-center justify-center gap-2 tabular-nums"
+                role="status"
+              >
+                <LoadingIndicator
+                  size="sm"
+                  spinnerClassName="motion-reduce:animate-none"
+                />
+                {status}
+              </div>
+            )
           ) : (
-            <div
-              className="text-ink-700 min-h-9 mt-3 flex items-center justify-center gap-2 text-sm tabular-nums"
-              role="status"
-            >
-              <LoadingIndicator
-                size="sm"
-                spinnerClassName="motion-reduce:animate-none"
-              />
-              {status}
-            </div>
-          )
-        ) : (
-          <>
-            {position && <LabelHeight markers={markers} />}
-            <div className={position ? 'hidden' : row + ' mt-3 text-sm'}>
+            <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
               <button
                 className="bg-primary-600 hover:bg-primary-700 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white"
                 onClick={playVideo}
@@ -1304,17 +1312,22 @@ function Studio({
                   else markers.edit(playhead())
                 }}
               >
-                <FlagIcon className="h-5 w-5" aria-hidden />
+                <TbPencilPlus className="h-5 w-5" aria-hidden />
               </button>
             </div>
-            {!hasWebAudio && (sound.track !== 'none' || sound.effects) && (
-              <p className="text-ink-600 mt-1 text-center text-xs">
-                This browser only supports silent previews.
-              </p>
-            )}
-          </>
-        )}
-        {hasWebAudio && <PreviewVolume player={player} hidden={!!position} />}
+          )}
+          {hasWebAudio && (
+            <PreviewVolume player={player} disabled={rendering} />
+          )}
+        </div>
+        {plan &&
+          !position &&
+          !hasWebAudio &&
+          (sound.track !== 'none' || sound.effects) && (
+            <p className="text-ink-600 mt-1 text-center text-xs">
+              This browser only supports silent previews.
+            </p>
+          )}
       </div>
       <div className="sidebar-scroll -mx-1 min-w-0 px-1 text-sm md:col-start-2 md:row-span-2 md:row-start-1 md:h-full md:overflow-y-auto md:overscroll-contain md:pt-0.5">
         <div className="mb-4 md:mb-3">
