@@ -19,7 +19,12 @@ export const addManagedPerpSubsidy = async (
       409,
       'The signed-in account changed. Sign back in before retrying.'
     )
-  await requirePerpManager(createSupabaseDirectClient(), managerId)
+  await requirePerpManager(
+    createSupabaseDirectClient(),
+    managerId,
+    undefined,
+    'addLiquidity'
+  )
   const funderId =
     body.fundingAccount === 'mnx' ? getMnxCreatorId(ENV) : managerId
   if (!funderId) throw new APIError(403, 'The MNX account is not configured.')
@@ -32,7 +37,7 @@ export const addManagedPerpSubsidy = async (
     {
       idempotencyKey: body.idempotencyKey,
       authorize: async (tx, contract) => {
-        await requirePerpManager(tx, managerId, contract)
+        await requirePerpManager(tx, managerId, contract, 'addLiquidity')
         if (body.fundingAccount === 'mnx') {
           // Even admins may only spend MNX funds on its own registered feeds.
           if (
@@ -43,7 +48,8 @@ export const addManagedPerpSubsidy = async (
               403,
               'MNX funds can only be added to MNX-owned MNX markets.'
             )
-          await requirePerpManager(tx, funderId, contract)
+          // The account whose mana is spent is held to the same standard.
+          await requirePerpManager(tx, funderId, contract, 'addLiquidity')
         }
       },
     }

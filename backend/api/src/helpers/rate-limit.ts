@@ -5,14 +5,14 @@ import { Request, RequestHandler } from 'express'
 import { getIp } from 'shared/analytics'
 import { log, metrics } from 'shared/utils'
 import type { MetricType } from 'shared/monitoring/metrics'
-import { createSupabaseDirectClient, SupabaseDirectClient } from 'shared/supabase/init'
+import {
+  createSupabaseDirectClient,
+  SupabaseDirectClient,
+} from 'shared/supabase/init'
 import { UserBan } from 'common/user'
 import { convertUser } from 'common/supabase/users'
-import {
-  isUserBanned,
-  getUserBanMessage,
-  getBanTypesForAction,
-} from 'common/ban-utils'
+import { BanAction } from 'common/ban-utils'
+import { getActionBlock } from 'shared/helpers/action-bans'
 
 type RateLimitOptions = {
   maxCalls?: number // Maximum number of calls allowed in the time window
@@ -233,8 +233,8 @@ export const onlyUnbannedUsers = <N extends APIPath>(f: APIHandler<N>) => {
 }
 
 // Map action names to human-readable descriptions for error messages
-const getActionDisplayName = (action: string): string => {
-  const actionNames: Record<string, string> = {
+const getActionDisplayName = (action: BanAction): string => {
+  const actionNames: Partial<Record<BanAction, string>> = {
     comment: 'commenting',
     post: 'posting',
     message: 'messaging',
@@ -244,6 +244,7 @@ const getActionDisplayName = (action: string): string => {
     editAnswer: 'editing answers',
     createAnswer: 'creating answers',
     hideComment: 'hiding comments',
+    pinComment: 'pinning comments',
     trade: 'trading',
     bet: 'betting',
     managram: 'sending managrams',
@@ -259,66 +260,46 @@ const getActionDisplayName = (action: string): string => {
   return actionNames[action] || action
 }
 
-// New granular ban check - uses pg.multi for single roundtrip
-export const onlyUsersWhoCanPerformAction = <N extends APIPath>(
-  action: string,
-  f: APIHandler<N>
+// Throws unless the user exists, isn't deleted, and nothing bans them from the
+// action: an active ban, the older isBannedFromPosting flag for posting
+// actions, or the trading denylist for trading actions (see
+// getBanBlockingAction in common/ban-utils). One roundtrip.
+//
+// This is the one check to call. Typed handlers get it from the wrapper
+// below; call it directly from a handler that can't be wrapped (the
+// authEndpoint ones), or with a transaction to check again under a lock.
+export const throwIfBannedFromAction = async (
+  userId: string,
+  action: BanAction,
+  pg: Pick<SupabaseDirectClient, 'multi'> = createSupabaseDirectClient()
 ) => {
-  return async (props: any, auth: any, req: any) => {
-    const pg = createSupabaseDirectClient()
-    const results = await pg.multi(
-      `select * from users where id = $1;
-       select * from user_bans where user_id = $1 and ended_at is null and (end_time is null or end_time > now());`,
-      [auth.uid]
-    )
-    const user = results[0][0] ? convertUser(results[0][0]) : null
-    const activeBans = results[1] as UserBan[]
-
-    if (!user) {
-      throw new APIError(404, 'User not found')
-    }
-    if (user.userDeleted) {
-      throw new APIError(403, 'Your account has been deleted')
-    }
-
-    // Check all relevant ban types for this action
-    const banTypes = getBanTypesForAction(action)
-    for (const banType of banTypes) {
-      if (isUserBanned(activeBans, banType)) {
-        const message = getUserBanMessage(activeBans, banType)
-        const displayName = getActionDisplayName(action)
-        const errorMsg = message
-          ? `You are banned from ${displayName}. Reason: ${message}`
-          : `You are banned from ${displayName}`
-        throw new APIError(403, errorMsg)
-      }
-    }
-
-    return f(props, auth, req)
+  const block = await getActionBlock(pg, userId, action)
+  if (!block) return
+  if (block.kind === 'missing') {
+    throw new APIError(404, 'User not found')
   }
+  if (block.kind === 'deleted') {
+    throw new APIError(403, 'Your account has been deleted')
+  }
+  const displayName = getActionDisplayName(action)
+  throw new APIError(
+    403,
+    block.reason
+      ? `You are banned from ${displayName}. Reason: ${block.reason}`
+      : `You are banned from ${displayName}`
+  )
 }
 
-// The same ban check for a handler that performs the action only sometimes,
-// such as a Yap removal that also deletes a market comment.
-export const throwIfBannedFromAction = async (
-  pg: SupabaseDirectClient,
-  userId: string,
-  action: string
-) => {
-  const activeBans = await pg.manyOrNone<UserBan>(
-    `select * from user_bans where user_id = $1 and ended_at is null and (end_time is null or end_time > now())`,
-    [userId]
-  )
-  for (const banType of getBanTypesForAction(action)) {
-    if (isUserBanned(activeBans, banType)) {
-      const message = getUserBanMessage(activeBans, banType)
-      const displayName = getActionDisplayName(action)
-      throw new APIError(
-        403,
-        message
-          ? `You are banned from ${displayName}. Reason: ${message}`
-          : `You are banned from ${displayName}`
-      )
-    }
+// New granular ban check
+export const onlyUsersWhoCanPerformAction = <N extends APIPath>(
+  action: BanAction,
+  f: APIHandler<N>
+): APIHandler<N> => {
+  return async (props, auth, req) => {
+    // A route that doesn't require sign-in has nobody to check.
+    const uid = (auth as AuthedUser | undefined)?.uid
+    if (!uid) throw new APIError(401, 'You must be signed in to do this.')
+    await throwIfBannedFromAction(uid, action)
+    return f(props, auth, req)
   }
 }
