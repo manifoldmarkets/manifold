@@ -520,9 +520,9 @@ test.each([
       })
       // Under the market's own rule for deleting comments.
       expect(throwIfBannedFromAction).toHaveBeenCalledWith(
-        pg,
         actorId,
-        'hideComment'
+        'hideComment',
+        pg
       )
       expect(unlinked).toHaveLength(0)
       expect(trackPublicEvent).toHaveBeenCalledWith(
