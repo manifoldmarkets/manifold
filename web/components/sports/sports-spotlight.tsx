@@ -45,7 +45,7 @@ type SpotlightItem = ScheduleGame | RaceSessionEvent
  * One scoreboard flanked by previews. With only two events, use the
  * two-row picker to avoid repeating a preview. In tighter spaces the
  * fixtures take turns in a swipeable carousel. The selected dot fills
- * toward the next turn. Picking a preview or a dot shows that event.
+ * toward the next turn. Tap a card edge or a dot to select an event.
  * The turns wait while the mouse is over the spotlight or focus is in it
  * (a bet dialog opened from it included), for a
  * while after a pick, and while paused; under reduced motion they don't run.
@@ -394,8 +394,8 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
             {renderHero(item)}
           </SpotlightSlide>
         ))}
-        {/* The cards peeking in are inert, including their prices. Let a
-            tap there select the card, just like its labelled preview below. */}
+        {/* The neighboring cards are inert. Tapping an exposed edge selects
+            the event without activating any of its controls. */}
         {carousel &&
           previews.map(({ side, index }) => (
             <button
@@ -413,20 +413,6 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
             />
           ))}
       </div>
-      {carousel && (
-        <div className="flex gap-2">
-          {previews.map(({ side, index }) => (
-            <SpotlightPreview
-              key={previews.length === 1 ? 'other' : side}
-              compact
-              direction={side}
-              item={items[index]}
-              onPick={() => pick(index)}
-              controls={panelId(index)}
-            />
-          ))}
-        </div>
-      )}
     </div>
   )
 }
@@ -574,7 +560,6 @@ function PreviewScore({ score }: { score: number }) {
 
 /** Only the selected scoreboard has live controls. A preview is one target. */
 function SpotlightPreview(props: {
-  compact?: boolean
   direction: 'previous' | 'next'
   item: SpotlightItem
   onPick: () => void
@@ -586,53 +571,6 @@ function SpotlightPreview(props: {
   const Arrow = previous ? ChevronLeftIcon : ChevronRightIcon
   const teams = 'session' in item ? [] : getGameDisplayTeams(item)
   const score = 'session' in item ? null : gameScore(item)
-  if (props.compact) {
-    return (
-      <button
-        type="button"
-        data-spotlight-tab
-        aria-controls={controls}
-        onClick={onPick}
-        className="border-ink-200 hover:border-primary-300 bg-canvas-0 focus-visible:ring-primary-500 group relative isolate flex min-w-0 flex-1 touch-manipulation items-center gap-1.5 overflow-hidden rounded-xl border px-2 py-1.5 text-left transition-colors focus-visible:ring-2 motion-safe:active:scale-[.98]"
-      >
-        <span className="sr-only">
-          {previous ? 'Previous' : 'Next'} featured event,{' '}
-        </span>
-        <span
-          aria-hidden
-          className={clsx(
-            'text-primary-500 absolute inset-0 -z-10 from-current to-transparent opacity-10 group-hover:opacity-20',
-            previous ? 'bg-gradient-to-r' : 'bg-gradient-to-l'
-          )}
-          style={{ color: teams[previous ? 0 : 1]?.team.color ?? undefined }}
-        />
-        <Arrow
-          className={clsx(
-            'text-ink-600 h-4 w-4 shrink-0',
-            !previous && 'order-last'
-          )}
-          aria-hidden
-        />
-        <span className="min-w-0 flex-1">
-          <span className="text-ink-600 flex items-center gap-1 text-[11px] font-medium">
-            <SportNavIcon sport={family} className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{league}</span>
-            {live && (
-              <span className="ml-auto shrink-0 whitespace-nowrap font-semibold tabular-nums text-red-600">
-                Live {score && teams.map(({ side }) => score[side]).join('–')}
-              </span>
-            )}
-          </span>
-          <span className="text-ink-900 line-clamp-2 break-words text-[13px] font-semibold leading-4">
-            {title}
-          </span>
-          <span className="text-ink-600 block text-[11px] leading-4">
-            <FixtureTime item={item} compact />
-          </span>
-        </span>
-      </button>
-    )
-  }
   return (
     <button
       type="button"
@@ -725,13 +663,7 @@ function SpotlightPreview(props: {
   )
 }
 
-export function FixtureTime({
-  item,
-  compact,
-}: {
-  item: SpotlightItem
-  compact?: boolean
-}) {
+export function FixtureTime({ item }: { item: SpotlightItem }) {
   const { live } = eventLabel(item)
   const race = 'session' in item
   if (race && item.weekend.sessions.length > 1)
@@ -750,7 +682,7 @@ export function FixtureTime({
       </span>
     )
   }
-  if (live) return compact ? null : <>In progress</>
+  if (live) return <>In progress</>
   if (!race) {
     const gameState = previewGameState(item)
     const status =
@@ -771,7 +703,7 @@ export function FixtureTime({
   // Also used inline in the season panel's upcoming fixture.
   return (
     <span className="tabular-nums">
-      {dayjs(item.startTime).format(compact ? 'ddd' : 'ddd, MMM D')} ·{' '}
+      {dayjs(item.startTime).format('ddd, MMM D')} ·{' '}
       {!race && !item.kickoffKnown && 'Closes '}
       {formatJustTime(item.startTime).replace(':00', '')}
     </span>
