@@ -80,7 +80,10 @@ export function ContractTopicsList(props: {
                     toast.promise(removeTopic(t), {
                       loading: `Removing "${t.name}"…`,
                       success: `Removed "${t.name}"`,
-                      error: `Error removing topic. Try again?`,
+                      // The API says why when it refuses.
+                      error: (e) =>
+                        (e instanceof Error && e.message) ||
+                        'Error removing topic. Try again?',
                     })
                   }}
                 >
