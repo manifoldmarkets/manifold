@@ -157,32 +157,48 @@ export function GameRow(props: GameRowProps) {
   )
 }
 
-// A tile only has room for one row of controls. Stack the secondary
-// details under their numbers before they can displace the league badge.
-export const CARD_WHEN = 'flex-col @[24rem]/tile:flex-row'
+// Keep the league and badge together. Show the countdown at consistent
+// widths across the board, independent of the number of traders.
+export const FIXTURE_HEADER =
+  'grid items-center gap-x-2 px-3 py-1.5 @[18rem]/tile:grid-cols-[minmax(0,1fr)_auto]'
+export const FIXTURE_META =
+  'flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-0.5'
+export const FIXTURE_LEAGUE =
+  'inline-flex min-w-0 max-w-full items-center gap-1'
+export const FIXTURE_COUNTDOWN =
+  'sr-only @[22rem]/tile:not-sr-only @[26rem]/row:not-sr-only'
+
+export function LiveLabel() {
+  return (
+    <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs font-semibold text-red-600">
+      <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-red-500" />
+      Live
+    </span>
+  )
+}
 
 export function FixtureActivity(props: {
   volume: number
   traders: number
-  featured: boolean
+  featured?: boolean
 }) {
   const { volume, traders, featured } = props
   return (
-    <div
+    <span
       className={clsx(
-        'text-ink-500 flex shrink-0 font-medium tabular-nums',
-        featured
-          ? 'items-center gap-4 px-2 text-xs'
-          : '@[18rem]/tile:not-sr-only @[18rem]/tile:pr-1 sr-only flex-col items-end text-[11px] leading-4'
+        'inline-flex shrink-0 items-center whitespace-nowrap font-medium tabular-nums',
+        featured ? 'text-ink-500 gap-4 px-2 text-xs' : 'gap-2 text-xs'
       )}
     >
-      <span title={`Ṁ${shortFormatNumber(volume)} traded`}>
+      <span
+        title={featured ? `Ṁ${shortFormatNumber(volume)} traded` : undefined}
+      >
         Ṁ{shortFormatNumber(volume)}
         <span className="sr-only">traded</span>
       </span>
       <span
         className="inline-flex items-center gap-1"
-        title={`${traders} traders`}
+        title={featured ? `${traders} traders` : undefined}
       >
         <UsersIcon
           className={featured ? 'h-4 w-4' : 'h-3.5 w-3.5'}
@@ -191,7 +207,30 @@ export function FixtureActivity(props: {
         {shortFormatNumber(traders)}
         <span className="sr-only">traders</span>
       </span>
-    </div>
+    </span>
+  )
+}
+
+/** The activity figures double as the market link on schedule tiles and rows. */
+export function FixtureMarketLink(props: {
+  href: string
+  label: string
+  volume: number
+  traders: number
+}) {
+  const { href, label, volume, traders } = props
+  const activity = `Ṁ${shortFormatNumber(volume)} traded by ${traders} ${
+    traders === 1 ? 'trader' : 'traders'
+  }`
+  return (
+    <Link
+      href={href}
+      title={`Open ${label} · ${activity}`}
+      aria-label={`Open ${label}, ${activity}`}
+      className={clsx(LIST_CONTROL_CLASS, '@[20rem]/row:mr-0 mr-auto px-1')}
+    >
+      <FixtureActivity volume={volume} traders={traders} />
+    </Link>
   )
 }
 
@@ -301,7 +340,7 @@ function GameCard(props: GameRowProps) {
       <LikeIcon className="h-4 w-4" aria-hidden />
     </button>
   )
-  const gameLink = (
+  const featuredLink = (
     <Link
       href={gamePath(game)}
       aria-label={
@@ -315,7 +354,7 @@ function GameCard(props: GameRowProps) {
         gameActionClassName,
         // Stretch the native link across the scoreboard. The independent
         // controls stay above it, and the props tray is outside the matchup.
-        variant === 'featured' && 'after:absolute after:inset-0',
+        'after:absolute after:inset-0',
         spotlight ? '!text-primary-700' : 'w-8 !px-0'
       )}
     >
@@ -331,13 +370,22 @@ function GameCard(props: GameRowProps) {
       aria-label="Game activity and actions"
       className="flex shrink-0 items-center gap-1"
     >
-      <FixtureActivity
-        volume={game.volume}
-        traders={game.uniqueBettorCount}
-        featured={variant === 'featured'}
-      />
+      {variant === 'featured' ? (
+        <FixtureActivity
+          volume={game.volume}
+          traders={game.uniqueBettorCount}
+          featured
+        />
+      ) : (
+        <FixtureMarketLink
+          href={gamePath(game)}
+          label={matchupLabel}
+          volume={game.volume}
+          traders={game.uniqueBettorCount}
+        />
+      )}
       {likeButton}
-      {gameLink}
+      {variant === 'featured' && featuredLink}
     </div>
   )
 
@@ -633,10 +681,10 @@ function GameCard(props: GameRowProps) {
         className
       )}
     >
-      <Row className="min-h-[2.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
-          <GameWhen game={game} className={CARD_WHEN} />
-          <span className="inline-flex min-w-0 items-center gap-1">
+      <div className={FIXTURE_HEADER}>
+        <div className={FIXTURE_META}>
+          <GameWhen game={game} schedule />
+          <span className={FIXTURE_LEAGUE}>
             {showLeague && (
               <GameLeagueLink
                 game={game}
@@ -647,7 +695,7 @@ function GameCard(props: GameRowProps) {
           </span>
         </div>
         {gameControls}
-      </Row>
+      </div>
       <div className="px-3 pb-2.5">{teams}</div>
       {stake && (
         <PositionSummary
@@ -676,14 +724,12 @@ const STRIP = {
 }
 
 /**
- * When a game is: the kickoff time (and how soon), "In progress" with the score age, or
- * the final, displayed inline in a card header.
+ * Keep the provider clock or status when available. Only the generic live
+ * fallback gets the short label. A score's age is independent of its clock.
  */
-function GameWhen(props: { game: ScheduleGame; className?: string }) {
-  const { game, className } = props
+function GameWhen(props: { game: ScheduleGame; schedule?: boolean }) {
+  const { game, schedule } = props
   const live = game.status === 'live'
-  // A live feed (score / clock) is only available for some leagues; without
-  // it the game says "In progress" rather than pretending to have a clock.
   const hasFeed = live && !!game.liveScore
   const finished = game.status === 'finished'
   const time = formatJustTime(game.startTime).replace(':00', '')
@@ -692,38 +738,34 @@ function GameWhen(props: { game: ScheduleGame; className?: string }) {
   let secondary: ReactNode
   const observed = observedGameLabel(game)
   if (observed) {
-    primary = (
-      <span
-        className="text-ink-900 text-xs font-semibold"
-        title={
-          game.gameState === 'settling'
-            ? 'The result is checked before payout.'
-            : undefined
-        }
-      >
-        {observed}
-      </span>
-    )
+    primary =
+      observed === 'In progress' ? (
+        <LiveLabel />
+      ) : (
+        <span
+          className="text-ink-900 text-xs font-semibold"
+          title={
+            game.gameState === 'settling'
+              ? 'The result is checked before payout.'
+              : undefined
+          }
+        >
+          {observed}
+        </span>
+      )
     const heldScore =
       (game.gameState === 'suspended' || game.gameState === 'settling') &&
       (game.liveScore != null || game.finalScore != null)
     secondary = (hasFeed || heldScore) && (
       <ScoreFreshness updatedTime={game.scoreUpdatedTime} />
     )
-  } else if (hasFeed) {
-    primary = (
-      <Row className="items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-red-600">
-        In progress
-      </Row>
-    )
-    secondary = <ScoreFreshness updatedTime={game.scoreUpdatedTime} />
   } else if (live) {
-    primary = (
-      <span className="whitespace-nowrap text-[11px] font-semibold text-red-600">
-        In progress
-      </span>
+    primary = <LiveLabel />
+    secondary = hasFeed ? (
+      <ScoreFreshness updatedTime={game.scoreUpdatedTime} />
+    ) : (
+      `Started ${time}`
     )
-    secondary = `Started ${time}`
   } else if (finished) {
     primary = (
       <span className="text-ink-600 text-xs font-semibold">
@@ -747,10 +789,15 @@ function GameWhen(props: { game: ScheduleGame; className?: string }) {
   }
 
   return (
-    <div className={clsx('flex min-w-0 items-baseline gap-x-2', className)}>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5">
       {primary}
       {secondary && (
-        <div className="text-ink-500 whitespace-nowrap text-xs tabular-nums">
+        <div
+          className={clsx(
+            'text-ink-500 whitespace-nowrap text-xs tabular-nums',
+            schedule && typeof secondary === 'string' && FIXTURE_COUNTDOWN
+          )}
+        >
           {secondary}
         </div>
       )}
@@ -908,11 +955,11 @@ function GameListRow(props: GameRowProps) {
     >
       <div className={LIST_ROW.grid}>
         <div className={LIST_ROW.meta}>
-          <GameWhen game={game} className={LIST_ROW.when} />
+          <GameWhen game={game} schedule />
           {/* The league in a title's letters says it's official, as a
               market's title does; only a community game needs a badge. */}
           {(showLeague || !isOfficialSportsMarket(game)) && (
-            <span className={LIST_ROW.league}>
+            <span className={FIXTURE_LEAGUE}>
               {showLeague && (
                 <GameLeagueLink
                   game={game}
@@ -953,6 +1000,12 @@ function GameListRow(props: GameRowProps) {
           aria-label="Game activity and actions"
           className={LIST_ROW.actions}
         >
+          <FixtureMarketLink
+            href={gamePath(game)}
+            label={matchupLabel}
+            volume={game.volume}
+            traders={game.uniqueBettorCount}
+          />
           <span className={LIST_ROW.slot}>
             <ListPropsToggle
               count={game.related.length}
@@ -986,28 +1039,6 @@ function GameListRow(props: GameRowProps) {
               </button>
             )}
           </span>
-          <Link
-            href={gamePath(game)}
-            aria-label={`Open ${matchupLabel}, Ṁ${shortFormatNumber(
-              game.volume
-            )} traded, ${game.uniqueBettorCount} traders`}
-            title={`Ṁ${shortFormatNumber(game.volume)} traded by ${
-              game.uniqueBettorCount
-            } traders`}
-            className={clsx(
-              LIST_CONTROL_CLASS,
-              '@[21rem]/row:w-[4.5rem] @[21rem]/row:justify-end w-8 gap-1'
-            )}
-          >
-            <span className="@[21rem]/row:flex hidden flex-col items-end text-[11px] leading-4">
-              Ṁ{shortFormatNumber(game.volume)}
-              <span className="flex items-center gap-1">
-                <UsersIcon className="h-3.5 w-3.5" aria-hidden />
-                {shortFormatNumber(game.uniqueBettorCount)}
-              </span>
-            </span>
-            <ChevronRightIcon className="h-4 w-4" aria-hidden />
-          </Link>
         </div>
       </div>
       {stake && (
@@ -1143,21 +1174,18 @@ export function ListPropsTray(props: {
   )
 }
 
-/** Compact matchups share a date and league column, an outcome strip
- * and the activity controls. On narrow screens the strip gets its own line. */
+/** Stack metadata, controls and outcomes on the narrowest screens. From
+ * 20rem the first two share a line, and from 52rem all three fit across. */
 export const LIST_ROW = {
-  grid: 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 py-2 @[52rem]/row:grid-cols-[8rem_minmax(0,1fr)_9.5rem] @[52rem]/row:gap-x-4',
-  meta: 'col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 @[52rem]/row:flex-col @[52rem]/row:items-start',
-  when: 'flex-wrap !gap-y-0',
-  league: 'flex min-w-0 max-w-full flex-wrap items-center gap-1',
-  body: 'col-span-2 col-start-1 row-start-2 min-w-0 @[52rem]/row:col-span-1 @[52rem]/row:col-start-2 @[52rem]/row:row-start-1',
+  grid: 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 py-2 @[52rem]/row:grid-cols-[9rem_minmax(0,1fr)_11rem] @[52rem]/row:gap-x-4',
+  meta: clsx(
+    FIXTURE_META,
+    'col-span-2 col-start-1 row-start-1 @[20rem]/row:col-span-1 @[52rem]/row:flex-col @[52rem]/row:items-start'
+  ),
+  body: 'col-span-2 col-start-1 row-start-3 min-w-0 @[20rem]/row:row-start-2 @[52rem]/row:col-span-1 @[52rem]/row:col-start-2 @[52rem]/row:row-start-1',
   actions:
-    'col-start-2 row-start-1 flex items-center justify-end gap-2 @[52rem]/row:col-start-3',
+    'col-span-2 col-start-1 row-start-2 flex items-center justify-end gap-2 @[20rem]/row:col-span-1 @[20rem]/row:col-start-2 @[20rem]/row:row-start-1 @[52rem]/row:col-start-3',
   slot: 'flex w-8 shrink-0 justify-center',
-  volumeSlot: '@[22rem]/row:w-[4.5rem] flex w-8 shrink-0 justify-end',
-  volume:
-    '@[22rem]/row:pl-1.5 @[22rem]/row:pr-0.5 w-full gap-0.5 @[22rem]/row:justify-end',
-  volumeAmount: '@[22rem]/row:inline hidden',
 }
 
 /**
@@ -1219,7 +1247,7 @@ function ListOutcome(props: {
         )}
       >
         {team ? (
-          <span className="line-clamp-2 min-w-0 break-words [text-wrap:balance]">
+          <span className="@[6rem]/choice:line-clamp-2 @[6rem]/choice:whitespace-normal @[6rem]/choice:[text-wrap:balance] min-w-0 truncate">
             <span className="@[16rem]/choice:hidden">
               {mobileTeamName(team)}
             </span>

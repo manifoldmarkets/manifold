@@ -13,7 +13,6 @@ import {
   topRaceMarket,
 } from 'common/race-weekends'
 import { readableTextColor } from 'common/sports-team-colors'
-import { shortFormatNumber } from 'common/util/format'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import {
@@ -21,8 +20,13 @@ import {
   RelatedHost,
 } from 'web/components/sports/game-related-markets'
 import {
-  CARD_WHEN,
+  FIXTURE_COUNTDOWN,
+  FIXTURE_HEADER,
+  FIXTURE_LEAGUE,
+  FIXTURE_META,
   FixtureActivity,
+  FixtureMarketLink,
+  LiveLabel,
   LIST_ROW,
   ListPropsToggle,
   ListPropsTray,
@@ -157,8 +161,7 @@ export function RaceSessionCard(props: {
   const league = showLeague && <LeagueLink league="f1" className="text-sm" />
   // The board tile: two drivers, as a game has two teams (side by side once
   // the tile is 34rem wide), and a line for every other market. The heading
-  // opens the first market, which the chevron doesn't when another is more
-  // traded (F4222-08).
+  // opens the first market, while the activity links to the most traded.
   const body = main && (
     <>
       <h3 className="text-ink-900 truncate text-sm font-semibold leading-snug">
@@ -199,14 +202,10 @@ export function RaceSessionCard(props: {
       >
         <div className={LIST_ROW.grid}>
           <div className={LIST_ROW.meta}>
-            <SessionWhen
-              event={event}
-              stacked
-              className={clsx(LIST_ROW.when, TOP_ALIGNED)}
-            />
+            <SessionWhen event={event} />
             {/* As a game's row: the league says it's official. */}
             {(league || (main && !isOfficialSportsMarket(main))) && (
-              <span className={clsx(LIST_ROW.league, TOP_ALIGNED)}>
+              <span className={FIXTURE_LEAGUE}>
                 {league}
                 {main && !isOfficialSportsMarket(main) && (
                   <SportsMarketBadge market={main} />
@@ -255,6 +254,14 @@ export function RaceSessionCard(props: {
             aria-label="Session activity and actions"
             className={clsx(LIST_ROW.actions, '@[52rem]/row:self-start')}
           >
+            {top && (
+              <FixtureMarketLink
+                href={marketPath(top)}
+                label={title}
+                volume={event.volume}
+                traders={event.uniqueBettorCount}
+              />
+            )}
             <span className={LIST_ROW.slot}>
               {host && (
                 <ListPropsToggle
@@ -274,28 +281,6 @@ export function RaceSessionCard(props: {
                   title={title}
                   className={TAP_AREA_CLASS}
                 />
-              )}
-            </span>
-            <span className={LIST_ROW.volumeSlot}>
-              {top && (
-                <Link
-                  href={marketPath(top)}
-                  aria-label={`Open ${title}, Ṁ${shortFormatNumber(
-                    event.volume
-                  )} traded`}
-                  title={`Ṁ${shortFormatNumber(event.volume)} traded`}
-                  className={clsx(
-                    CONTROL_CLASS,
-                    ACTION_CLASS,
-                    TAP_AREA_CLASS,
-                    LIST_ROW.volume
-                  )}
-                >
-                  <span className={LIST_ROW.volumeAmount}>
-                    Ṁ{shortFormatNumber(event.volume)}
-                  </span>
-                  <ChevronRightIcon className="h-4 w-4" aria-hidden />
-                </Link>
               )}
             </span>
           </div>
@@ -318,10 +303,10 @@ export function RaceSessionCard(props: {
       id={raceSessionAnchor(event.id)}
       className="@container/tile bg-canvas-0 border-ink-200 hover:border-primary-300 flex min-w-0 scroll-mt-32 flex-col overflow-hidden rounded-xl border transition-colors"
     >
-      <Row className="min-h-[2.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
-          <SessionWhen event={event} className={CARD_WHEN} />
-          <span className="inline-flex items-center gap-1">
+      <div className={FIXTURE_HEADER}>
+        <div className={FIXTURE_META}>
+          <SessionWhen event={event} />
+          <span className={FIXTURE_LEAGUE}>
             {league}
             {main && <SportsMarketBadge market={main} />}
           </span>
@@ -333,7 +318,7 @@ export function RaceSessionCard(props: {
           title={title}
           like={like}
         />
-      </Row>
+      </div>
       {body && <Col className="gap-1.5 px-3 pb-2.5 sm:gap-1">{body}</Col>}
       {host && (
         <div className="mt-auto">
@@ -344,9 +329,6 @@ export function RaceSessionCard(props: {
     </div>
   )
 }
-
-// A session's row is taller than a game's: when and league sit by its title.
-const TOP_ALIGNED = '@[52rem]/row:self-start @[52rem]/row:pt-0.5'
 
 export const CONTROL_CLASS =
   'text-ink-500 inline-flex h-8 min-w-[2rem] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border px-2 text-xs font-medium tabular-nums'
@@ -370,15 +352,24 @@ export function SessionControls(props: {
       aria-label="Session activity and actions"
       className="flex shrink-0 items-center gap-1"
     >
-      <FixtureActivity
-        volume={volume}
-        traders={traders}
-        featured={!!props.featured}
-      />
+      {!props.featured && market ? (
+        <FixtureMarketLink
+          href={marketPath(market)}
+          label={title}
+          volume={volume}
+          traders={traders}
+        />
+      ) : (
+        <FixtureActivity
+          volume={volume}
+          traders={traders}
+          featured={props.featured}
+        />
+      )}
       {like && (
         <LikeButton like={like} title={title} className="relative z-[1]" />
       )}
-      {market && (
+      {props.featured && market && (
         <Link
           href={marketPath(market)}
           aria-label={`Open ${title}`}
@@ -386,8 +377,7 @@ export function SessionControls(props: {
           className={clsx(
             CONTROL_CLASS,
             ACTION_CLASS,
-            'w-8 !px-0',
-            props.featured && 'after:absolute after:inset-0'
+            'w-8 !px-0 after:absolute after:inset-0'
           )}
         >
           <ChevronRightIcon className="h-4 w-4" aria-hidden />
@@ -427,19 +417,11 @@ function LikeButton(props: {
 }
 
 /** When a session is: its start (and how soon), in progress, or over. */
-function SessionWhen(props: {
-  event: RaceSessionEvent
-  className?: string
-  /** The start under the status, not beside it: a compact row's. */
-  stacked?: boolean
-}) {
-  const { event, className, stacked } = props
+function SessionWhen({ event }: { event: RaceSessionEvent }) {
   const time = formatJustTime(event.startTime).replace(':00', '')
   const primary: ReactNode =
     event.status === 'live' ? (
-      <span className="whitespace-nowrap text-[11px] font-semibold text-red-600">
-        In progress
-      </span>
+      <LiveLabel />
     ) : event.status === 'finished' ? (
       <span className="text-ink-600 text-xs font-semibold">
         {event.session.markets.every((m) => m.isResolved)
@@ -459,18 +441,15 @@ function SessionWhen(props: {
       ? null
       : startsSoon(event.startTime)
   return (
-    <div
-      className={clsx(
-        'flex min-w-0',
-        stacked
-          ? 'flex-col items-start leading-tight'
-          : 'items-baseline gap-x-2',
-        className
-      )}
-    >
+    <div className="flex min-w-0 items-center gap-x-1.5">
       {primary}
       {secondary && (
-        <div className="text-ink-500 whitespace-nowrap text-xs tabular-nums">
+        <div
+          className={clsx(
+            'text-ink-500 whitespace-nowrap text-xs tabular-nums',
+            FIXTURE_COUNTDOWN
+          )}
+        >
           {secondary}
         </div>
       )}
