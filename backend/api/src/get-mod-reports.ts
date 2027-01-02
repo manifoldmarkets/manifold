@@ -1,8 +1,14 @@
 import { ModReport } from 'common/mod-report'
 import { type APIHandler } from './helpers/endpoint'
+import { throwErrorIfNotMod } from 'shared/helpers/auth'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 
-export const getModReports: APIHandler<'get-mod-reports'> = async (props) => {
+export const getModReports: APIHandler<'get-mod-reports'> = async (
+  props,
+  auth
+) => {
+  // Mod reports carry mod notes and the reported comment: mods and admins only.
+  throwErrorIfNotMod(auth.uid)
   const pg = createSupabaseDirectClient()
   const { statuses, limit, offset, count, order, cursorTime, cursorId } = props
   const direction = order === 'asc' ? 'asc' : 'desc'
