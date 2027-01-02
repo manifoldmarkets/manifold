@@ -1,7 +1,11 @@
 // The API handlers import comment creation, which needs the real shared utils.
 jest.mock('api/create-comment', () => ({}))
 jest.mock('api/edit-comment', () => ({}))
-jest.mock('./utils', () => ({ LOCAL_ONLY: true, log: { warn: jest.fn() } }))
+jest.mock('./utils', () => ({
+  LOCAL_ONLY: true,
+  log: { warn: jest.fn() },
+  sanitizeJsonContent: (content: unknown) => content,
+}))
 jest.mock('./supabase/init', () => ({ createSupabaseDirectClient: jest.fn() }))
 jest.mock('api/helpers/rate-limit', () => ({
   onlyUsersWhoCanPerformAction: (_action: string, handler: unknown) => handler,
@@ -12,6 +16,8 @@ jest.mock('./social-posts', () => ({
   // The person's blocks read again under the write's locks: none are added.
   withCurrentBlocks: async (_pg: unknown, viewer: unknown) => viewer,
   getSocialRow: jest.fn(),
+  visibleMarketComment:
+    jest.requireActual('./social-posts').visibleMarketComment,
   getSocialEditContent: jest.fn(),
   lockSocialThread: jest.fn(),
   limitSocialWrite: jest.fn(),
@@ -28,6 +34,7 @@ jest.mock('./social-mentions', () => ({ notifySocialMentions: jest.fn() }))
 
 import { Request } from 'express'
 import { API } from 'common/api/schema'
+import { ENV_CONFIG } from 'common/envs/constants'
 import { textToSocialRichContent } from 'common/social-rich-content'
 import { SocialPost, SOCIAL_POST_EDIT_WINDOW_MS } from 'common/social-post'
 import { User } from 'common/user'
@@ -250,6 +257,22 @@ test.each([-1, 0, 1])(
     }
   }
 )
+
+test("only admin sessions see another author's editing document", async () => {
+  jest
+    .mocked(getSocialRow)
+    .mockResolvedValue({ ...row, market_comment_id: 'comment' })
+  pg.oneOrNone.mockResolvedValue({ content: rich })
+  const read = (kind: 'jwt' | 'key') =>
+    getSocialPost(
+      { id: row.id },
+      { uid: ENV_CONFIG.adminIds[0], creds: { kind } } as AuthedUser,
+      req
+    )
+  await expect(read('key')).resolves.not.toHaveProperty('editContent')
+  expect(pg.oneOrNone).not.toHaveBeenCalled()
+  await expect(read('jwt')).resolves.toHaveProperty('editContent')
+})
 
 test('rich edits validate retained references against the locked stored document', async () => {
   await editSocialPost(

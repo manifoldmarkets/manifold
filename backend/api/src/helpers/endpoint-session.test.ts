@@ -18,8 +18,8 @@ jest.mock('shared/utils', () => ({
     warn: jest.fn(),
     error: jest.fn(),
   }),
-  // An ordinary account: lookupUser refuses admin and mod keys outright (see
-  // endpoint-staff-key.test.ts), so the route gate is what's under test here.
+  // An ordinary account. Admin and mod keys meet the same route gate (see
+  // endpoint-staff-key.test.ts).
   getUnbannedPrivateUserByKey: jest.fn(async () => ({ id: 'user' })),
 }))
 jest.mock('common/envs/constants', () => ({
@@ -29,8 +29,10 @@ jest.mock('common/envs/constants', () => ({
 
 import type { Request, Response } from 'express'
 import type { APIPath } from 'common/api/schema'
+import { HOUSE_API_KEY_ACCOUNT_IDS } from 'common/envs/constants'
 import {
   type APIHandler,
+  keyRefusedOnRoute,
   requiresSignedInSession,
   typedEndpoint,
 } from './endpoint'
@@ -65,6 +67,8 @@ it.each([
   ['admin-get-prize-claims', {}],
   ['admin-get-mana-sales', {}],
   ['get-user-info', { userId: 'someone' }],
+  ['get-user-reports', {}],
+  ['get-mod-reports', { statuses: ['new'] }],
 ] as const)('refuses an API key on %s before the handler', async (name, q) => {
   const { handler, next } = await call(name, KEY, q)
   expect(handler).not.toHaveBeenCalled()
@@ -74,6 +78,8 @@ it.each([
 it.each([
   ['admin-get-prize-claims', {}],
   ['get-user-info', { userId: 'someone' }],
+  ['get-user-reports', {}],
+  ['get-mod-reports', { statuses: ['new'] }],
 ] as const)('lets a signed-in session reach %s', async (name, q) => {
   const { handler, next } = await call(name, JWT, q)
   expect(next).not.toHaveBeenCalled()
@@ -95,13 +101,26 @@ it('covers every admin- route and nothing ordinary', () => {
   expect(requiresSignedInSession('internal-write-oracle-price')).toBe(true)
   expect(requiresSignedInSession('set-model-classification')).toBe(true)
   expect(requiresSignedInSession('shop-reset-all')).toBe(true)
+  expect(requiresSignedInSession('get-user-reports')).toBe(true)
+  expect(requiresSignedInSession('get-mod-reports')).toBe(true)
   expect(requiresSignedInSession('update-mod-report')).toBe(true)
   expect(requiresSignedInSession('me/private/update')).toBe(false)
   expect(requiresSignedInSession('bet')).toBe(false)
   expect(requiresSignedInSession('market')).toBe(false)
   // Not listed: the perp creation scripts call them with a house account's
-  // key, which lookupUser accepts for 24 hours. Other admin keys are refused
-  // before any route check.
+  // key, which lookupUser accepts for 24 hours. Every other key is refused
+  // there.
   expect(requiresSignedInSession('create-perp')).toBe(false)
   expect(requiresSignedInSession('get-known-oracle-feeds')).toBe(false)
+  for (const name of ['create-perp', 'get-known-oracle-feeds'] as const) {
+    expect(keyRefusedOnRoute(name, 'admin')).toBe(true)
+    expect(keyRefusedOnRoute(name, 'user')).toBe(true)
+    for (const houseId of HOUSE_API_KEY_ACCOUNT_IDS)
+      expect(keyRefusedOnRoute(name, houseId)).toBe(false)
+  }
+  expect(keyRefusedOnRoute('admin-delete-user', 'admin')).toBe(true)
+  for (const houseId of HOUSE_API_KEY_ACCOUNT_IDS)
+    expect(keyRefusedOnRoute('admin-delete-user', houseId)).toBe(true)
+  expect(keyRefusedOnRoute('bet', 'admin')).toBe(false)
+  expect(keyRefusedOnRoute('market', 'admin')).toBe(false)
 })

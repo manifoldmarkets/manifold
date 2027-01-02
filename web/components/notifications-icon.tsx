@@ -26,7 +26,12 @@ export function NotificationsIcon(props: {
   const Icon = solid ? BellIconSolid : BellIcon
   return (
     <Row className="relative justify-center">
-      {privateUser && <UnseenNotificationsBubble privateUser={privateUser} />}
+      {privateUser && (
+        <UnseenNotificationsBubble
+          key={privateUser.id}
+          privateUser={privateUser}
+        />
+      )}
       <Icon className={className} />
     </Row>
   )

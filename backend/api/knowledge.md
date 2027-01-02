@@ -225,33 +225,34 @@ export const myEndpoint: APIHandler<'my-endpoint'> =
   )
 ```
 
-The action name must be registered in `getBanTypesForAction()` in `common/src/ban-utils.ts`:
+The action name must be registered in `ACTION_BAN_TYPES` in `common/src/ban-utils.ts`. The wrapper takes a `BanAction`, so a name that isn't there does not compile:
 
 ```typescript
-export function getBanTypesForAction(action: string): BanType[] {
-  const actionMap: Record<string, BanType[]> = {
-    comment: ['posting'],
-    createMarket: ['marketControl'],
-    trade: ['trading'],
-    myNewAction: ['posting'], // Add your action here
-    // ...
-  }
-  return actionMap[action] || []
+const ACTION_BAN_TYPES = {
+  comment: ['posting'],
+  createMarket: ['marketControl'],
+  trade: ['trading'],
+  myNewAction: ['posting'], // Add your action here
+  // ...
 }
 ```
 
+There is one definition of "may this account do this action", in three layers. Use the outermost one that fits and do not write the check out again:
+
+- `onlyUsersWhoCanPerformAction(action, handler)` and `throwIfBannedFromAction(userId, action, pg?)` in `backend/api/src/helpers/rate-limit.ts`, for API handlers. Pass a transaction as `pg` to check again under a lock.
+- `getActionBlock(pg, userId, action)` in `backend/shared/src/helpers/action-bans.ts`, for the scheduler and shared code.
+- `getBanBlockingAction(action, user, bans)` in `common/src/ban-utils.ts`, the rule itself.
+
+Besides active rows in `user_bans`, the rule counts the legacy `isBannedFromPosting` flag for any action a `posting` ban blocks, and the `BANNED_TRADING_USER_IDS` list for any action a `trading` ban blocks. The API helpers also refuse deleted and missing accounts.
+
 ### Manual Ban Checks
 
-For more complex scenarios (e.g., checking bans inside a transaction), use manual checks:
+For a handler that can't be wrapped (`authEndpoint` handlers), a check that only applies to some requests, or a check inside a transaction, call the same guard directly:
 
 ```typescript
-import { getActiveUserBans } from './helpers/rate-limit'
-import { isUserBanned } from 'common/ban-utils'
+import { throwIfBannedFromAction } from './helpers/rate-limit'
 
-const userBans = await getActiveUserBans(auth.uid)
-if (isUserBanned(userBans, 'trading')) {
-  throw new APIError(403, 'You are banned from trading')
-}
+await throwIfBannedFromAction(auth.uid, 'trade') // or (auth.uid, 'trade', tx)
 ```
 
 ### Endpoints Currently Using Ban Checks
@@ -267,6 +268,13 @@ if (isUserBanned(userBans, 'trading')) {
 - `purchase-boost.ts` → `'boost'`
 - `add-topic-to-market.ts` → `'addTopic'`
 - `post.ts` (comments) → `'comment'`
+- `close-market.ts` → `'updateMarket'`
+- `pending-clarifications.ts` (apply) → `'updateMarket'`
+- `edit-post-comment.ts` → `'comment'` for the author's edit, `'hideComment'` for a mod hiding a comment
+- `delete-spam-comments.ts` → `'hideComment'`
+- `pin-comment.ts` → `'pinComment'`
+- `add-topic-to-topic.ts` → `'addTopic'`
+- `request-loan.ts` → `'trade'`, on the way in and again inside the queued transaction
 
 **Using manual ban checks:**
 
@@ -282,6 +290,9 @@ if (isUserBanned(userBans, 'trading')) {
 - `create-private-user-message-channel.ts` → checks `posting`
 - `create-public-chat-message.ts` → checks `posting`
 - `create-post-comment.ts` → checks `posting`
+- `manachan-tweet.ts` → `throwIfBannedFromAction(uid, 'post')`
+- `create-task.ts`, `update-task.ts` → `throwIfBannedFromAction(uid, 'message')`, only when the task's text reaches another user
+- `shared/perps/management-auth.ts` → `requirePerpManager(..., 'updateMarket' | 'addLiquidity')` for rule edits and pool funding, for the manager and the funding account
 
 ### Endpoints That Intentionally Skip Ban Checks
 
@@ -289,6 +300,7 @@ Some endpoints don't require ban checks because they don't represent user "actio
 
 - **`reaction.ts`** - Likes/dislikes are low-impact and can be removed; abuse is handled via other means
 - **Read-only endpoints** (get-_, search-_, etc.) - No state changes
+- **`scheduler/jobs/apply-pending-clarifications.ts`** - Not an endpoint, and has no ban check yet: a pending clarification is added to the market an hour after it was suggested, even if the creator can no longer edit markets. Only the Apply button (`apply-pending-clarification`) is refused
 
 ### Endpoints with Hidden Ban Checks (Deprecated Features)
 
@@ -302,7 +314,7 @@ These endpoints have ban checks but the restrictions are not shown in the UI ban
 There is a legacy ban field `isBannedFromPosting` on the User object. During the migration period:
 
 - Server-side checks use BOTH the new `user_bans` table AND the legacy field
-- Example: `isUserBanned(userBans, 'posting') || user.isBannedFromPosting`
+- The shared guard does this for every action a `posting` ban blocks. An older inline check looks like `isUserBanned(userBans, 'posting') || user.isBannedFromPosting`
 
 ### Database Schema
 
@@ -340,7 +352,8 @@ When a mod clears a user's alert, it goes through the ban-user endpoint with `ba
 
 - `common/src/ban-utils.ts` - Ban checking utilities and action→ban type mapping
 - `common/src/user.ts` - `BanType` and `UserBan` type definitions
-- `backend/api/src/helpers/rate-limit.ts` - `getActiveUserBans()`, `onlyUsersWhoCanPerformAction()`
+- `backend/api/src/helpers/rate-limit.ts` - `getActiveUserBans()`, `onlyUsersWhoCanPerformAction()`, `throwIfBannedFromAction()`
+- `backend/shared/src/helpers/action-bans.ts` - `getActionBlock()`, the same check for code outside the API
 - `backend/api/src/ban-user.ts` - Admin endpoint to ban/unban users and send mod alerts
 - `backend/api/src/get-user-bans.ts` - Endpoint to fetch user bans (mods get full data; self gets bans with mod identity hidden; public viewers get sanitized blocking bans — no reason, no mod identity, modAlerts omitted — so the Restricted badge can render)
 - `backend/api/src/dismiss-mod-alert.ts` - User endpoint to dismiss their own mod alert

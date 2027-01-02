@@ -13,7 +13,12 @@ export const getUserContractMetricsWithContracts: APIHandler<
   'get-user-contract-metrics-with-contracts'
 > = async (props, auth) => {
   const { userId, limit, offset = 0, perAnswer = false, order } = props
-  const visibilitySQL = getContractPrivacyWhereSQLFilter(auth?.uid, 'c.id')
+  const visibilitySQL = getContractPrivacyWhereSQLFilter(
+    auth?.uid,
+    'c.id',
+    undefined,
+    auth?.creds?.kind === 'jwt'
+  )
   const pg = createSupabaseDirectClient()
   const metricFilterSQL = `(c.mechanism not in ${MULTI_CPMM_MECHANISMS_SQL} or ucm.answer_id is not null)`
   const rankedOrderBySQL =

@@ -2,6 +2,7 @@ import { format } from 'node:util'
 import { isError, pick, omit } from 'lodash'
 import { dim, red, yellow } from 'colors/safe'
 import { getMonitoringContext } from './context'
+import { isSensitiveHeaderName, REDACTED } from './redact'
 import { countLogLine } from './log-counts'
 
 // mapping JS log levels (e.g. functions on console object) to GCP log levels
@@ -38,22 +39,31 @@ function toString(obj: unknown) {
   }
 }
 
-function replacer(_key: string, value: unknown) {
-  if (typeof value === 'bigint') {
-    return value.toString()
-  } else if (isError(value)) {
-    return {
-      // custom enumerable properties on error, like e.g. status code on APIErrors
-      ...value,
-      // these properties aren't enumerable so we need to include them explicitly
-      // see https://stackoverflow.com/questions/18391212/
-      name: value.name,
-      message: value.message,
-      stack: value.stack,
-    }
-  } else {
-    return value
-  }
+function stringify(input: unknown, rootKey = '') {
+  const ancestors: { value: object; json: object }[] = []
+  return JSON.stringify(input, function (key, value: unknown) {
+    if (value != null && isSensitiveHeaderName(key || rootKey)) return REDACTED
+    if (typeof value === 'bigint') return value.toString()
+    if (typeof value !== 'object' || value === null) return value
+
+    // Keep only the current parents so shared references can be logged twice.
+    while (ancestors.length && ancestors[ancestors.length - 1].json !== this)
+      ancestors.pop()
+    if (ancestors.some((parent) => parent.value === value)) return '[Circular]'
+    const json = isError(value)
+      ? {
+          // custom enumerable properties on error, like e.g. status code on APIErrors
+          ...value,
+          // these properties aren't enumerable so we need to include them explicitly
+          // see https://stackoverflow.com/questions/18391212/
+          name: value.name,
+          message: value.message,
+          stack: value.stack,
+        }
+      : value
+    ancestors.push({ value, json })
+    return json
+  })
 }
 
 function ts() {
@@ -71,7 +81,18 @@ function writeLog(
   try {
     const { props, rest } = opts ?? {}
     const contextData = getMonitoringContext()
-    const message = format(toString(msg), ...(rest ?? []))
+    // util.format prints object arguments before the output JSON can see them.
+    // Check each one first and use a redacted copy only if it holds a credential.
+    const args = rest?.map((arg) => {
+      if (typeof arg !== 'object' || arg === null) return arg
+      try {
+        const json = stringify(arg)
+        return json?.includes(REDACTED) ? JSON.parse(json) : arg
+      } catch {
+        return '[unloggable object]'
+      }
+    })
+    const message = format(toString(msg), ...(args ?? []))
     const data = { ...(contextData ?? {}), ...(props ?? {}) }
     // For the daily ops digest: every ERROR and digest-tagged WARNING. Its
     // own guard, so counting can never stop the line being written.
@@ -92,13 +113,13 @@ function writeLog(
         // record error properties in GCP if you just do log(err)
         output['error'] = msg
       }
-      console.log(JSON.stringify(output, replacer))
+      console.log(stringify(output))
     } else {
       const category = Object.values(pick(data, DISPLAY_CATEGORY_KEYS)).join()
       const categoryLabel = category ? dim(category) + ' ' : ''
       const details = Object.entries(
         omit(data, [...DISPLAY_CATEGORY_KEYS, ...DISPLAY_EXCLUDED_KEYS])
-      ).map(([key, value]) => `\n  ${key}: ${JSON.stringify(value)}`)
+      ).map(([key, value]) => `\n  ${key}: ${stringify(value, key)}`)
       const result = `${dim(ts())} ${categoryLabel}${message}${details}`
       if (level === 'error') {
         return console.error(red(result))

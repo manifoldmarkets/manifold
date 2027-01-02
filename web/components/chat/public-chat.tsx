@@ -10,7 +10,7 @@ import {
 import { useTextEditor } from 'web/components/widgets/editor'
 import { useEffect, useState } from 'react'
 import { track } from 'web/lib/service/analytics'
-import { firebaseLogin, User } from 'web/lib/firebase/users'
+import { firebaseLogin } from 'web/lib/firebase/users'
 import { api } from 'web/lib/api/api'
 import { toast } from 'react-hot-toast'
 import { ReplyToUserInfo } from 'web/components/comments/comment'
@@ -26,7 +26,11 @@ import { Button } from 'web/components/buttons/button'
 import { CommentInputTextArea } from 'web/components/comments/comment-input'
 import { run } from 'common/supabase/utils'
 import { ChatMessage } from 'common/chat-message'
-import { db } from 'web/lib/supabase/db'
+import {
+  db,
+  getSupabaseAuthUserId,
+  useSupabaseAuthUserId,
+} from 'web/lib/supabase/db'
 
 export const PublicChat = (props: {
   channelId: string
@@ -60,9 +64,17 @@ export const PublicChat = (props: {
     placeholder: 'Send a message',
   })
 
+  const userId = user?.id
+  const supabaseUserId = useSupabaseAuthUserId()
   useEffect(() => {
-    if (user) setAsSeen(user, channelId)
-  }, [messages.length])
+    // LOCAL_ONLY never installs a JWT, so it skips seen writes.
+    if (!userId || !channelId || userId !== supabaseUserId) return
+    // A sign-out or account switch can land between render and this effect.
+    if (getSupabaseAuthUserId() !== userId) return
+    setAsSeen(userId, channelId).catch((error) =>
+      console.error('Failed to mark public chat as seen', error)
+    )
+  }, [userId, channelId, supabaseUserId, messages.length])
 
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -185,10 +197,10 @@ export const PublicChat = (props: {
   )
 }
 
-const setAsSeen = async (user: User, channelId: string) => {
+const setAsSeen = async (userId: string, channelId: string) => {
   return run(
     db.from('user_seen_chats').insert({
-      user_id: user.id,
+      user_id: userId,
       channel_id: channelId,
     })
   )

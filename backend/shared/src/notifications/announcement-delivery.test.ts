@@ -20,9 +20,6 @@ jest.mock('shared/supabase/init', () => ({
 jest.mock('api/helpers/rate-limit', () => ({
   onlyUsersWhoCanPerformAction: (_action: string, handler: unknown) => handler,
 }))
-jest.mock('api/helpers/endpoint', () => ({
-  APIError: jest.requireActual('common/api/utils').APIError,
-}))
 jest.mock('shared/utils', () => ({
   getUser: jest.fn(),
   sanitizeJsonContent: (content: unknown) => content,
@@ -36,6 +33,8 @@ jest.mock('shared/notifications/create-new-post-notif', () => ({
 }))
 
 import { createPost } from 'api/create-post'
+import type { AuthedUser } from 'api/helpers/endpoint'
+import { API } from 'common/api/schema'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { Notification } from 'common/notification'
 import { User } from 'common/user'
@@ -579,11 +578,15 @@ describe('create-post', () => {
     username: 'Gen',
     avatarUrl: 'https://avatar',
   } as User
-  const post = (props: Record<string, unknown>) =>
-    (createPost as any)(
-      { title: 'Changelog', content: doc('What changed'), ...props },
-      { uid: ADMIN },
-      {}
+  const post = (props: Record<string, unknown>, kind = 'jwt', uid = ADMIN) =>
+    createPost(
+      API['create-post'].props.parse({
+        title: 'Changelog',
+        content: doc('What changed'),
+        ...props,
+      }),
+      { uid, creds: { kind } } as AuthedUser,
+      {} as never
     ) as Promise<{
       result: { post: { id: string } }
       continue: () => Promise<void>
@@ -594,6 +597,21 @@ describe('create-post', () => {
       .mocked(createSupabaseDirectClient)
       .mockReturnValue(pg as ReturnType<typeof createSupabaseDirectClient>)
     jest.mocked(getUser).mockResolvedValue(admin)
+  })
+
+  it.each([{ isAnnouncement: true }, { isChangeLog: true }])(
+    'refuses a key before saving or queueing %j',
+    async (flags) => {
+      await expect(post(flags, 'key')).rejects.toMatchObject({ code: 403 })
+      expect(await rows('select id from old_posts')).toEqual([])
+      expect(await rows('select * from announcement_deliveries')).toEqual([])
+    }
+  )
+
+  it('accepts ordinary posts with a non-staff key', async () => {
+    jest.mocked(getUser).mockResolvedValue({ ...admin, id: 'author' })
+    await post({}, 'key', 'author')
+    expect(await rows('select id from old_posts')).toHaveLength(1)
   })
 
   it('queues an announcement with the post and sends it to every user', async () => {

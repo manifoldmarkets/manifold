@@ -1,19 +1,22 @@
-import { isAdminId, isModId } from 'common/envs/constants'
 import { MAX_GROUPS_PER_MARKET } from 'common/group'
 import {
   UNRANKED_GROUP_ID,
   UNSUBSIDIZED_GROUP_ID,
 } from 'common/supabase/groups'
+import { getMarketTopicChangeError } from 'common/topic-permissions'
 import { upsertGroupEmbedding } from 'shared/helpers/embeddings'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { from, renderSql, select, where } from 'shared/supabase/sql-builder'
 import {
   addGroupToContract,
-  canUserAddGroupToMarket,
   removeGroupFromContract,
 } from 'shared/update-group-contracts-internal'
 import { getContract, revalidateContractStaticProps } from 'shared/utils'
-import { APIError, type APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  hasModeratorSession,
+} from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
 export const addOrRemoveTopicFromContract: APIHandler<'market/:contractId/group'> =
@@ -47,8 +50,7 @@ export const addOrRemoveTopicFromContract: APIHandler<'market/:contractId/group'
     if (
       !remove &&
       (existingCount ?? 0) > MAX_GROUPS_PER_MARKET &&
-      !isModId(auth.uid) &&
-      !isAdminId(auth.uid) &&
+      !hasModeratorSession(auth) &&
       ![UNSUBSIDIZED_GROUP_ID, UNRANKED_GROUP_ID].includes(groupId)
     ) {
       throw new APIError(
@@ -57,19 +59,18 @@ export const addOrRemoveTopicFromContract: APIHandler<'market/:contractId/group'
       )
     }
 
-    const canUpdate = canUserAddGroupToMarket({
+    const error = getMarketTopicChangeError({
+      action: remove ? 'remove' : 'add',
       userId: auth.uid,
       group,
       contract,
-      membership,
+      role: membership?.role,
       // Topics like Unranked change league prizes: staff overrides on
       // someone else's market need a signed-in session.
       staffPowers: auth.creds.kind === 'jwt',
     })
 
-    if (!canUpdate) {
-      throw new APIError(403, 'Permission denied')
-    }
+    if (error) throw new APIError(403, error)
 
     if (remove) {
       await removeGroupFromContract(pg, contract, group, auth.uid)

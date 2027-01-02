@@ -1,9 +1,14 @@
-import { isAdminId, isModId } from 'common/envs/constants'
 import { log } from 'shared/utils'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { from, renderSql, select, where } from 'shared/supabase/sql-builder'
-import { APIError, type AuthedUser } from './helpers/endpoint'
+import {
+  APIError,
+  type AuthedUser,
+  hasModeratorSession,
+  requireSessionIfStaff,
+} from './helpers/endpoint'
 import { Row } from 'common/supabase/utils'
+import { isOfficialSportsGroupSlug } from 'common/sports'
 
 export const deleteGroup = async (
   props: { id: string } | { slug: string },
@@ -31,7 +36,7 @@ export const deleteGroup = async (
 
   const id = group.id
 
-  if (!isModId(auth.uid) && !isAdminId(auth.uid)) {
+  if (!hasModeratorSession(auth)) {
     const requester = await pg.oneOrNone(
       'select role from group_members where group_id = $1 and member_id = $2',
       [id, auth.uid]
@@ -41,6 +46,11 @@ export const deleteGroup = async (
       throw new APIError(403, 'You do not have permission to delete this group')
     }
   }
+
+  // An official sports topic is made by a sports job or a signed-in admin,
+  // never with an API key. An admin or mod changes it from a session too.
+  if (isOfficialSportsGroupSlug(group.slug))
+    requireSessionIfStaff(auth, 'delete an official sports topic')
 
   // fail if there are contracts tagged with this group
   // we could just untag contracts like in scripts/deleteGroup.ts

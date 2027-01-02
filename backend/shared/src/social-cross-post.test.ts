@@ -45,6 +45,7 @@ jest.mock('./social-discussion', () => ({
   // No id in these cases is a comment's own, so nothing is looked up first.
   isMarketCommentPostId: (id: string) => id.startsWith('mc-'),
   materializeSocialPost: jest.fn(),
+  getSocialPostForRead: jest.fn(),
   // The top-level comment of the thread that the comment answered is in.
   marketReplyTarget: jest.fn(async () => 'thread'),
   ensureMarketCommentPost: jest.fn(async () => ({ id: 'original' })),
@@ -76,6 +77,7 @@ import {
 } from 'api/social-posts'
 import {
   isCommentYapRepresentable,
+  getSocialPostForRead,
   marketReplyTarget,
   materializeSocialPost,
 } from './social-discussion'
@@ -485,6 +487,70 @@ test('a Yap edit of a comment with formatting Yap cannot hold is refused', async
   expect(editCommentContentInternal).not.toHaveBeenCalled()
 })
 
+test("keys cannot edit another author's comment via Yap", async () => {
+  const { ENV_CONFIG } = jest.requireActual('common/envs/constants')
+  const uid = ENV_CONFIG.adminIds[0]
+  const key = { uid, creds: { kind: 'key' } } as AuthedUser
+  const linked = { ...row, market_comment_id: 'mirror' }
+  jest.mocked(lockSocialThread).mockResolvedValue(linked)
+  const props = API['edit-social-post'].props.parse({
+    id: 'post',
+    content: { text: 'edit' },
+  })
+  await expect(editSocialPost(props, key, req)).rejects.toMatchObject({
+    code: 403,
+  })
+  expect(pg.none).not.toHaveBeenCalled()
+  expect(pg.one).not.toHaveBeenCalled()
+  pg.one.mockResolvedValue(linked)
+  jest.mocked(getComment).mockResolvedValue(mirror)
+  await editSocialPost(
+    props,
+    { uid, creds: { kind: 'jwt' } } as AuthedUser,
+    req
+  )
+  expect(editCommentContentInternal).toHaveBeenCalled()
+})
+
+test.each([true, false])(
+  'keys cannot remove canonical cards or other posts (card: %s)',
+  async (card) => {
+    const { ENV_CONFIG } = jest.requireActual('common/envs/constants')
+    const uid = ENV_CONFIG.adminIds[0]
+    const key = { uid, creds: { kind: 'key' } } as AuthedUser
+    jest
+      .mocked(lockSocialThread)
+      .mockResolvedValue(
+        card ? { ...row, user_id: uid, canonical_key: 'market:m' } : row
+      )
+    await expect(
+      deleteSocialPost({ id: 'post' }, key, req)
+    ).rejects.toMatchObject({ code: 403 })
+    expect(pg.none).not.toHaveBeenCalled()
+    await deleteSocialPost(
+      { id: 'post' },
+      { uid, creds: { kind: 'jwt' } } as AuthedUser,
+      req
+    )
+    expect(pg.none).toHaveBeenCalled()
+  }
+)
+
+test("a key cannot create a copy while trying to remove someone else's comment", async () => {
+  const { ENV_CONFIG } = jest.requireActual('common/envs/constants')
+  const key = {
+    uid: ENV_CONFIG.adminIds[0],
+    creds: { kind: 'key' },
+  } as AuthedUser
+  jest
+    .mocked(getSocialPostForRead)
+    .mockResolvedValue({ ...row, market_comment_id: 'c' })
+  await expect(
+    deleteSocialPost({ id: 'mc-c' }, key, req)
+  ).rejects.toMatchObject({ code: 403 })
+  expect(materializeSocialPost).not.toHaveBeenCalled()
+})
+
 // Authors cannot delete market comments, so removing their own Yap takes it
 // off Yap only. A moderator's removal takes the comment with it.
 test.each([
@@ -504,7 +570,11 @@ test.each([
     })
     const { MOD_IDS } = jest.requireActual('common/envs/constants')
     const actorId = uid === 'mod' ? MOD_IDS[0] : uid
-    await deleteSocialPost({ id: 'post' }, { uid: actorId } as AuthedUser, req)
+    await deleteSocialPost(
+      { id: 'post' },
+      { uid: actorId, creds: { kind: 'jwt' } } as AuthedUser,
+      req
+    )
     expect(jest.mocked(updateData).mock.calls.length > 0).toBe(deletes)
     // Either way the Yap's repost leaves followers' feeds.
     expect(sqlCalls(/delete from posts where social_post_id/)[0][1]).toEqual([
@@ -520,9 +590,9 @@ test.each([
       })
       // Under the market's own rule for deleting comments.
       expect(throwIfBannedFromAction).toHaveBeenCalledWith(
-        pg,
         actorId,
-        'hideComment'
+        'hideComment',
+        pg
       )
       expect(unlinked).toHaveLength(0)
       expect(trackPublicEvent).toHaveBeenCalledWith(
@@ -552,7 +622,11 @@ test('a moderator banned from moderating comments cannot remove a shared comment
     })
   )
   await expect(
-    deleteSocialPost({ id: 'post' }, { uid: MOD_IDS[0] } as AuthedUser, req)
+    deleteSocialPost(
+      { id: 'post' },
+      { uid: MOD_IDS[0], creds: { kind: 'jwt' } } as AuthedUser,
+      req
+    )
   ).rejects.toMatchObject({ code: 403 })
   // Refused before either record is touched.
   expect(sqlCalls(/update social_posts set text=''/)).toHaveLength(0)
@@ -569,7 +643,11 @@ test('an admin or moderator removing their own shared post leaves their market c
     market_comment_id: 'mirror',
   })
   jest.mocked(getComment).mockResolvedValue({ ...mirror, userId: MOD_IDS[0] })
-  await deleteSocialPost({ id: 'post' }, { uid: MOD_IDS[0] } as AuthedUser, req)
+  await deleteSocialPost(
+    { id: 'post' },
+    { uid: MOD_IDS[0], creds: { kind: 'jwt' } } as AuthedUser,
+    req
+  )
   expect(sqlCalls(/update social_posts set text=''/)).toHaveLength(1)
   expect(updateData).not.toHaveBeenCalled()
   expect(trackPublicEvent).not.toHaveBeenCalled()
@@ -584,7 +662,11 @@ test('a moderator removal leaves market comments by admins and moderators', asyn
   })
   jest.mocked(getComment).mockResolvedValue({ ...mirror, userId: MOD_IDS[1] })
   await expect(
-    deleteSocialPost({ id: 'post' }, { uid: MOD_IDS[0] } as AuthedUser, req)
+    deleteSocialPost(
+      { id: 'post' },
+      { uid: MOD_IDS[0], creds: { kind: 'jwt' } } as AuthedUser,
+      req
+    )
   ).rejects.toMatchObject({ code: 403 })
   expect(updateData).not.toHaveBeenCalled()
   expect(trackPublicEvent).not.toHaveBeenCalled()

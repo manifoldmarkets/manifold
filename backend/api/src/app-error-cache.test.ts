@@ -5,7 +5,11 @@
 // 30 Dec 2026 one query that timed out was served from the CDN to every later
 // page build, so the market's page was a 500 until it was fixed. It is still
 // cached for a minute, or every visitor would run the slow query again.
+let mockLocalOnly = false
 jest.mock('shared/utils', () => ({
+  get LOCAL_ONLY() {
+    return mockLocalOnly
+  },
   log: Object.assign(jest.fn(), {
     info: jest.fn(),
     warn: jest.fn(),
@@ -16,6 +20,7 @@ jest.mock('shared/utils', () => ({
 jest.mock('./routes', () => ({ handlers: {} }))
 jest.mock('./old-routes', () => ({ addOldRoutes: jest.fn() }))
 jest.mock('./mcp', () => ({ handleMcpRequest: jest.fn() }))
+jest.mock('./validate-iap', () => ({ refuseRetiredIap: jest.fn() }))
 jest.mock('./healthz', () => ({
   healthzLive: jest.fn(),
   healthzReady: jest.fn(),
@@ -26,8 +31,123 @@ jest.mock('./helpers/rate-limit', () => ({
 }))
 
 import type { Request, Response } from 'express'
+import { API } from 'common/api/schema'
 import { APIError } from 'common/api/utils'
-import { apiErrorHandler } from './app'
+import { apiErrorHandler, cacheController } from './app'
+
+describe('cacheController', () => {
+  afterEach(() => {
+    mockLocalOnly = false
+  })
+
+  const header = (
+    route: Parameters<typeof cacheController>[0],
+    authorization?: string,
+    localUser?: string
+  ) => {
+    const headers: Request['headers'] = {
+      authorization,
+      'x-local-user': localUser,
+    }
+    const req = { headers } as Request
+    const appendHeader = jest.fn()
+    const res = { appendHeader } as unknown as Response
+    const next = jest.fn()
+    cacheController(route)(req, res, next)
+    expect(next).toHaveBeenCalledTimes(1)
+    return appendHeader
+  }
+
+  // Public policies set here, so the tests don't depend on a route's own.
+  const publicRoute = {
+    ...API['get-posts'],
+    cache: 'public, max-age=5, stale-while-revalidate=10',
+  }
+  const authedRoute = {
+    ...API['get-daily-changed-metrics-and-contracts'],
+    cache: 'public, max-age=900, stale-while-revalidate=90',
+  }
+
+  it.each(['Bearer token', undefined])(
+    'keeps an auth-required route private with Authorization %s',
+    (authorization) => {
+      expect(header(authedRoute, authorization)).toHaveBeenCalledWith(
+        'Cache-Control',
+        'private, max-age=900, stale-while-revalidate=90'
+      )
+    }
+  )
+
+  it('keeps anonymous reads public on a route with optional auth', () => {
+    const route = publicRoute
+    expect(header(route)).toHaveBeenCalledWith('Cache-Control', route.cache)
+  })
+
+  it.each(['Bearer token', 'Key token', ''])(
+    'makes a public policy private whenever Authorization is present (%s)',
+    (authorization) => {
+      expect(header(publicRoute, authorization)).toHaveBeenCalledWith(
+        'Cache-Control',
+        'private, max-age=5, stale-while-revalidate=10'
+      )
+    }
+  )
+
+  it('treats X-Local-User as signed in only in local mode', () => {
+    const route = publicRoute
+    mockLocalOnly = true
+    expect(header(route, undefined, 'alice')).toHaveBeenCalledWith(
+      'Cache-Control',
+      'private, max-age=5, stale-while-revalidate=10'
+    )
+    expect(header(route)).toHaveBeenCalledWith('Cache-Control', route.cache)
+  })
+
+  it('ignores X-Local-User in deployed mode', () => {
+    const route = publicRoute
+    expect(header(route, undefined, 'alice')).toHaveBeenCalledWith(
+      'Cache-Control',
+      route.cache
+    )
+  })
+
+  it('adds private to signed-in link previews and keeps both lifetimes', () => {
+    const route = API['fetch-link-preview']
+    expect(header(route, 'Bearer token')).toHaveBeenCalledWith(
+      'Cache-Control',
+      'private, max-age=86400, stale-while-revalidate=86400'
+    )
+    expect(header(route)).toHaveBeenCalledWith('Cache-Control', route.cache)
+  })
+
+  it('also covers a positive shared cache lifetime', () => {
+    const cache = 'max-age=0, s-maxage=60'
+    expect(header({ authed: true, cache })).toHaveBeenCalledWith(
+      'Cache-Control',
+      'private, max-age=0, s-maxage=60'
+    )
+  })
+
+  it.each([
+    'private, no-store',
+    'private, max-age=60',
+    'no-store',
+    'no-cache',
+    'no-cache, max-age=60',
+    'no-store, max-age=60',
+    'public, no-cache',
+    'max-age=0',
+  ])('leaves %s alone', (cache) => {
+    expect(header({ authed: true, cache })).toHaveBeenCalledWith(
+      'Cache-Control',
+      cache
+    )
+  })
+
+  it('adds no header without a policy', () => {
+    expect(header({ authed: true }, 'Bearer token')).not.toHaveBeenCalled()
+  })
+})
 
 const BET_POINTS_POLICY = 'public, max-age=86400, stale-while-revalidate=3600'
 

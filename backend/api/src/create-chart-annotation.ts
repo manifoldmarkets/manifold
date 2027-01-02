@@ -38,10 +38,7 @@ export const createchartannotation = authEndpoint(async (req, auth) => {
     probChange,
   } = validate(bodySchema, req.body)
 
-  const { contract, creator } = await getChartAnnotationAuthor(
-    contractId,
-    auth.uid
-  )
+  const { contract, creator } = await getChartAnnotationAuthor(contractId, auth)
   if (answerId != null && eventTime < chartStart(contract, answerId))
     throw new APIError(400, 'Choose a time on or after the answer was added.')
   const pg = createSupabaseDirectClient()

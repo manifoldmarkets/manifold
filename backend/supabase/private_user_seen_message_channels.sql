@@ -18,6 +18,7 @@ with
   check (
     (
       (firebase_uid () is not null)
+      and (user_id = firebase_uid ())
       and can_access_private_messages (channel_id, firebase_uid ())
     )
   );

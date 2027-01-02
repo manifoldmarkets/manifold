@@ -32,7 +32,10 @@ import {
 } from 'shared/supabase/market-links'
 import { linkMarket, unlinkMarket } from './link-market'
 
-type Handler = (props: unknown, auth: { uid: string }) => Promise<unknown>
+type Handler = (
+  props: unknown,
+  auth: { uid: string; creds?: { kind: string } }
+) => Promise<unknown>
 const link = linkMarket as unknown as Handler
 const unlink = unlinkMarket as unknown as Handler
 
@@ -74,8 +77,19 @@ describe('link-market', () => {
     })
   })
 
+  it('refuses a moderator key but accepts the creator key', async () => {
+    const key = { uid: 'mod', creds: { kind: 'key' } }
+    await expect(link(props, key)).rejects.toMatchObject({ code: 403 })
+    expect(upsertMarketLink).not.toHaveBeenCalled()
+    await link(props, { ...key, uid: 'alice' })
+    expect(upsertMarketLink).toHaveBeenCalledTimes(1)
+  })
+
   it('lets a mod fix a link', async () => {
-    await link({ ...props, relation: 'prop' }, { uid: 'mod' })
+    await link(
+      { ...props, relation: 'prop' },
+      { uid: 'mod', creds: { kind: 'jwt' } }
+    )
     expect(upsertMarketLink).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ relation: 'prop', createdBy: 'mod' })
@@ -121,7 +135,9 @@ describe('unlink-market', () => {
     ["the linked market's creator", 'sports'],
     ['a mod', 'mod'],
   ])('lets %s unlink', async (_, uid) => {
-    await expect(unlink({ contractId: 'prop' }, { uid })).resolves.toEqual({
+    await expect(
+      unlink({ contractId: 'prop' }, { uid, creds: { kind: 'jwt' } })
+    ).resolves.toEqual({
       success: true,
     })
     expect(deleteMarketLink).toHaveBeenCalledWith(
@@ -129,6 +145,15 @@ describe('unlink-market', () => {
       'prop',
       'game'
     )
+  })
+
+  it('refuses a moderator key but accepts the parent creator key', async () => {
+    const key = { uid: 'mod', creds: { kind: 'key' } }
+    const props = { contractId: 'prop' }
+    await expect(unlink(props, key)).rejects.toMatchObject({ code: 403 })
+    expect(deleteMarketLink).not.toHaveBeenCalled()
+    await unlink(props, { ...key, uid: 'sports' })
+    expect(deleteMarketLink).toHaveBeenCalledTimes(1)
   })
 
   it('refuses anyone else', async () => {
@@ -154,7 +179,9 @@ describe('unlink-market', () => {
         .mockResolvedValueOnce({ parent_contract_id: 'game', relation: 'prop' })
         .mockResolvedValueOnce(null)
       jest.mocked(deleteMarketLink).mockResolvedValue(false)
-      await expect(unlink({ contractId: 'prop' }, { uid })).resolves.toEqual({
+      await expect(
+        unlink({ contractId: 'prop' }, { uid, creds: { kind: 'jwt' } })
+      ).resolves.toEqual({
         success: true,
       })
       expect(deleteMarketLink).toHaveBeenCalledTimes(1)
@@ -166,7 +193,7 @@ describe('unlink-market', () => {
     async (uid) => {
       jest.mocked(deleteMarketLink).mockResolvedValue(false)
       await expect(
-        unlink({ contractId: 'prop' }, { uid })
+        unlink({ contractId: 'prop' }, { uid, creds: { kind: 'jwt' } })
       ).rejects.toMatchObject({ code: 409 })
       expect(deleteMarketLink).toHaveBeenCalledTimes(1)
     }

@@ -11,11 +11,12 @@
  * - 'modAlert': does NOT block any actions, used for audit logging of mod alerts
  *
  * To add a new bannable action:
- * 1. Add the action name to getBanTypesForAction() below
+ * 1. Add the action name to ACTION_BAN_TYPES below
  * 2. Use onlyUsersWhoCanPerformAction('actionName', handler) in your endpoint
  */
 
-import { BanType, UserBan } from './user'
+import { BANNED_TRADING_USER_IDS } from './envs/constants'
+import { BanType, User, UserBan } from './user'
 
 export type { BanType } from './user'
 
@@ -84,37 +85,77 @@ export function getActiveBanRecords(bans: UserBan[]): UserBan[] {
 }
 
 // Mapping: which ban types block which actions
-export function getBanTypesForAction(action: string): BanType[] {
-  const actionMap: Record<string, BanType[]> = {
-    comment: ['posting'],
-    createMarket: ['marketControl'],
-    updateMarket: ['marketControl'],
-    resolveMarket: ['marketControl'],
-    editAnswer: ['marketControl'],
-    // Adding answers affects liquidity (trading), market structure (marketControl), and content (posting)
-    createAnswer: ['posting', 'marketControl', 'trading'],
-    hideComment: ['marketControl'],
-    hidePerpSuggestion: ['marketControl'],
-    trade: ['trading'],
-    bet: ['trading'],
-    managram: ['posting', 'trading'], // Blocked by either
-    removeLiquidity: ['trading'],
-    addLiquidity: ['trading'],
-    boost: ['trading'],
-    message: ['posting'],
-    post: ['posting'],
-    editComment: ['posting'],
-    review: ['posting'],
-    addTopic: ['marketControl'],
-    // Poll voting affects market outcome (trading), market structure (marketControl), and is a form of participation (posting)
-    pollVote: ['posting', 'marketControl', 'trading'],
-    // Purchasing mana
-    purchase: ['purchase'],
-    // Trophies show on the public profile, and later milestones pay rewards
-    claimTrophy: ['posting', 'trading'],
-    setShowcasePins: ['posting'],
+const ACTION_BAN_TYPES = {
+  'comment': ['posting'],
+  'createMarket': ['marketControl'],
+  'updateMarket': ['marketControl'],
+  'resolveMarket': ['marketControl'],
+  'editAnswer': ['marketControl'],
+  // Adding answers affects liquidity (trading), market structure (marketControl), and content (posting)
+  'createAnswer': ['posting', 'marketControl', 'trading'],
+  'hideComment': ['marketControl'],
+  'pinComment': ['marketControl'],
+  'hidePerpSuggestion': ['marketControl'],
+  'trade': ['trading'],
+  'bet': ['trading'],
+  'managram': ['posting', 'trading'],  // Blocked by either
+  'removeLiquidity': ['trading'],
+  'addLiquidity': ['trading'],
+  'boost': ['trading'],
+  'message': ['posting'],
+  'post': ['posting'],
+  'editComment': ['posting'],
+  'review': ['posting'],
+  'addTopic': ['marketControl'],
+  // Poll voting affects market outcome (trading), market structure (marketControl), and is a form of participation (posting)
+  'pollVote': ['posting', 'marketControl', 'trading'],
+  // Purchasing mana
+  'purchase': ['purchase'],
+  // Trophies show on the public profile, and later milestones pay rewards
+  'claimTrophy': ['posting', 'trading'],
+  'setShowcasePins': ['posting'],
+} as const satisfies Record<string, readonly BanType[]>
+
+// An action a ban can block. A name that isn't listed above doesn't compile.
+export type BanAction = keyof typeof ACTION_BAN_TYPES
+
+export const BAN_ACTIONS = Object.keys(ACTION_BAN_TYPES) as BanAction[]
+
+export function getBanTypesForAction(action: BanAction): BanType[] {
+  // The fallback is for a name that got past the types (a cast, plain JS).
+  return [...(ACTION_BAN_TYPES[action] ?? [])]
+}
+
+/**
+ * The ban that stops this user doing the action, or undefined if none does.
+ * This is the whole rule; every check should come through here.
+ *
+ * Besides the user's active bans it counts the two older ways an account is
+ * restricted: the `isBannedFromPosting` flag, for whatever a posting ban
+ * blocks, and the fixed list of accounts barred from trading, for whatever a
+ * trading ban blocks. It does not look at `userDeleted`.
+ */
+export function getBanBlockingAction(
+  action: BanAction,
+  user: Pick<User, 'id' | 'isBannedFromPosting'>,
+  bans: UserBan[]
+): { banType: BanType; reason?: string } | undefined {
+  const banTypes = getBanTypesForAction(action)
+  for (const banType of banTypes) {
+    if (isUserBanned(bans, banType)) {
+      return { banType, reason: getUserBanMessage(bans, banType) }
+    }
   }
-  return actionMap[action] || []
+  if (banTypes.includes('posting') && user.isBannedFromPosting) {
+    return { banType: 'posting' }
+  }
+  if (
+    banTypes.includes('trading') &&
+    BANNED_TRADING_USER_IDS.includes(user.id)
+  ) {
+    return { banType: 'trading' }
+  }
+  return undefined
 }
 
 export function formatBanTimeRemaining(ms: number): string {

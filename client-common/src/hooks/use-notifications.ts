@@ -47,11 +47,15 @@ export function useNotifications(
 
   useEffect(() => {
     if (userId) {
+      // The setters follow the current user's storage key, so a response
+      // that lands after an account switch must not be merged.
+      let current = true
       const params = {
         limit: count,
         after: newOnly ? latestCreatedTime : undefined,
       }
       api(params).then((newData) => {
+        if (!current) return
         setNotifications((oldData) => {
           const byId = new Map<string, Notification>()
 
@@ -99,6 +103,9 @@ export function useNotifications(
           )
         }
       })
+      return () => {
+        current = false
+      }
     }
   }, [userId, count, newOnly])
 

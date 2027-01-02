@@ -33,10 +33,7 @@ export const editChartAnnotation = authEndpoint(async (req, auth) => {
   if (note.comment_id && text != null)
     throw new APIError(400, 'Edit the linked comment to change its text.')
 
-  const { contract } = await getChartAnnotationAuthor(
-    note.contract_id,
-    auth.uid
-  )
+  const { contract } = await getChartAnnotationAuthor(note.contract_id, auth)
   if (
     eventTime < chartStart(contract, note.answer_id) ||
     eventTime > Date.now()
