@@ -1,6 +1,7 @@
 import { Answer } from 'common/answer'
 import { Contract, isMultiCpmm } from 'common/contract'
 import { Notification } from 'common/notification'
+import { getNumericValueText } from 'common/pseudo-numeric'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { Row } from 'common/supabase/utils'
 import { PrivateUser } from 'common/user'
@@ -395,8 +396,12 @@ async function createMarketMovementNotifications(
         const startProb = avgBefore
         const endProb = avgAfter
 
-        const startProbText = `${Math.round(startProb * 100)}%`
-        const endProbText = `${Math.round(endProb * 100)}%`
+        const startProbText =
+          getNumericValueText(contract, startProb) ??
+          `${Math.round(startProb * 100)}%`
+        const endProbText =
+          getNumericValueText(contract, endProb) ??
+          `${Math.round(endProb * 100)}%`
 
         // Basic title/body for the notification
         const questionText = truncateText(

@@ -13,6 +13,7 @@ import { PrivateUser, User } from 'common/user'
 import {
   formatLargeNumber,
   formatMoney,
+  formatOutcomeLabel,
   formatSweepies,
   SWEEPIES_MONIKER,
 } from 'common/util/format'
@@ -490,10 +491,13 @@ export const getNewCommentEmail = (
   }
 
   if (bet) {
-    betDescription = `${betDescription} of ${toDisplayResolution(
-      contract,
-      bet.outcome
-    )}`
+    // A number market's own "resolution" would be its current value
+    const outcome =
+      contract.outcomeType === 'PSEUDO_NUMERIC' ||
+      contract.outcomeType === 'STONK'
+        ? formatOutcomeLabel(contract, bet.outcome as 'YES' | 'NO')
+        : toDisplayResolution(contract, bet.outcome)
+    betDescription = `${betDescription} of ${outcome}`
   }
   return [
     privateUser.email,
@@ -770,7 +774,7 @@ export const sendNewUniqueBettorsEmail = async (
     totalPredictors: totalPredictors.toString(),
     marketTitle: contract.question,
     marketUrl: contractUrl(contract),
-    bonusString: bonusAmount.toString(),
+    bonusString: formatMoneyEmail(bonusAmount),
     unsubscribeUrl,
     newPredictors: newPredictors.length.toString(),
   }
@@ -847,6 +851,7 @@ export type MarketMovementEmailData = {
   questionTitle: string
   questionUrl: string
   prob: string
+  initialProb: string
   probChangeStyle: string
   startProb: number
   endProb: number
@@ -887,9 +892,7 @@ export const getMarketMovementEmail = (
       templateData[
         `question${i + 1}ArrowStyle`
       ] = `color: ${arrowColor}; font-weight: bold;`
-      templateData[`question${i + 1}InitialProb`] = `${Math.round(
-        movement.startProb * 100
-      )}%`
+      templateData[`question${i + 1}InitialProb`] = movement.initialProb
       templateData[`question${i + 1}ChangeStyle`] = movement.probChangeStyle
       templateData[`question${i + 1}Display`] = 'display: table-row'
 

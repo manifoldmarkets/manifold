@@ -526,6 +526,9 @@ export type MarketMovementData = {
   val_end: number
   val_start_time: string
   val_end_time: string
+  // What a number or stock market showed at each end, in place of a probability
+  startText?: string
+  endText?: string
   answerText?: string
 }
 

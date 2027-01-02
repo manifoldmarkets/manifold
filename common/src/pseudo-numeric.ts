@@ -39,6 +39,14 @@ export const getFormattedMappedValue = (contract: Contract, prob: number) => {
   return formatLargeNumber(value)
 }
 
+// What a number or stock market shows in place of a probability. Undefined for
+// the other markets. Three digits, so that a move from 106k to 111k doesn't
+// read as 110k to 110k.
+export const getNumericValueText = (contract: Contract, prob: number) =>
+  contract.outcomeType === 'PSEUDO_NUMERIC' || contract.outcomeType === 'STONK'
+    ? formatLargeNumber(getMappedValue(contract, prob), 3)
+    : undefined
+
 export const getPseudoProbability = (
   value: number,
   min: number,
