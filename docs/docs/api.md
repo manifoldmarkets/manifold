@@ -477,6 +477,7 @@ type FullMarket = LiteMarket & {
   // only id, text and probability.
   shouldAnswersSumToOne?: boolean // multi markets only, whether answers are dependant (that is add up to 100%, typically used when only one answer should win). Always true for dpm-2 multiple choice and free response
   addAnswersMode?: 'ANYONE' | 'ONLY_CREATOR' | 'DISABLED' // multi markets only, who can add answers
+  answersNeedApproval?: boolean // multiple choice only. True when the creator reviews new answers from others.
 
   options?: { text: string; votes: number }[] // poll only
 
@@ -1267,6 +1268,7 @@ For multiple choice markets, you must also provide:
 
 - `answers`: An array of strings, each of which will be a valid answer for the market.
 - `addAnswersMode`: Optional. Controls who can add answers to the market after it has been created. Must be one of `'DISABLED' | 'ONLY_CREATOR' | 'ANYONE'`. Defaults to `'DISABLED'`.
+- `answersNeedApproval`: Optional. With `addAnswersMode: 'ANYONE'`, set to `true` to hold answers from anyone but you for your approval before they're added. Ignored otherwise.
 - `shouldAnswersSumToOne`: Optional. Defaults to `true`. If `true`, makes this market auto-arbitrage so that probabilities add up to 100% and restricts market resolution accordingly.
 - `answerProbs`: Optional. An array of starting probabilities in percent, one per entry in `answers` and in the same order, each between 1 and 99. Defaults to an even split. The market's liquidity is spread around whatever probabilities you set. When `shouldAnswersSumToOne` is `true` (the default) these must add up to 100 — or to less than 100 when `addAnswersMode` is not `'DISABLED'`, in which case the `Other` answer takes the remainder.
 
@@ -1293,6 +1295,38 @@ Parameter:
 - `text`: The answer text.
 
 [Requires Auth](#authentication).
+
+Response type: `{ newAnswerId: string }`.
+
+If the creator reviews new answers and you aren't the creator, this endpoint returns `409` without charging you. Use `POST /v0/market/[marketId]/suggest-answer` to submit for review.
+
+### `POST /v0/market/[marketId]/suggest-answer`
+
+[Requires Auth](#authentication). Submit an answer on a multiple choice mana market where `addAnswersMode` is `ANYONE` and `answersNeedApproval` is true. The creator adds answers directly.
+
+- `text` must be 1 to 240 characters after trimming.
+- `expectedCost` is the positive, finite amount of mana you agree to hold. If the cost changes, the server returns `409` with the new cost. If you no longer need approval, it returns `409` and directs you to add the answer directly. Neither error charges you.
+
+A successful submission immediately takes the quoted amount from your balance. Approval uses that exact amount, even if the cost changes. You get a full refund if the reviewer declines, you withdraw, the answer waits 7 days without review, or the question closes, resolves or is deleted before approval. The refund job checks every 5 minutes.
+
+You can have up to 5 waiting answers per market. Submitting the same text again while it is pending returns `409`. Only you, the creator, and moderators or admins signed in with a session can see the waiting answer. Balance history shows the market and amount publicly without the text.
+
+The response includes Unix timestamps in milliseconds.
+
+```tsx
+{
+  pendingAnswer: {
+    id: number
+    contractId: string
+    userId: string
+    text: string
+    amount: number
+    createdTime: number
+    expiresTime: number
+    status: 'pending'
+  }
+}
+```
 
 ### `POST /v0/market/[marketId]/add-liquidity`
 

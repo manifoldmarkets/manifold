@@ -78,6 +78,19 @@ export const editanswercpmm = authEndpoint(async (req, auth) => {
   )
     throw new APIError(403, 'Contract owner, mod, or answer owner required')
 
+  if (
+    text !== undefined &&
+    text !== answer.text &&
+    answer.userId === auth.uid &&
+    auth.uid !== contract.creatorId &&
+    !isModOrAdmin &&
+    (await pg.oneOrNone(
+      `select 1 from pending_answers where answer_id = $1 and status = 'approved'`,
+      [answerId]
+    ))
+  )
+    throw new APIError(403, 'You cannot change the text of an approved answer')
+
   const update = removeUndefinedProps({ text, color })
   await updateAnswer(pg, answerId, update)
 

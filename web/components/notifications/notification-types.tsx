@@ -30,6 +30,7 @@ import {
   MANIFOLD_USER_USERNAME,
 } from 'common/user'
 import { formatMoney, formatMoneyUSD } from 'common/util/format'
+import { PendingAnswerNotificationData } from 'common/pending-answer'
 import { OFFER_MAX_DISCOUNT_PCT } from 'common/personalized-mana-offer'
 import { floatingEqual } from 'common/util/math'
 import { removeUndefinedProps } from 'common/util/object'
@@ -1490,6 +1491,20 @@ function AnswerNotification(props: {
     sourceText,
     sourceContractTitle,
   } = notification
+  // An answer held for the creator's approval, rather than one that was added.
+  const pendingAnswer = notification.data?.pendingAnswer as
+    | PendingAnswerNotificationData
+    | undefined
+  if (pendingAnswer)
+    return (
+      <PendingAnswerNotification
+        notification={notification}
+        pendingAnswer={pendingAnswer}
+        isChildOfGroup={isChildOfGroup}
+        highlighted={highlighted}
+        setHighlighted={setHighlighted}
+      />
+    )
   return (
     <NotificationFrame
       notification={notification}
@@ -1515,6 +1530,101 @@ function AnswerNotification(props: {
           </span>
         )}
       </div>
+    </NotificationFrame>
+  )
+}
+
+// About an answer held for a market creator's approval
+// (common/pending-answer.ts): to the creator when someone submits one, with
+// the submitter as its source user, and to the submitter when it's approved,
+// declined or couldn't be added, with whoever reviewed it.
+function PendingAnswerNotification(props: {
+  notification: Notification
+  pendingAnswer: PendingAnswerNotificationData
+  highlighted: boolean
+  setHighlighted: (highlighted: boolean) => void
+  isChildOfGroup?: boolean
+}) {
+  const {
+    notification,
+    pendingAnswer,
+    isChildOfGroup,
+    highlighted,
+    setHighlighted,
+  } = props
+  const {
+    sourceUserName,
+    sourceUserUsername,
+    sourceText,
+    sourceContractTitle,
+  } = notification
+  const { status, amount, refundReason } = pendingAnswer
+  const cancelled =
+    refundReason === 'market_deleted'
+      ? 'was deleted'
+      : refundReason === 'market_resolved'
+      ? 'was resolved'
+      : 'closed'
+  const sourceUser = (
+    <NotificationUserLink name={sourceUserName} username={sourceUserUsername} />
+  )
+  const detail =
+    status === 'pending'
+      ? `${formatMoney(amount)} held. Refunded in 7 days if not reviewed.`
+      : status === 'approved'
+      ? undefined
+      : `${formatMoney(amount)} refunded.`
+  const question = (preposition: string) =>
+    !isChildOfGroup && (
+      <span>
+        {' '}
+        {preposition} <PrimaryNotificationLink text={sourceContractTitle} />
+      </span>
+    )
+
+  return (
+    <NotificationFrame
+      notification={notification}
+      isChildOfGroup={isChildOfGroup}
+      highlighted={highlighted}
+      setHighlighted={setHighlighted}
+      icon={
+        <AvatarNotificationIcon
+          notification={notification}
+          symbol={
+            status === 'pending'
+              ? '⏳'
+              : status === 'approved'
+              ? '✅'
+              : status === 'denied'
+              ? '🚫'
+              : '⚠️'
+          }
+        />
+      }
+      subtitle={<div className="line-clamp-2">{sourceText}</div>}
+      link={getSourceUrl(notification)}
+    >
+      <div className="line-clamp-3">
+        {status === 'pending' ? (
+          <>
+            {sourceUser} submitted an answer for your approval
+            {question('on')}
+          </>
+        ) : status === 'approved' ? (
+          <>
+            {sourceUser} approved your answer
+            {question('on')}
+          </>
+        ) : status === 'denied' ? (
+          <>{sourceUser} declined your answer.</>
+        ) : status === 'expired' ? (
+          <>Your answer wasn't reviewed within 7 days.</>
+        ) : (
+          <>The question {cancelled} before your answer was reviewed.</>
+        )}
+      </div>
+      {detail && <div className="text-ink-600 text-sm">{detail}</div>}
     </NotificationFrame>
   )
 }

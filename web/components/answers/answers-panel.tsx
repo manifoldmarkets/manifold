@@ -36,6 +36,7 @@ import {
 } from 'common/contract'
 import { ContractMetric, isSummary } from 'common/contract-metric'
 import { isAdminId, isModId } from 'common/envs/constants'
+import { answerNeedsApproval } from 'common/pending-answer'
 import { canStaffAddSportsAnswers } from 'common/sports'
 import { User } from 'common/user'
 import { buildArray } from 'common/util/array'
@@ -63,6 +64,7 @@ import { LoadingIndicator } from 'web/components/widgets/loading-indicator'
 import { useIsAdvancedTrader } from 'web/hooks/use-is-advanced-trader'
 import { useIsClient } from 'web/hooks/use-is-client'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
+import { usePendingAnswers } from 'web/hooks/use-pending-answers'
 import { useAllSavedContractMetrics } from 'web/hooks/use-saved-contract-metrics'
 import { usePrivateUser, useUser } from 'web/hooks/use-user'
 import { useDisplayUserByIdOrAnswer } from 'web/hooks/use-user-supabase'
@@ -89,6 +91,7 @@ import {
   CreatorAndAnswerLabel,
 } from './answer-components'
 import { SearchCreateAnswerPanel } from './create-answer-panel'
+import { PendingAnswers } from './pending-answers'
 
 // the offset in which the top of answers is visible
 const SCROLL_OFFSET = 100
@@ -219,6 +222,8 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
 
   const privateUser = usePrivateUser()
   const unresolvedAnswers = answers.filter((a) => !a.resolution)
+  const atCapacity =
+    unresolvedAnswers.length >= getMaximumAnswers(shouldAnswersSumToOne)
   // Adding answers is blocked by any ban type - check legacy field for now
   // (granular bans are enforced server-side via rate-limit middleware)
   const userHasAnyBan = user ? !!user.isBannedFromPosting : false
@@ -231,7 +236,18 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
             canStaffAddSportsAnswers(contract, user.id)))) &&
       tradingAllowed(contract) &&
       !privateUser?.blockedByUserIds.includes(contract.creatorId) &&
-      unresolvedAnswers.length < getMaximumAnswers(shouldAnswersSumToOne)
+      !atCapacity
+  )
+
+  // Turning review off doesn't remove holds already waiting for a decision.
+  const canReview =
+    !!user &&
+    (user.id === contract.creatorId || isAdminId(user.id) || isModId(user.id))
+  const { pendingAnswers, refresh: refreshPendingAnswers } = usePendingAnswers(
+    contract.id,
+    user?.id,
+    !contract.isResolved && ('answersNeedApproval' in contract || canReview),
+    contract.deleted ? 0 : contract.closeTime
   )
 
   const answersContainerRef = useRef<HTMLDivElement>(null)
@@ -267,6 +283,8 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
         <SearchCreateAnswerPanel
           contract={contract}
           canAddAnswer={canAddAnswer}
+          needsApproval={answerNeedsApproval(contract, user?.id)}
+          onAnswerHeld={refreshPendingAnswers}
           text={query}
           setText={setQuery}
           className={clsx(
@@ -280,6 +298,13 @@ export const AnswersPanel = memo(function AnswersPanel(props: {
           defaultSortModAction={!!user && user.id !== contract.creatorId}
         />
       )}
+      <PendingAnswers
+        contract={contract}
+        canReview={canReview}
+        atCapacity={atCapacity}
+        pendingAnswers={pendingAnswers}
+        refresh={refreshPendingAnswers}
+      />
       <Col ref={answersContainerRef}>
         {showNoAnswers ? (
           <div className="text-ink-500 p-4 pt-20 text-center">

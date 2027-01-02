@@ -2954,6 +2954,72 @@ export type Database = {
         }
         Relationships: []
       }
+      pending_answers: {
+        Row: {
+          amount: number
+          answer_id: string | null
+          contract_id: string
+          created_time: string
+          expires_time: string
+          hold_txn_id: string
+          id: number
+          refund_reason: string | null
+          refund_txn_id: string | null
+          reviewed_time: string | null
+          reviewer_id: string | null
+          status: string
+          text: string
+          user_id: string
+        }
+        Insert: {
+          amount: number
+          answer_id?: string | null
+          contract_id: string
+          created_time: string
+          expires_time: string
+          hold_txn_id: string
+          id?: never
+          refund_reason?: string | null
+          refund_txn_id?: string | null
+          reviewed_time?: string | null
+          reviewer_id?: string | null
+          status?: string
+          text: string
+          user_id: string
+        }
+        Update: {
+          amount?: number
+          answer_id?: string | null
+          contract_id?: string
+          created_time?: string
+          expires_time?: string
+          hold_txn_id?: string
+          id?: never
+          refund_reason?: string | null
+          refund_txn_id?: string | null
+          reviewed_time?: string | null
+          reviewer_id?: string | null
+          status?: string
+          text?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: 'pending_answers_contract_id_fkey'
+            columns: ['contract_id']
+            isOneToOne: false
+            referencedRelation: 'contracts'
+            referencedColumns: ['id']
+          },
+          {
+            foreignKeyName: 'pending_answers_user_id_fkey'
+            columns: ['user_id']
+            isOneToOne: false
+            referencedRelation: 'users'
+            referencedColumns: ['id']
+          }
+        ]
+      }
       pending_clarifications: {
         Row: {
           applied_time: string | null

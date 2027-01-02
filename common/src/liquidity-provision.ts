@@ -8,6 +8,7 @@ export type LiquidityProvision = {
   // contract has multiple answers. Furthermore, it's only set on answers added after the question was created
   // (after this commit), and house subsidies.
   answerId?: string
+  fundedByAnswerHold?: true
   // On an independent multiple choice market, liquidity added to the whole
   // market (no answerId) is split equally among the answers open when it's
   // added, as each one's pending subsidy. These are those answers. Provisions

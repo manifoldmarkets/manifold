@@ -142,7 +142,10 @@ beforeEach(async () => {
   ;(createSupabaseDirectClient as jest.Mock).mockReturnValue(pg)
   await db.exec(`
     drop table if exists contracts, answers, users, user_portfolio_history_latest,
-      contract_liquidity;
+      contract_liquidity, pending_answers;
+    create table pending_answers (
+      contract_id text, status text, amount numeric, expires_time timestamptz
+    );
     create table contracts (
       id text primary key,
       data jsonb not null,
@@ -347,6 +350,33 @@ describe('the mana supply', () => {
     const supply = await getManaSupply(pg)
     expect(supply.ammManaLiquidity).toBeCloseTo(379, 9)
     expect(supply.totalManaValue).toBeCloseTo(1379, 9)
+
+    const check = async (liquidity: number) => {
+      const current = await getManaSupply(pg)
+      expect(current.ammManaLiquidity).toBeCloseTo(liquidity, 9)
+      expect(current.totalManaValue).toBeCloseTo(1379, 9)
+      expect(current.ammCashLiquidity).toBe(supply.ammCashLiquidity)
+    }
+    await db.exec(`
+      update users set balance = 975;
+      insert into pending_answers values ('ind', 'pending', 25, now() + interval '168 hours');
+    `)
+    await check(404)
+    await db.exec(
+      `update pending_answers set contract_id = 'del', expires_time = now() - interval '1 day'`
+    )
+    await check(404)
+    await db.exec('update users set balance = 1000')
+    for (const status of ['denied', 'withdrawn', 'expired', 'cancelled']) {
+      await db.query('update pending_answers set status = $1', [status])
+      await check(379)
+    }
+    await db.exec(`
+      update users set balance = 975;
+      update pending_answers set contract_id = 'ind', status = 'approved';
+      insert into answers values ('new', 'ind', 0.5, 25, 25, 0, null);
+    `)
+    await check(404)
   })
 })
 

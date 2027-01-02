@@ -137,6 +137,7 @@ export type FullMarket = LiteMarket & {
   answers?: ApiAnswer[]
   shouldAnswersSumToOne?: boolean
   addAnswersMode?: 'ANYONE' | 'ONLY_CREATOR' | 'DISABLED'
+  answersNeedApproval?: boolean
 
   // poll only
   options?: { text: string; votes: number }[]
@@ -296,6 +297,12 @@ export function toFullMarket(contract: Contract): FullMarket {
     multiValues = {
       shouldAnswersSumToOne: contract.shouldAnswersSumToOne,
       addAnswersMode: contract.addAnswersMode,
+      ...(contract.outcomeType === 'MULTIPLE_CHOICE' &&
+      contract.answersNeedApproval !== undefined
+        ? {
+            answersNeedApproval: contract.answersNeedApproval,
+          }
+        : {}),
     }
   } else if (outcomeType === 'MULTIPLE_CHOICE') {
     multiValues = {
@@ -511,6 +518,7 @@ export const createMultiSchema = z.object({
   addAnswersMode: z
     .enum(['DISABLED', 'ONLY_CREATOR', 'ANYONE'])
     .default('DISABLED'),
+  answersNeedApproval: z.boolean().optional(),
   shouldAnswersSumToOne: z.boolean().optional(),
   // Starting probability of each answer, in percent, in the same order as
   // `answers`. Defaults to an even split. For answers that sum to one these
@@ -634,6 +642,7 @@ export const updateMarketProps = z
     visibility: z.enum(['unlisted', 'public']).optional(),
     closeTime: z.number().optional(),
     addAnswersMode: z.enum(['ONLY_CREATOR', 'ANYONE']).optional(),
+    answersNeedApproval: z.boolean().optional(),
     coverImageUrl: z.string().or(z.null()).optional(),
     sort: z.string().optional(),
     description: z.string().optional(),

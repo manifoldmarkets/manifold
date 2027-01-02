@@ -17,7 +17,10 @@ export const createNewAnswerOnContractNotification = async (
   sourceId: string,
   sourceUser: User,
   sourceText: string,
-  sourceContract: Contract
+  sourceContract: Contract,
+  // Someone who doesn't need telling: the reviewer who approved a pending
+  // answer into this one (common/pending-answer.ts).
+  skipUserId?: string
 ) => {
   const pg = createSupabaseDirectClient()
 
@@ -63,7 +66,7 @@ export const createNewAnswerOnContractNotification = async (
   const privateUserMap = new Map(privateUsers.map((user) => [user.id, user]))
 
   const sendNotificationsIfSettingsPermit = async (userId: string) => {
-    if (sourceUser.id == userId) return
+    if (sourceUser.id == userId || userId === skipUserId) return
     const reason =
       sourceContract.creatorId === userId
         ? 'all_answers_on_my_markets'

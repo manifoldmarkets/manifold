@@ -17,6 +17,8 @@ export type NewQuestionParams = {
   initValue?: number
   answers?: string[]
   addAnswersMode?: add_answers_mode
+  // With addAnswersMode 'ANYONE': hold other users' answers for approval.
+  answersNeedApproval?: boolean
   shouldAnswersSumToOne?: boolean
   // Starting probability of each answer, in percent, in the same order as
   // `answers`. Duplicating a cpmm-multi-2 market carries its current odds.
