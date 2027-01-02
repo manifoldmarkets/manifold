@@ -1661,8 +1661,9 @@ describe('other trophies', () => {
     })
     expect(await loadLive('u')).toMatchObject({ netWorth: 2000 })
 
-    // Sending the loan back doesn't cancel it, whether or not a snapshot
-    // has caught up with the send.
+    // A repayment sent under an hour before the snapshot's stamp cancels
+    // nothing, whether or not the snapshot has caught up with it: the
+    // snapshot may not hold the send yet.
     await send('MANA_PAYMENT', 'u', 'lender', 1000, '1 minute')
     expect(await loadLive('u')).toMatchObject({ netWorth: 2000 })
     await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
@@ -1673,6 +1674,20 @@ describe('other trophies', () => {
     await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
       code: 403,
     })
+    // Sent an hour or more before the stamp, it cancels the lender's 600
+    // (managram and manalink) and no more: the bounty mana stays out, and the
+    // 400 sent beyond what the lender gave adds nothing. Own 2,000 less the
+    // 400 of bounty mana, not less the repaid loan a second time.
+    await rows(`update txns set created_time = now() - interval '2 hours'
+      where from_id = 'u' and to_id = 'lender'`)
+    expect(await loadLive('u')).toMatchObject({ netWorth: 1600 })
+    await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
+      code: 403,
+    })
+    // Mana sent to any other account cancels nothing.
+    await send('MANA_PAYMENT', 'u', 'friend', 500, '2 hours')
+    await snapshot(1500)
+    expect(await loadLive('u')).toMatchObject({ netWorth: 1100 })
 
     // A snapshot over 72 hours old can't pay, even at the tier. It looks back
     // 10 days, so the 8-day-old gift is left out too.
@@ -1681,9 +1696,9 @@ describe('other trophies', () => {
     await expect(claim('u', 'net-worth', 'minnow')).rejects.toMatchObject({
       code: 409,
     })
-    // Fresh again: 7,500 less the 1,000 received this week.
+    // Fresh again: 7,500 less the 400 of bounty mana received this week.
     await snapshot(7500)
-    expect(await loadLive('u')).toMatchObject({ netWorth: 6500 })
+    expect(await loadLive('u')).toMatchObject({ netWorth: 7100 })
     const { newlyClaimed } = await claim('u', 'net-worth', 'minnow')
     expect(newlyClaimed.map((c) => c.milestoneId)).toEqual(['minnow'])
   })
@@ -1854,18 +1869,22 @@ describe('nightly trophy ranks', () => {
         (30000, 'BOUNTY_CANCELED', 'm1', 'CONTRACT', 'u', 'USER', 'M$', now() - interval '1 day'),
         (10000, 'BOUNTY_AWARDED', 'm1', 'CONTRACT', 'u', 'USER', 'M$', now() - interval '1 day'),
         (50000, 'MANA_PAYMENT', 'lender', 'USER', 'u', 'USER', 'M$', now() - interval '8 days'),
-        (40000, 'MANA_PAYMENT', 'u', 'USER', 'lender', 'USER', 'M$', now() - interval '1 hour');
+        (40000, 'MANA_PAYMENT', 'u', 'USER', 'lender', 'USER', 'M$', now() - interval '2 hours'),
+        (25000, 'MANA_PAYMENT', 'u', 'USER', 'lender', 'USER', 'M$', now() - interval '1 minute'),
+        (60000, 'MANA_PAYMENT', 'u', 'USER', 'friend', 'USER', 'M$', now() - interval '2 hours');
     `)
     await updateTrophyRanks()
-    // 400,000 less 150,000 received this week. Bounty awards are left out of
-    // the nightly sum only, and what was sent on is never added back.
+    // 400,000 less 110,000: the lender's 120,000 less the 40,000 sent back
+    // to them, plus the 30,000 cancelled bounty. Bounty awards are left out
+    // of the nightly sum only. The 25,000 sent under an hour before the
+    // stamp and the 60,000 sent to another account cancel nothing.
     expect(
       await rows(
         "select peak_net_worth from user_net_worth_peaks where user_id = 'u'"
       )
-    ).toEqual([{ peak_net_worth: 250000 }])
+    ).toEqual([{ peak_net_worth: 290000 }])
     expect((await trophiesOf('u')).ranks).toEqual([
-      { trophyId: 'net-worth', rank: 1, value: 250000 },
+      { trophyId: 'net-worth', rank: 1, value: 290000 },
     ])
   })
 
