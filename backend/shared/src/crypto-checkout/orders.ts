@@ -277,14 +277,8 @@ const flagLateMoney = async (
   pg: SupabaseDirectClient,
   order: CryptoOrderRow
 ) => {
-  const { settledUnits, amountUnits, amountReceivedUnits } = order
-  const lateDollars = getExtraDollars(
-    // The price buys its mana at 1% under too, so that last 1% is not extra.
-    isPaidInFull(order, settledUnits)
-      ? Math.max(settledUnits, amountUnits)
-      : settledUnits,
-    amountReceivedUnits
-  )
+  const { settledUnits, amountReceivedUnits } = order
+  const lateDollars = getExtraDollars(settledUnits, amountReceivedUnits)
   if (lateDollars < 1) return
   await flagOrder(
     pg,
