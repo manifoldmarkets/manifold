@@ -51,6 +51,11 @@ export const secrets = (
     'DAIMO_WEBHOOK_SECRET',
     'DAIMO_API_KEY',
     'DAIMO_HOT_WALLET_ADDRESS',
+    // Crypto checkout (Unifold): its API key, the signing secret of our webhook
+    // endpoint there, and Manifold's wallet on Base, where the USDC lands.
+    'UNIFOLD_SECRET_KEY',
+    'UNIFOLD_WEBHOOK_SECRET',
+    'CRYPTO_RECEIVING_ADDRESS',
     'IP_API_PRO_KEY',
     'PRINTFUL_API_TOKEN',
     'PRINTFUL_WEBHOOK_SECRET',
@@ -91,6 +96,10 @@ const OPTIONAL_SECRETS: ReadonlySet<string> = new Set<SecretId>([
   // Without it, push requests go to Expo with no token. That fails once
   // Expo's push security setting is on.
   'EXPO_ACCESS_TOKEN',
+  // Without any one of these, create-crypto-order answers 503.
+  'UNIFOLD_SECRET_KEY',
+  'UNIFOLD_WEBHOOK_SECRET',
+  'CRYPTO_RECEIVING_ADDRESS',
 ])
 
 // gRPC status code for NOT_FOUND.

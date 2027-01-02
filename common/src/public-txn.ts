@@ -10,7 +10,7 @@ export const PUBLIC_MANALINK_DESCRIPTION = 'Manalink claimed'
 
 // Payment categories keep the rail and the amount (web reads paidInCents for the
 // 24h purchase limit) and drop provider ids: Stripe/Apple/GIDX transaction and
-// session ids, Daimo payment ids and tx hashes, offer ids.
+// session ids, crypto payment ids, order ids and tx hashes, offer ids.
 const PAYMENT_CATEGORIES: ReadonlySet<AnyTxnCategory> = new Set<AnyTxnCategory>(
   ['MANA_PURCHASE', 'CASH_BONUS', 'CASH_OUT']
 )

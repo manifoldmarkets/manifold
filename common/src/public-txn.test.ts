@@ -49,6 +49,28 @@ describe('toPublicTxn', () => {
     expect(toPublicTxn(txn).data).toEqual({ type: 'crypto', paidInCents: 2500 })
   })
 
+  it('strips the payment and order ids from Unifold purchases', () => {
+    const txn = makeTxn({
+      fromId: 'EXTERNAL',
+      fromType: 'BANK',
+      category: 'MANA_PURCHASE',
+      description: 'Deposit for mana purchase via crypto',
+      data: {
+        type: 'crypto',
+        paidInCents: 1000,
+        unifoldPaymentId: 'pi_secret',
+        cryptoOrderId: '6a3f6a0e-3b0e-4b5c-9a55-0d8a3a1f0c11',
+        bonusAmount: 100,
+        bonusPct: 0.1,
+        isFirstCryptoPurchase: true,
+        isBulkPurchase: false,
+        offerId: 'offer_1',
+        personalizedOffer: true,
+      },
+    })
+    expect(toPublicTxn(txn).data).toEqual({ type: 'crypto', paidInCents: 1000 })
+  })
+
   it('strips provider ids from cash outs and cash bonuses', () => {
     const cashOut = makeTxn({
       category: 'CASH_OUT',

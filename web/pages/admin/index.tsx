@@ -19,6 +19,7 @@ export default function AdminPage() {
   const isAdmin = useAdmin()
   const [manaStatus, setManaStatus] = useState(true)
   const [loanStatus, setLoanStatus] = useState(true)
+  const [cryptoStatus, setCryptoStatus] = useState(true)
   const [togglesEnabled, setTogglesEnabled] = useState(false)
 
   const [isLoading, setIsLoading] = useState(false)
@@ -31,16 +32,21 @@ export default function AdminPage() {
         const statuses = result.data ?? []
         setManaStatus(statuses.find((s) => s.token === 'MANA')?.status ?? true)
         setLoanStatus(statuses.find((s) => s.token === 'LOAN')?.status ?? true)
+        setCryptoStatus(
+          statuses.find((s) => s.token === 'CRYPTO')?.status ?? true
+        )
       })
   }, [])
 
-  const toggleStatus = async (token: 'MANA' | 'LOAN') => {
+  const toggleStatus = async (token: 'MANA' | 'LOAN' | 'CRYPTO') => {
     if (!togglesEnabled) return
     const result = await api('toggle-system-trading-status', { token })
     if (token === 'MANA') {
       setManaStatus(result.status)
-    } else {
+    } else if (token === 'LOAN') {
       setLoanStatus(result.status)
+    } else {
+      setCryptoStatus(result.status)
     }
   }
 
@@ -71,6 +77,14 @@ export default function AdminPage() {
           <ShortToggle
             on={loanStatus}
             setOn={() => toggleStatus('LOAN')}
+            disabled={!togglesEnabled}
+          />
+          <span>
+            New crypto orders: {cryptoStatus ? 'Enabled' : 'Disabled'}
+          </span>
+          <ShortToggle
+            on={cryptoStatus}
+            setOn={() => toggleStatus('CRYPTO')}
             disabled={!togglesEnabled}
           />
         </Row>

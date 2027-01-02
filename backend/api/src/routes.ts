@@ -296,6 +296,9 @@ import { adminCreateSweepstakes } from './admin-create-sweepstakes'
 import { getCharityGiveawayList } from './get-charity-giveaway-list'
 import { getCryptoPurchaseStatus } from './get-crypto-purchase-status'
 import { createDaimoSession } from './create-daimo-session'
+import { createCryptoOrder } from './create-crypto-order'
+import { getCryptoOrder } from './get-crypto-order'
+import { cancelCryptoOrder } from './cancel-crypto-order'
 import { getPersonalizedManaOffers } from './get-personalized-mana-offers'
 import { activatePersonalizedManaOffers } from './activate-personalized-mana-offers'
 import { releasePersonalizedManaOfferLock } from './release-personalized-mana-offer-lock'
@@ -673,6 +676,9 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'get-charity-giveaway-list': getCharityGiveawayList,
   'get-crypto-purchase-status': getCryptoPurchaseStatus,
   'create-daimo-session': createDaimoSession,
+  'create-crypto-order': createCryptoOrder,
+  'get-crypto-order': getCryptoOrder,
+  'cancel-crypto-order': cancelCryptoOrder,
   'get-personalized-mana-offers': getPersonalizedManaOffers,
   'activate-personalized-mana-offers': activatePersonalizedManaOffers,
   'release-personalized-mana-offer-lock': releasePersonalizedManaOfferLock,
