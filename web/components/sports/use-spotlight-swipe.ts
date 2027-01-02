@@ -16,7 +16,13 @@ export function slideFrame(x: number) {
 function slideWidth(el: HTMLDivElement, current: number) {
   return el.children[current].clientWidth * 0.97 + 8
 }
-type Drag = { x: number; y: number; started: number; dx?: number }
+type Drag = {
+  x: number
+  y: number
+  started: number
+  dx?: number
+  sliding: boolean
+}
 
 /** Scrub the two real, mounted panels. No copies of links, dialogs or ids. */
 export function useSpotlightSwipe(
@@ -34,6 +40,7 @@ export function useSpotlightSwipe(
   const stop = () => {
     for (const animation of motion.current) animation.cancel()
     motion.current = []
+    ref.current?.removeAttribute('data-sliding')
   }
   const reset = () => {
     drag.current = undefined
@@ -68,7 +75,7 @@ export function useSpotlightSwipe(
               ? -1 - progress
               : 2 - progress
             : offset - progress
-        return { ...slideFrame(x * step), pointerEvents: 'none' }
+        return slideFrame(x * step)
       }
       // Never animate the wrapping card across the middle.
       const frames: Keyframe[] = [frame(from)]
@@ -76,8 +83,8 @@ export function useSpotlightSwipe(
         const midpoint = (0.5 - from) / (to - from)
         const edge = (to > from ? -1.5 : 1.5) * step
         frames.push(
-          { ...slideFrame(edge), offset: midpoint, pointerEvents: 'none' },
-          { ...slideFrame(-edge), offset: midpoint, pointerEvents: 'none' }
+          { ...slideFrame(edge), offset: midpoint },
+          { ...slideFrame(-edge), offset: midpoint }
         )
       }
       frames.push(frame(to))
@@ -87,15 +94,25 @@ export function useSpotlightSwipe(
         easing: scrubbing ? 'linear' : 'cubic-bezier(.2,.8,.2,1)',
       })
     })
+    // A descendant (including a price) can explicitly restore pointer events.
+    // Cover the entire moving surface until it settles, leaving portals alone.
+    el.setAttribute('data-sliding', '')
+    const first = motion.current[0]
+    first.onfinish = () => {
+      if (motion.current[0] === first) el.removeAttribute('data-sliding')
+    }
   }
 
   const neighbor = (dx: number) => (current + (dx < 0 ? 1 : -1) + count) % count
   const finish = (event: TouchEvent, cancel = false) => {
     const start = drag.current
     reset()
-    if (start?.dx === undefined) return
-    // A short horizontal drag that snaps back must not tap a price or link.
-    if (event.cancelable) event.preventDefault()
+    if (!start) return
+    // Also suppress synthesized clicks for a tap begun on a moving panel,
+    // even if the panel settled before the finger lifted.
+    if (event.cancelable && (start.sliding || start.dx !== undefined))
+      event.preventDefault()
+    if (start.dx === undefined) return
     const step =
       !cancel &&
       event.touches.length === 0 &&
@@ -125,6 +142,7 @@ export function useSpotlightSwipe(
         x: touch.clientX,
         y: touch.clientY,
         started: e.timeStamp,
+        sliding: e.currentTarget.hasAttribute('data-sliding'),
       }
       setPressed(true)
     },

@@ -358,7 +358,7 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
             'relative z-[1] col-start-2 row-start-2 origin-[50%_9rem] rounded-2xl shadow-md',
           list && 'col-start-1 row-start-1',
           carousel &&
-            'relative -mr-3 overflow-hidden pr-[var(--peek)] [--peek:clamp(21px,7vw,36px)] [touch-action:pan-y_pinch-zoom]',
+            'relative -mr-3 overflow-hidden pr-[var(--peek)] [--peek:clamp(21px,7vw,36px)] [touch-action:pan-y_pinch-zoom] data-[sliding]:after:absolute data-[sliding]:after:inset-0 data-[sliding]:after:z-[3]',
           carousel && adjacent && '-ml-3 pl-[var(--peek)]',
           phone && carousel && 'items-start'
         )}

@@ -507,8 +507,9 @@ export function GameFeed(props: {
       </>
     )
 
+  // The Live tab and filtered boards have no featured section to measure.
   const content = (
-    <div className="min-w-0">
+    <div ref={elemRef} className="min-w-0">
       <Col className="min-w-0 gap-5">
         <div className="space-y-2 empty:hidden">
           {inlineTools}
@@ -562,7 +563,7 @@ export function GameFeed(props: {
           )}
         </div>
         {featured && (
-          <div ref={elemRef} className="min-w-0">
+          <div className="min-w-0">
             {spotlight ? (
               <SportsSpotlight
                 items={featuredItems}

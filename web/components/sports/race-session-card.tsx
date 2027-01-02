@@ -259,6 +259,7 @@ export function RaceSessionCard(props: {
             {top && (
               <FixtureMarketLink
                 href={marketPath(top)}
+                fixture={event}
                 label={title}
                 volume={event.volume}
                 traders={event.uniqueBettorCount}
@@ -317,6 +318,7 @@ export function RaceSessionCard(props: {
           </span>
         </div>
         <SessionControls
+          event={event}
           volume={event.volume}
           traders={event.uniqueBettorCount}
           market={top}
@@ -342,6 +344,7 @@ export const ACTION_CLASS =
 
 /** Traded, traders, the heart and the way to the market, as on a game card. */
 export function SessionControls(props: {
+  event?: RaceSessionEvent
   volume: number
   traders: number
   market: RaceMarketRef | undefined
@@ -360,6 +363,7 @@ export function SessionControls(props: {
       {!props.featured && market ? (
         <FixtureMarketLink
           href={marketPath(market)}
+          fixture={props.event}
           label={title}
           volume={volume}
           traders={traders}

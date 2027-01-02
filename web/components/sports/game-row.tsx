@@ -11,6 +11,7 @@ import dayjs from 'dayjs'
 import Link from 'next/link'
 import { ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { formatJustTime } from 'client-common/lib/time'
+import type { RaceSessionEvent } from 'common/race-weekends'
 import {
   ScheduleGame,
   ScheduleTeam,
@@ -230,10 +231,33 @@ export function FixtureActivity(props: {
   )
 }
 
+const SETTLEMENT_HINT = 'The result is checked before payout.'
+
+// The stretched link owns hover over the time and finished team names, too.
+function fixtureTitle(
+  label: string,
+  fixture?: ScheduleGame | RaceSessionEvent
+) {
+  const title = `Open market · ${label}`
+  if (fixture && 'gameState' in fixture && fixture.gameState === 'settling')
+    return `${title} · ${SETTLEMENT_HINT}`
+  if (
+    fixture?.status === 'live' &&
+    ('session' in fixture ||
+      (!fixture.liveScore && !observedGameLabel(fixture)))
+  )
+    return `${title} · Started ${formatJustTime(fixture.startTime).replace(
+      ':00',
+      ''
+    )}`
+  return title
+}
+
 /** The activity figures double as the market link on schedule tiles and rows. */
 export function FixtureMarketLink(props: {
   href: string
   label: string
+  fixture?: ScheduleGame | RaceSessionEvent
   volume: number
   traders: number
 }) {
@@ -244,7 +268,7 @@ export function FixtureMarketLink(props: {
   return (
     <Link
       href={href}
-      title="Open market"
+      title={fixtureTitle(label, props.fixture)}
       aria-label={`Open ${label}, ${activity}`}
       className={clsx(
         LIST_CONTROL_CLASS,
@@ -401,6 +425,7 @@ function GameCard(props: GameRowProps) {
       ) : (
         <FixtureMarketLink
           href={gamePath(game)}
+          fixture={game}
           label={matchupLabel}
           volume={game.volume}
           traders={game.uniqueBettorCount}
@@ -748,11 +773,7 @@ function GameWhen(props: { game: ScheduleGame; schedule?: boolean }) {
       ) : (
         <span
           className="text-ink-900 text-xs font-semibold"
-          title={
-            game.gameState === 'settling'
-              ? 'The result is checked before payout.'
-              : undefined
-          }
+          title={game.gameState === 'settling' ? SETTLEMENT_HINT : undefined}
         >
           {observed}
         </span>
@@ -1025,6 +1046,7 @@ function GameListRow(props: GameRowProps) {
         >
           <FixtureMarketLink
             href={gamePath(game)}
+            fixture={game}
             label={matchupLabel}
             volume={game.volume}
             traders={game.uniqueBettorCount}
