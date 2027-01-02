@@ -7,6 +7,7 @@ import { DowntimeBanner, HolidaySaleBanner } from 'web/components/nav/banner'
 import { Welcome } from 'web/components/onboarding/welcome'
 import { VerificationResultModal } from 'web/components/onboarding/verification-result-modal'
 import { FlaggedAccountBanner } from 'web/components/user/flagged-account-banner'
+import { WrappedBanner } from 'web/components/wrapped/wrapped-banner'
 import { useRedirectIfSignedOut } from 'web/hooks/use-redirect-if-signed-out'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useUser } from 'web/hooks/use-user'
@@ -30,6 +31,7 @@ export default function Home() {
       {/* Renders only for admin-flagged accounts, which earn zero bonuses
           until they verify. Nobody else is prompted to verify here. */}
       <FlaggedAccountBanner user={user} />
+      {user && <WrappedBanner key={user.id} userId={user.id} />}
       <DailyStats className="w-full px-3 pb-1 pt-2 lg:px-0" user={user}>
         <BrowseViewToggle browseView={browseView} />
       </DailyStats>

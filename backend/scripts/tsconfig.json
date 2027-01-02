@@ -1,5 +1,6 @@
 {
   "compilerOptions": {
+    "types": ["node", "jest"],
     "baseUrl": "./",
     "composite": true,
     "module": "commonjs",

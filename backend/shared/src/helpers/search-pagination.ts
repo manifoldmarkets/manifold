@@ -1,5 +1,5 @@
 import { Contract } from 'common/contract'
-import { uniqBy } from 'lodash'
+import { uniq, uniqBy } from 'lodash'
 
 // One `order by` expression of a search sort, evaluated in JS.
 export type SearchSortValue = number | string | null | undefined
@@ -30,6 +30,21 @@ export const getSearchQueryPagination = (pagination: SearchPagination) => ({
   limit: getResultOffset(pagination) + pagination.limit,
   offset: 0,
 })
+
+// Lookups that render the same statement return the same rows, so each
+// distinct statement runs once. With no term, no lookup adds a match clause
+// and they all render one statement; so do the lookups for a market link.
+// `resultIndexes[i]` is where statement i's rows are among the results of
+// `distinctStatements`.
+export const dedupeStatements = (statements: string[]) => {
+  const distinctStatements = uniq(statements)
+  return {
+    distinctStatements,
+    resultIndexes: statements.map((statement) =>
+      distinctStatements.indexOf(statement)
+    ),
+  }
+}
 
 const isNull = (value: SearchSortValue) =>
   value == null || (typeof value === 'number' && Number.isNaN(value))

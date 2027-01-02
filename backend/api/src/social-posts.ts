@@ -972,6 +972,11 @@ export const reactToSocialPost: APIHandler<'react'> = async (
       }
     }
     const post = await lockPostForCommentChange(tx, contentId)
+    // The web client refuses this before asking; refuse it here too, so a
+    // like from the API can't count toward the author's own post. Taking an
+    // existing like back stays allowed.
+    if (!remove && post.user_id === auth.uid)
+      throw new APIError(403, "You can't like your own post")
     await limitSocialWrite(tx, auth.uid, 'like', 300)
     if (post.market_comment_id) {
       if (remove && post.deleted_time) return null

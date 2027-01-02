@@ -156,6 +156,14 @@ export const createCommentOnContractInternal = async (
     }
   }
 
+  if (replyToAnswerId && contract.outcomeType === 'MULTIPLE_CHOICE') {
+    const answer = await db.oneOrNone(
+      `select id from answers where id = $1 and contract_id = any($2)`,
+      [replyToAnswerId, buildArray([contract.id, contract.siblingContractId])]
+    )
+    if (!answer) throw new APIError(404, 'Answer to reply to not found')
+  }
+
   const bet = replyToBetId
     ? await db
         .one(`select * from contract_bets where bet_id = $1`, [replyToBetId])

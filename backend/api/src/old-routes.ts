@@ -42,6 +42,7 @@ import { leaveprivateusermessagechannel } from 'api/leave-private-user-message-c
 import { updateprivateusermessagechannel } from 'api/update-private-user-message-channel'
 import { editanswercpmm } from 'api/edit-answer'
 import { createchartannotation } from 'api/create-chart-annotation'
+import { editChartAnnotation } from 'api/edit-chart-annotation'
 import { deletechartannotation } from 'api/delete-chart-annotation'
 
 import { deletetv, settv } from './set-tv'
@@ -154,6 +155,7 @@ export const addOldRoutes = (app: express.Application) => {
     ...apiRoute(updateprivateusermessagechannel)
   )
   app.post('/create-chart-annotation', ...apiRoute(createchartannotation))
+  app.post('/edit-chart-annotation', ...apiRoute(editChartAnnotation))
   app.post('/delete-chart-annotation', ...apiRoute(deletechartannotation))
   // Catch 404 errors - this should be the last route
   app.use(allowCorsUnrestricted, (req, res) => {
