@@ -7,9 +7,8 @@ import { z } from 'zod'
 const queryParams = z
   .object({
     // This secret is stored in both Firebase and Vercel's environment variables, as API_SECRET.
-    // Callers now send it in the x-api-secret header, which stays out of
-    // request logs. Remove the query form once the API, scheduler and
-    // scripts (including revalidate-markets.ts) have shipped the header.
+    // The backend should send it in the x-api-secret header, because addresses
+    // end up in access logs. The query is only for backends not yet updated.
     apiSecret: z.string().optional(),
     // Path after domain: e.g. "/JamesGrugett/will-pete-buttigieg-ever-be-us-pres"
     pathToRevalidate: z.string(),

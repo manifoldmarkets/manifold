@@ -54,10 +54,12 @@ export const getCheckoutSession: APIHandler<
     CallbackURL: GIDXCallbackUrl + '/payment-callback-gidx',
     ...getGIDXStandardParams(),
   }
-  log.info('Checkout session request', {
-    MerchantSessionID: body.MerchantSessionID,
+  // Not the whole body: it holds the API key and where the user is.
+  log('get checkout session body:', {
     userId,
     PayActionCode: props.PayActionCode,
+    MerchantOrderID,
+    MerchantTransactionID,
   })
 
   const res = await fetch(ENDPOINT, {
@@ -85,10 +87,15 @@ export const getCheckoutSession: APIHandler<
     ResponseMessage,
     ResponseCode,
   } = data
-  log.info('Checkout session response', {
-    MerchantSessionID,
+  // Not the whole answer: it holds the API key, and the user's saved payment
+  // methods and addresses.
+  log('Checkout session response:', {
     userId,
+    MerchantTransactionID,
+    MerchantSessionID,
+    ReasonCodes,
     ResponseCode,
+    ResponseMessage,
   })
   throwIfIPNotWhitelisted(ResponseCode, ResponseMessage)
 

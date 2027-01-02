@@ -35,6 +35,9 @@ describe('redactUrl', () => {
     ['/x?pushToken=abc', `/x?pushToken=${R}`],
     ['/x?authorization=Bearer%20abc', `/x?authorization=${R}`],
     ['/x?jwt=a.b.c', `/x?jwt=${R}`],
+    // Who someone is.
+    ['/x?email=ada%40example.com&limit=5', `/x?email=${R}&limit=5`],
+    ['/x?phoneNumber=%2B15555550100', `/x?phoneNumber=${R}`],
     // Every occurrence, wherever it sits.
     ['/x?a=1&token=abc&b=2&token=def', `/x?a=1&token=${R}&b=2&token=${R}`],
     // Array and nested spellings reach the handler under the same name.

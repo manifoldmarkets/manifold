@@ -347,11 +347,10 @@ const usePerpBoard = (initial: PerpContract[]) => {
           )
         })
         .catch(() => {})
-    poll()
-    const interval = setInterval(poll, POLL_MS)
+    const stop = pollWhileVisible(poll, POLL_MS)
     return () => {
       cancelled = true
-      clearInterval(interval)
+      stop()
     }
   }, [pollKey])
 

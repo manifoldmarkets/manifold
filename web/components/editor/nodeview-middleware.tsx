@@ -1,6 +1,7 @@
 import { Extensions } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react'
 import clsx from 'clsx'
+import { isAndroid } from 'web/lib/util/device'
 import { getField, pickStoredAttrs } from './utils'
 
 export const nodeViewMiddleware = (extensions: Extensions) => {
@@ -25,6 +26,10 @@ export const nodeViewMiddleware = (extensions: Extensions) => {
                   },
                   props.children
                 )}
+                {/* Android keyboards can recompose a name on Backspace and
+                    append its shortened text. Keep the word break inside the
+                    non-editable node so it never enters the document. */}
+                {e.name === 'mention' && isAndroid() && '\u200b'}
               </NodeViewWrapper>
             )),
         })

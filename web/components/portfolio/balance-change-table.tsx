@@ -38,6 +38,7 @@ import { Input } from 'web/components/widgets/input'
 import { customFormatTime, formatJustDateShort } from 'client-common/lib/time'
 import { assertUnreachable } from 'common/util/types'
 import { AnyTxnCategory } from 'common/txn'
+import { clearAPIGetterCache } from 'client-common/hooks/use-api-getter'
 import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { Button } from 'web/components/buttons/button'
 import { Modal } from '../layout/modal'
@@ -74,6 +75,15 @@ export const BalanceChangeTable = (props: { user: User }) => {
   const pageOffset = isSearching ? 0 : page * BALANCE_CHANGES_PER_PAGE
   const pageLimit = isSearching ? 1000 : BALANCE_CHANGES_PER_PAGE + 1
   const changeTypeParam = changeType === 'all' ? undefined : changeType
+
+  // Every answer is kept until the site is reloaded. Forget them when the log
+  // is opened (before the reads below): the balances shown are counted back
+  // from today's, so a trade made since needs its row.
+  useEffect(
+    () =>
+      clearAPIGetterCache('get-balance-changes', (p) => p.userId === user.id),
+    [user.id]
+  )
 
   const { data: allBalanceChanges, loading } = useAPIGetter(
     'get-balance-changes',
@@ -740,6 +750,7 @@ const TxnBalanceChangeRow = (props: {
                 'SIGNUP_BONUS',
                 'KYC_BONUS',
                 'QUEST_REWARD',
+                'TROPHY_REWARD',
                 'MARKET_BOOST_REDEEM',
                 'LEAGUE_PRIZE',
                 'BOUNTY_AWARDED',
@@ -853,6 +864,8 @@ const txnTitle = (change: TxnBalanceChange) => {
   switch (type) {
     case 'QUEST_REWARD':
       return questType ? questTypeToDescription(questType) : ''
+    case 'TROPHY_REWARD':
+      return change.description ?? 'Trophy reward'
     case 'BETTING_STREAK_BONUS':
       return 'Prediction streak bonus' // usually the question instead
     case 'ADMIN_REWARD':
@@ -927,6 +940,8 @@ const txnTypeToDescription = (txnCategory: string) => {
       return 'Thank you!'
     case 'QUEST_REWARD':
       return 'Quests'
+    case 'TROPHY_REWARD':
+      return 'Trophies'
     case 'CONTRACT_UNDO_PRODUCE_SPICE':
     case 'CONTRACT_UNDO_RESOLUTION_PAYOUT':
       return 'Unresolve'

@@ -12,11 +12,10 @@ jest.mock('shared/utils', () => ({
 
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
-import { Request, Response } from 'express'
+import { Request } from 'express'
 import { WebSocket } from 'ws'
 
 import { parseCredentials } from 'api/helpers/endpoint'
-import { requestMonitoring } from 'api/helpers/request-monitoring'
 import { authenticateWebsocket } from 'api/helpers/websocket-auth'
 import { ServerMessage, WS_ACK_CODES } from 'common/api/websockets'
 import { listen } from './websockets/server'
@@ -52,61 +51,9 @@ const request = (opts: {
   } as unknown as Request
 }
 
-const runMiddleware = (req: Request) => {
-  const next = jest.fn()
-  requestMonitoring(req, { on: jest.fn() } as unknown as Response, next)
-  expect(next).toHaveBeenCalledTimes(1)
-}
-
 afterEach(() => {
   jest.restoreAllMocks()
   verifyIdToken.mockReset()
-})
-
-describe('request log line', () => {
-  it('does not contain the Printful webhook token', () => {
-    const lines = captureConsole()
-    runMiddleware(
-      request({
-        method: 'POST',
-        url: '/printfulwebhook?token=pf-webhook-secret',
-      })
-    )
-    const out = lines.join('\n')
-    expect(out).not.toContain('pf-webhook-secret')
-    expect(out).toContain('POST /printfulwebhook?token=[REDACTED]')
-  })
-
-  it('does not contain an unsubscribe link signature', () => {
-    const lines = captureConsole()
-    runMiddleware(
-      request({
-        url: '/unsubscribe?id=user1&type=market_follows&sig=v1.MACMAC',
-      })
-    )
-    const out = lines.join('\n')
-    expect(out).not.toContain('v1.MACMAC')
-    expect(out).toContain(
-      'GET /unsubscribe?id=user1&type=market_follows&sig=[REDACTED]'
-    )
-  })
-
-  it('is cleaned on the localhost branch too', () => {
-    const lines = captureConsole()
-    runMiddleware(
-      request({ url: '/v0/me?apiKey=local-key', host: 'localhost:8088' })
-    )
-    const out = lines.join('\n')
-    expect(out).not.toContain('local-key')
-    expect(out).toContain('GET /v0/me?apiKey=[REDACTED]')
-  })
-
-  it('still shows ordinary query strings in full', () => {
-    const lines = captureConsole()
-    const url = '/v0/leaderboard?kind=profit&token=MANA&limit=20'
-    runMiddleware(request({ url }))
-    expect(lines.join('\n')).toContain(`GET ${url}`)
-  })
 })
 
 describe('a bearer token that fails verification', () => {

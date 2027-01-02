@@ -13,6 +13,7 @@ import { Bet } from 'common/bet'
 import { Contract, CPMMNumericContract, MarketContract } from 'common/contract'
 import { groupBy, minBy, sortBy, uniqBy } from 'lodash'
 import { Fragment, memo, useEffect, useRef, useState } from 'react'
+import { Button } from 'web/components/buttons/button'
 import { FeedBet, FeedBetWithGraphAction } from 'web/components/feed/feed-bets'
 import { FeedLiquidity } from 'web/components/feed/feed-liquidity'
 import { MultiNumericBetGroup } from 'web/components/feed/feed-multi-numeric-bet-group'
@@ -33,14 +34,22 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   contract: Contract
   bets: Bet[]
   totalBets: number
+  totalBetsIsFloor?: boolean
   setReplyToBet?: (bet: Bet) => void
   setGraphUser?: (user: DisplayUser | undefined) => void
   setHideGraph?: (hide: boolean) => void
 }) {
-  const { contract, setReplyToBet, totalBets, setGraphUser, setHideGraph } =
-    props
+  const {
+    contract,
+    setReplyToBet,
+    totalBets,
+    totalBetsIsFloor: countIsFloor,
+    setGraphUser,
+    setHideGraph,
+  } = props
   const { outcomeType } = contract
   const [olderBets, setOlderBets] = useState<Bet[]>([])
+  const [loadFailed, setLoadFailed] = useState(false)
   const [finishedLoadingMatchingBets, setFinishedLoadingMatchingBets] =
     useState(false)
 
@@ -171,17 +180,15 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   const totalLoadedItems = bets.length + visibleLps.length
 
   const shouldLoadMore =
-    totalLoadedItems < totalItems && !finishedLoadingMatchingBets
+    (countIsFloor || totalLoadedItems < totalItems) &&
+    !finishedLoadingMatchingBets
   const [now] = useState(Date.now())
   const oldestBetTime = oldestBet?.createdTime ?? now
 
   // Bumped whenever the filters change, so a page requested under earlier
   // filters can be dropped when it arrives.
   const filtersEpochRef = useRef(0)
-  const loadMore = useEvent(async () => {
-    if (!shouldLoadMore) return false
-    const epoch = filtersEpochRef.current
-
+  const loadPage = async (epoch: number) => {
     try {
       const newBets = await api('bets', {
         contractId: contract.id,
@@ -197,6 +204,7 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
       // filters show. Report more so the loader carries on.
       if (filtersEpochRef.current !== epoch) return true
 
+      setLoadFailed(false)
       if (newBets.length > 0) {
         setOlderBets((bets) => uniqBy([...bets, ...newBets], (b) => b.id))
         return true
@@ -205,11 +213,32 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
       return false
     } catch (err) {
       console.error(err)
+      if (filtersEpochRef.current !== epoch) return true
+      setLoadFailed(true)
       return false
     }
+  }
+
+  // The filter effect and the observer can ask for the same page at once.
+  const inFlightRef = useRef<{
+    epoch: number
+    promise: Promise<boolean>
+  } | null>(null)
+  const loadMore = useEvent(() => {
+    if (!shouldLoadMore) return Promise.resolve(false)
+    const epoch = filtersEpochRef.current
+    const inFlight = inFlightRef.current
+    if (inFlight?.epoch === epoch) return inFlight.promise
+
+    const promise = loadPage(epoch).finally(() => {
+      if (inFlightRef.current?.promise === promise) inFlightRef.current = null
+    })
+    inFlightRef.current = { epoch, promise }
+    return promise
   })
   useEffect(() => {
     filtersEpochRef.current++
+    setLoadFailed(false)
     setOlderBets([])
     setFinishedLoadingMatchingBets(false)
     loadMore()
@@ -229,9 +258,11 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
   const isCashContract = contract.token === 'CASH'
 
   // Determine how many loading rows to show
-  const numLoadingRows = shouldLoadMore
-    ? Math.min(10, Math.max(0, totalBets - allItems.length))
-    : 0
+  const numLoadingRows = !shouldLoadMore
+    ? 0
+    : countIsFloor
+    ? 10
+    : Math.min(10, Math.max(0, totalBets - allItems.length))
 
   return (
     <>
@@ -494,8 +525,26 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
             </div>
           )
         )}
-        {/* Render skeleton loading rows */}
+        {shouldLoadMore && loadFailed && (
+          <Row className="bg-canvas-0 border-ink-200 text-ink-600 w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-sm sm:px-4 sm:py-3">
+            <span role="status">Couldn&apos;t load more trades.</span>
+            <Button
+              size="xs"
+              color="gray-outline"
+              className="shrink-0"
+              onClick={() => {
+                setLoadFailed(false)
+                // Retry even if the loading rows push the trigger out of view.
+                // If the observer asks too, it shares this request.
+                loadMore()
+              }}
+            >
+              Try again
+            </Button>
+          </Row>
+        )}
         {shouldLoadMore &&
+          !loadFailed &&
           !minAmountFilterIndex &&
           !selectedUser &&
           !hideApiTrades &&
@@ -504,7 +553,11 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
             .map((_, i) => <LoadingBetRow key={`loading-${i}`} />)}
       </Col>
 
-      <LoadMoreUntilNotVisible loadMore={loadMore} />
+      {/* Stop automatic paging on failure. A retry or a filter change mounts
+          a new observer so it checks visibility even without a scroll. */}
+      {!loadFailed && (
+        <LoadMoreUntilNotVisible key={filtersKey} loadMore={loadMore} />
+      )}
     </>
   )
 })

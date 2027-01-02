@@ -36,6 +36,7 @@ const PUBLIC_TOPICS = [
   websocketTopic('contract/:contractId/new-answer', 'c1'),
   websocketTopic('contract/:contractId/updated-answers', 'c1'),
   websocketTopic('contract/:contractId/chart-annotation', 'c1'),
+  websocketTopic('contract/:contractId/chart-annotation-change', 'c1'),
   websocketTopic('contract/:contractId/pending-clarification', 'c1'),
   websocketTopic('answer/:answerId/update', 'a1'),
   websocketTopic('post/:postId/new-comment', 'p1'),

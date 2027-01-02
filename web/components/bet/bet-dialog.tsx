@@ -246,25 +246,30 @@ function AnswerPicker(props: {
 const ANSWER_LIST_LIMIT = 6
 const ANSWER_SEARCH_THRESHOLD = 8
 
+export type AnswerSelection = { answerId: string; outcome: 'YES' | 'NO' }
+
 /** Answer list for a multiple choice market. Yes or No swaps in a ticket. */
-function MultiChoiceTradeDialog(props: {
+export function MultiChoiceTradeDialog(props: {
   contract: CPMMMultiContract
   open: boolean
   setOpen: (open: boolean) => void
+  /** Open directly on a featured answer while retaining the full picker. */
+  initialSelection?: AnswerSelection
   /** The market page's answer sort, so the list matches its order. */
   sort: MultiSort
   trackingLocation?: string
   onBetPlaced?: (bet: Bet) => void
 }) {
   const { contract, open, setOpen, sort, trackingLocation, onBetPlaced } = props
-  const [selected, setSelected] = useState<{
-    answerId: string
-    outcome: 'YES' | 'NO'
-  }>()
+  const [selected, setSelected] = useState<AnswerSelection | undefined>(
+    props.initialSelection
+  )
   const [query, setQuery] = useState('')
   const [showAll, setShowAll] = useState(false)
 
-  const unresolved = contract.answers.filter((a) => !a.resolution)
+  const unresolved = contract.answers.filter(
+    (a) => !a.resolution && a.resolutionTime == null
+  )
   const answers = sortAnswers(
     contract,
     unresolved.map((a) => ({

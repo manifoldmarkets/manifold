@@ -100,9 +100,6 @@ export const invokeFunction = async (name: string, body?: unknown) => {
   }
 }
 
-// Read by web/pages/api/v0/revalidate.ts.
-export const REVALIDATE_SECRET_HEADER = 'x-api-secret'
-
 export const revalidateStaticProps = async (
   // Path after domain: e.g. "/JamesGrugett/will-pete-buttigieg-ever-be-us-pres"
   pathToRevalidate: string
@@ -112,34 +109,12 @@ export const revalidateStaticProps = async (
     if (!apiSecret)
       throw new Error('Revalidation failed because of missing API_SECRET.')
 
-    // The secret travels in a header. A query string is written to the
-    // request logs of every hop between here and the web server.
-    const url = `https://${ENV_CONFIG.domain}/api/v0/revalidate`
-    const query = new URLSearchParams({ pathToRevalidate })
-    let resp = await fetch(`${url}?${query}`, {
-      headers: { [REVALIDATE_SECRET_HEADER]: apiSecret },
-    })
-    const validation =
-      resp.status === 400
-        ? await resp
-            .clone()
-            .json()
-            .catch(() => null)
-        : null
-    if (
-      Array.isArray(validation?.details) &&
-      validation.details.length === 1 &&
-      validation.details[0]?.field === 'apiSecret' &&
-      validation.details[0]?.error === 'Required'
-    ) {
-      // Remove this fallback once the web has shipped the header check.
-      log.warn(
-        'Revalidate endpoint did not accept the secret header; retrying with the query string.'
-      )
-      await resp.body?.cancel()
-      query.set('apiSecret', apiSecret)
-      resp = await fetch(`${url}?${query}`)
-    }
+    const queryStr = `?pathToRevalidate=${pathToRevalidate}`
+    const resp = await fetch(
+      `https://${ENV_CONFIG.domain}/api/v0/revalidate` + queryStr,
+      // Not in the address, which ends up in access logs.
+      { headers: { 'x-api-secret': apiSecret } }
+    )
 
     if (resp.ok) {
       // metrics.inc('vercel/revalidations_succeeded', { path: pathToRevalidate })

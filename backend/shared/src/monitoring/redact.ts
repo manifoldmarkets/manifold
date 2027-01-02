@@ -3,7 +3,7 @@
 // (the Printful webhook, signed unsubscribe links), so the logged URL has to
 // be cleaned first. Anyone who can read the logs could otherwise replay them.
 
-export const REDACTED = '[REDACTED]'
+export const REDACTED = '<redacted>'
 
 // Firebase and decoder messages can quote the token's claims.
 export const describeTokenError = (err: unknown) => {
@@ -24,8 +24,10 @@ export const describeTokenError = (err: unknown) => {
 // and apiKey are one entry.
 const normalizeName = (name: string) => name.toLowerCase().replace(/[-_]/g, '')
 
-// Query parameters whose value is a credential.
+// Query parameters whose value is a credential, or says who someone is.
 const SENSITIVE_PARAM_NAMES = new Set([
+  'email',
+  'phonenumber',
   'token',
   'key',
   'secret',

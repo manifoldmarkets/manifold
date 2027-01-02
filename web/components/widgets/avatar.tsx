@@ -82,6 +82,8 @@ export const Avatar = memo(
     displayContext?: DisplayContext
     // Direct control for hat animation (for mobile expand/collapse on profile page)
     animateHat?: boolean
+    // Keep April Fools hats out of adjacent controls or badges.
+    constrainHat?: boolean
   }) => {
     const {
       username,
@@ -211,9 +213,10 @@ export const Avatar = memo(
 
     // April Fools: scale hat size by entitlement count (wealth proxy)
     const entitlementCount = entitlements?.length ?? 0
-    const hatScale = aprilFools
-      ? 1.5 + Math.min(entitlementCount, 12) * 0.25
-      : 1
+    const hatScale =
+      aprilFools && !props.constrainHat
+        ? 1.5 + Math.min(entitlementCount, 12) * 0.25
+        : 1
 
     // Scale position offset based on avatar size
     // For small avatars, position hat more towards top-right corner to avoid golden glow overlap

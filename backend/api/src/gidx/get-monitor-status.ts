@@ -35,10 +35,8 @@ export const getMonitorStatus: APIHandler<'get-monitor-status-gidx'> = async (
     ...props,
     ...getGIDXStandardParams(),
   }
-  log.info('Monitor request', {
-    MerchantSessionID: body.MerchantSessionID,
-    userId,
-  })
+  // Not the whole body: it holds the API key and where the user is.
+  log('Monitor request body:', { userId })
 
   const res = await fetch(ENDPOINT, {
     method: 'POST',
@@ -53,13 +51,21 @@ export const getMonitorStatus: APIHandler<'get-monitor-status-gidx'> = async (
 
   const data = (await res.json()) as GIDXMonitorResponse
 
-  const { ApiKey: _, ...dataToLog } = data
-  log('Monitor response:', dataToLog)
+  const { ApiKey: _, ...dataToSave } = data
+  // The rest, with where the user is, goes to user_monitor_status only.
+  log('Monitor response:', {
+    userId,
+    ReasonCodes: data.ReasonCodes,
+    FraudConfidenceScore: data.FraudConfidenceScore,
+    IdentityConfidenceScore: data.IdentityConfidenceScore,
+    ResponseCode: data.ResponseCode,
+    ResponseMessage: data.ResponseMessage,
+  })
   await pg.none(
     'insert into user_monitor_status (user_id, data, reason_codes, fraud_confidence_score, identity_confidence_score) values ($1, $2, $3, $4, $5)',
     [
       userId,
-      dataToLog,
+      dataToSave,
       data.ReasonCodes,
       data.FraudConfidenceScore,
       data.IdentityConfidenceScore,
