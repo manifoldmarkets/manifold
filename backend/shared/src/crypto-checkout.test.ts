@@ -927,17 +927,16 @@ describe('how much arrived', () => {
     expect((await readOrder(orderId)).last_error).toBe(lateMoney(5, 10))
   })
 
-  it('counts late money from what the mana was added for', async () => {
+  it('counts late money from what had arrived when the mana was added', async () => {
     const { orderId, paymentId } = await startAndPay(
       { amountDollars: 1000 },
       991
     )
     for (const [dollars, problem] of [
       [991, null],
-      // At 1% under, the mana was for the whole price.
-      [1000, null],
-      [1002, lateMoney(2, 991)],
-      [1005, lateMoney(5, 991)],
+      [991.9, null],
+      [1000, lateMoney(9, 991)],
+      [1002, lateMoney(11, 991)],
     ] as const) {
       setPayment(paymentId, {
         destination_amount_received: String(dollars * DOLLAR),
