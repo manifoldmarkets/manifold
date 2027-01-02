@@ -16,13 +16,22 @@ import { filterDefined } from 'common/util/array'
 // Run every minute on Monday for 3 hours starting at 12pm PT.
 // Should scale until at least 1000 * 120 = 120k users signed up for emails (70k at writing)
 const EMAILS_PER_BATCH = 1000
+
+// People put back in the queue because they couldn't be emailed. They stay
+// eligible, but wait behind everyone who hasn't had a turn: the query has no
+// other order, so otherwise the same people can fill batch after batch and the
+// rest never get the email. In memory only: a restart just gives them one more
+// early turn.
+const requeuedUserIds = new Set<string>()
+
 export async function sendWeeklyMarketsEmails() {
   if (!isProd()) return
   const pg = createSupabaseDirectClient()
   const privateUsers = await getPrivateUsersNotSent(
     'trending_markets',
     EMAILS_PER_BATCH,
-    pg
+    pg,
+    [...requeuedUserIds]
   )
   log(`Found ${privateUsers.length} users to send emails to`)
   const userIds = privateUsers.map((u) => u.id)
@@ -74,9 +83,10 @@ export async function sendWeeklyMarketsEmails() {
   } catch (e) {
     log.error(`Error sending weekly trending emails: ${e}`)
   }
-  const userIdsNotSent = userIds.filter(
-    (uid) => !userIdsSentEmails.includes(uid)
-  )
+  const sentIds = new Set(userIdsSentEmails)
+  const userIdsNotSent = userIds.filter((uid) => !sentIds.has(uid))
+  userIdsSentEmails.forEach((uid) => requeuedUserIds.delete(uid))
+  userIdsNotSent.forEach((uid) => requeuedUserIds.add(uid))
   if (userIdsNotSent.length > 0) {
     log(`Resetting ${userIdsNotSent.length} users to not sent`)
     await pg.none(
