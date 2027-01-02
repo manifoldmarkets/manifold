@@ -459,11 +459,19 @@ function PreviewVolume({
 }) {
   const [level, setLevel] = useState(100)
   const previous = useRef(100)
-  // Remember the level before a gesture, not each step on the way to zero.
-  const remember = () => {
-    if (level > 0) previous.current = level
+  // Dragging and key repeat are single gestures. Direct changes (e.g. from
+  // assistive technology) can arrive without any pointer or keyboard events.
+  const gestureStart = useRef<number>()
+  const beginGesture = () => {
+    gestureStart.current = level
+  }
+  const endGesture = () => {
+    gestureStart.current = undefined
   }
   const change = (percent: number) => {
+    if (percent === 0 && level > 0) {
+      previous.current = (gestureStart.current ?? level) || previous.current
+    }
     setLevel(percent)
     player.setVolume(percent / 100)
   }
@@ -474,6 +482,7 @@ function PreviewVolume({
       <PopoverButton
         className="text-ink-600 hover:text-primary-600 hover:bg-primary-50 data-[open]:bg-primary-50 data-[open]:text-primary-600 flex h-9 w-9 items-center justify-center rounded-full"
         aria-label="Preview volume"
+        onClick={endGesture}
         disabled={disabled}
         title={level ? `Preview volume: ${level}%` : 'Preview muted'}
       >
@@ -497,10 +506,14 @@ function PreviewVolume({
             max={100}
             value={level}
             aria-valuetext={level + '%'}
-            onPointerDown={remember}
+            onPointerDown={beginGesture}
+            onPointerUp={endGesture}
+            onPointerCancel={endGesture}
             onKeyDown={(e) => {
-              if (!e.repeat) remember()
+              if (!e.repeat) beginGesture()
             }}
+            onKeyUp={endGesture}
+            onBlur={endGesture}
             onChange={(e) => change(e.currentTarget.valueAsNumber)}
             className="accent-primary-600 h-9 w-0 min-w-0 flex-1 cursor-pointer"
           />
@@ -508,7 +521,7 @@ function PreviewVolume({
             type="button"
             className="hover:text-primary-600 hover:bg-primary-50 flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
             onClick={() => {
-              remember()
+              endGesture()
               change(level ? 0 : previous.current)
             }}
             aria-label={action}
