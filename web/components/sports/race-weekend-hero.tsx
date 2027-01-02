@@ -209,12 +209,15 @@ export function RaceWeekendHero(props: {
         className="text-primary-600/10 pointer-events-none absolute -right-4 -top-3 -z-10 h-32 w-32 sm:h-40 sm:w-40"
       />
       <div className="flex items-center gap-2">
-        <SportsMarketBadge market={picked.market} />
+        <span className="relative z-[1] inline-flex">
+          <SportsMarketBadge market={picked.market} />
+        </span>
         <span className="text-primary-700 truncate text-[10px] font-bold uppercase tracking-wider">
           Featured · Formula 1
         </span>
         <div className="ml-auto">
           <SessionControls
+            featured
             volume={picked.market.volume ?? 0}
             traders={picked.market.uniqueBettorCount ?? 0}
             market={picked.market}
@@ -237,7 +240,7 @@ export function RaceWeekendHero(props: {
         <div
           role="group"
           aria-label={`${name} markets`}
-          className="mt-3 flex flex-wrap gap-1.5"
+          className="mt-3 flex flex-wrap gap-1.5 [&>button]:relative"
         >
           {choices.map((c) => (
             <MarketPill

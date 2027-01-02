@@ -315,7 +315,7 @@ function WinnerCard({
       aria-label={market.label}
       className={clsx(
         panel,
-        '@[42rem]/winner:grid @[42rem]/winner:grid-cols-2 @[42rem]/winner:items-center @[42rem]/winner:gap-x-10 focus-within:border-primary-400'
+        '@[42rem]/winner:grid @[42rem]/winner:grid-cols-2 @[42rem]/winner:items-center @[42rem]/winner:gap-x-10 focus-within:border-primary-400 relative isolate'
       )}
     >
       <span className="text-ink-600 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs font-medium">
@@ -329,13 +329,16 @@ function WinnerCard({
       </span>
       <Link
         href={contractPath(contract)}
-        className="text-ink-900 hover:text-primary-700 line-clamp-2 break-words text-base font-semibold leading-snug hover:underline sm:text-lg"
+        className="text-ink-900 hover:text-primary-700 line-clamp-2 break-words text-base font-semibold leading-snug after:absolute after:inset-0 hover:underline sm:text-lg"
       >
         {removeEmojis(contract.question) || contract.question}
       </Link>
       <div className="@[42rem]/winner:col-start-2 @[42rem]/winner:row-span-3 @[42rem]/winner:row-start-1 flex min-w-0 flex-col gap-2">
         {leaders.map((answer) => (
-          <div key={answer.id} className="flex items-center gap-3">
+          <div
+            key={answer.id}
+            className="[&:has(button:last-child:is(:hover,:focus-visible,:active))]:bg-scarlet-500/10 -mx-2 -my-0.5 flex items-center gap-3 rounded-lg px-2 py-0.5 transition-colors [&:has(button:first-child:is(:hover,:focus-visible,:active))]:bg-teal-500/10"
+          >
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
               <span className="text-ink-900 flex items-baseline justify-between gap-2 text-sm font-medium">
                 <span title={answer.text} className="line-clamp-2 break-words">
@@ -362,7 +365,7 @@ function WinnerCard({
                     type="button"
                     size="xs"
                     color={yes ? 'green-outline' : 'red-outline'}
-                    className="min-h-[38px] w-12 font-semibold"
+                    className="relative min-h-[38px] w-12 font-semibold"
                     aria-haspopup="dialog"
                     aria-label={`Bet ${label} on ${answer.text}`}
                     onClick={() => open({ answerId: answer.id, outcome })}
@@ -380,14 +383,14 @@ function WinnerCard({
           type="button"
           aria-haspopup="dialog"
           onClick={() => open('all')}
-          className="text-primary-700 flex items-center gap-1.5 py-2 hover:underline"
+          className="text-primary-700 relative flex items-center gap-1.5 py-2 hover:underline"
         >
           View all {answerCount} {teams ? 'teams' : 'outcomes'}
           <ArrowRightIcon aria-hidden className="h-4 w-4" />
         </button>
         <Link
           href={contractPath(contract)}
-          className="text-ink-600 hover:text-primary-700 flex items-center gap-1 py-2 hover:underline"
+          className="text-ink-600 hover:text-primary-700 relative flex items-center gap-1 py-2 hover:underline"
         >
           Rules <ExternalLinkIcon aria-hidden className="h-3.5 w-3.5" />
         </Link>

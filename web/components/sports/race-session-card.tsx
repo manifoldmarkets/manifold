@@ -342,6 +342,8 @@ export function SessionControls(props: {
   market: RaceMarketRef | undefined
   title: string
   like?: MarketLike
+  /** Expand to the featured header for the selected session only. */
+  featured?: boolean
 }) {
   const { volume, traders, market, title, like } = props
   return (
@@ -365,13 +367,20 @@ export function SessionControls(props: {
         {shortFormatNumber(traders)}
         <span className="sr-only">traders</span>
       </span>
-      {like && <LikeButton like={like} title={title} />}
+      {like && (
+        <LikeButton like={like} title={title} className="relative z-[1]" />
+      )}
       {market && (
         <Link
           href={marketPath(market)}
           aria-label={`Open ${title}`}
           title="Market page"
-          className={clsx(CONTROL_CLASS, ACTION_CLASS, 'w-8 !px-0')}
+          className={clsx(
+            CONTROL_CLASS,
+            ACTION_CLASS,
+            'w-8 !px-0',
+            props.featured && 'after:absolute after:inset-0'
+          )}
         >
           <ChevronRightIcon className="h-4 w-4" aria-hidden />
         </Link>
@@ -473,7 +482,7 @@ function DriverLine(props: {
   // "Other" is nobody in particular: no team colour, no code.
   const color = leader.other ? null : leader.color
   return (
-    <Row className="min-w-0 items-center gap-2">
+    <Row className="relative min-w-0 items-center gap-2">
       <span
         aria-hidden
         className={clsx(
@@ -509,6 +518,7 @@ function DriverLine(props: {
         </span>
       ) : (
         <PriceChip
+          stretch
           prob={leader.prob}
           onClick={() => onBet(market.id, leader.answerId)}
           label={`Bet on ${leader.name}, ${market.label.toLowerCase()}`}
@@ -530,7 +540,7 @@ function DriverCell(props: {
   const { market, leader, onBet } = props
   const color = leader.other ? null : leader.color
   return (
-    <div className="@container/cell flex min-w-0 items-center gap-2">
+    <div className="@container/cell relative flex min-w-0 items-center gap-2">
       <span
         aria-hidden
         className={clsx(
@@ -567,6 +577,7 @@ function DriverCell(props: {
         </span>
       ) : (
         <PriceChip
+          stretch
           prob={leader.prob}
           size="sm"
           className="ml-auto"

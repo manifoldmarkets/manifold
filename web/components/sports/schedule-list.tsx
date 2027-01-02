@@ -761,13 +761,10 @@ function MyBetsSummary(props: { stakes: GameStake[] }) {
   )
 }
 
-/**
- * The compact view's rows, in one box with a line between each. On a phone
- * it's edge to edge, with no box at the sides: the rows get the width.
- */
+/** Give each compact matchup its own outline, including results and F1. */
 export function GameList(props: { children: ReactNode }) {
   return (
-    <div className="bg-canvas-0 border-ink-200 divide-ink-200 -mx-3 min-w-0 divide-y border-y sm:mx-0 sm:rounded-xl sm:border">
+    <div className="[&>*]:bg-canvas-0 [&>*]:border-ink-200 flex min-w-0 flex-col gap-2 [&>*]:rounded-2xl [&>*]:border">
       {props.children}
     </div>
   )
