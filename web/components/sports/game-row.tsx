@@ -160,13 +160,23 @@ export function GameRow(props: GameRowProps) {
 // Keep the league and badge together. Show the countdown at consistent
 // widths across the board, independent of the number of traders.
 export const FIXTURE_HEADER =
-  'grid items-center gap-x-2 px-3 py-1.5 @[18rem]/tile:grid-cols-[minmax(0,1fr)_auto]'
+  'grid min-h-[2.5rem] items-center gap-x-2 gap-y-1 px-3 py-1.5 @[18rem]/tile:grid-cols-[minmax(0,1fr)_auto]'
 export const FIXTURE_META =
   'flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-0.5'
 export const FIXTURE_LEAGUE =
   'inline-flex min-w-0 max-w-full items-center gap-1'
-export const FIXTURE_COUNTDOWN =
+export const SECONDARY_TIME =
   'sr-only @[22rem]/tile:not-sr-only @[26rem]/row:not-sr-only'
+
+/** Keep the start visible even when only the time fits next to Live. */
+export function FixtureStart({ time }: { time: string }) {
+  return (
+    <span title={`Started ${time}`}>
+      <span className={SECONDARY_TIME}>Started </span>
+      {time}
+    </span>
+  )
+}
 
 export function LiveLabel() {
   return (
@@ -225,7 +235,7 @@ export function FixtureMarketLink(props: {
   return (
     <Link
       href={href}
-      title={`Open ${label} · ${activity}`}
+      title="Open market"
       aria-label={`Open ${label}, ${activity}`}
       className={clsx(LIST_CONTROL_CLASS, '@[20rem]/row:mr-0 mr-auto px-1')}
     >
@@ -763,6 +773,8 @@ function GameWhen(props: { game: ScheduleGame; schedule?: boolean }) {
     primary = <LiveLabel />
     secondary = hasFeed ? (
       <ScoreFreshness updatedTime={game.scoreUpdatedTime} />
+    ) : schedule ? (
+      <FixtureStart time={time} />
     ) : (
       `Started ${time}`
     )
@@ -794,8 +806,8 @@ function GameWhen(props: { game: ScheduleGame; schedule?: boolean }) {
       {secondary && (
         <div
           className={clsx(
-            'text-ink-500 whitespace-nowrap text-xs tabular-nums',
-            schedule && typeof secondary === 'string' && FIXTURE_COUNTDOWN
+            'text-ink-500 !whitespace-nowrap text-xs tabular-nums',
+            schedule && !observed && !live && !finished && SECONDARY_TIME
           )}
         >
           {secondary}
@@ -1180,7 +1192,7 @@ export const LIST_ROW = {
   grid: 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 px-3 py-2 @[52rem]/row:grid-cols-[9rem_minmax(0,1fr)_11rem] @[52rem]/row:gap-x-4',
   meta: clsx(
     FIXTURE_META,
-    'col-span-2 col-start-1 row-start-1 @[20rem]/row:col-span-1 @[52rem]/row:flex-col @[52rem]/row:items-start'
+    'col-span-2 col-start-1 row-start-1 @[20rem]/row:col-span-1 @[20rem]/row:col-start-1 @[52rem]/row:flex-col @[52rem]/row:items-start'
   ),
   body: 'col-span-2 col-start-1 row-start-3 min-w-0 @[20rem]/row:row-start-2 @[52rem]/row:col-span-1 @[52rem]/row:col-start-2 @[52rem]/row:row-start-1',
   actions:

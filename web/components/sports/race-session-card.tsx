@@ -20,13 +20,14 @@ import {
   RelatedHost,
 } from 'web/components/sports/game-related-markets'
 import {
-  FIXTURE_COUNTDOWN,
   FIXTURE_HEADER,
   FIXTURE_LEAGUE,
   FIXTURE_META,
   FixtureActivity,
   FixtureMarketLink,
+  FixtureStart,
   LiveLabel,
+  SECONDARY_TIME,
   LIST_ROW,
   ListPropsToggle,
   ListPropsTray,
@@ -350,7 +351,7 @@ export function SessionControls(props: {
     <div
       role="group"
       aria-label="Session activity and actions"
-      className="flex shrink-0 items-center gap-1"
+      className="text-ink-500 flex shrink-0 items-center gap-1"
     >
       {!props.featured && market ? (
         <FixtureMarketLink
@@ -435,19 +436,19 @@ function SessionWhen({ event }: { event: RaceSessionEvent }) {
     )
   // The day is in the feed's day heading.
   const secondary =
-    event.status === 'live'
-      ? `Started ${time}`
-      : event.status === 'finished'
-      ? null
-      : startsSoon(event.startTime)
+    event.status === 'live' ? (
+      <FixtureStart time={time} />
+    ) : event.status === 'finished' ? null : (
+      startsSoon(event.startTime)
+    )
   return (
     <div className="flex min-w-0 items-center gap-x-1.5">
       {primary}
       {secondary && (
         <div
           className={clsx(
-            'text-ink-500 whitespace-nowrap text-xs tabular-nums',
-            FIXTURE_COUNTDOWN
+            'text-ink-500 !whitespace-nowrap text-xs tabular-nums',
+            event.status !== 'live' && SECONDARY_TIME
           )}
         >
           {secondary}
