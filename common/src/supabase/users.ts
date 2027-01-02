@@ -1,6 +1,7 @@
 import { removeUndefinedProps } from 'common/util/object'
 import { Row, run, SupabaseClient, tsToMillis } from './utils'
 import { PrivateUser, User } from 'common/user'
+import { toPublicUser } from 'common/user-admin-notes'
 
 export async function getUserForStaticProps(
   db: SupabaseClient,
@@ -33,6 +34,9 @@ export async function getUserAndPrivateUserForStaticProps(
   }
 }
 
+// Every user object built from a users row goes through toPublicUser: the row
+// is world-readable and this object is sent to browsers (page props, API
+// responses, websocket payloads), so admin-only keys are dropped at the source.
 export function convertUser(row: Row<'users'>): User
 export function convertUser(row: Row<'users'> | null): User | null {
   if (!row) return null
@@ -41,7 +45,7 @@ export function convertUser(row: Row<'users'> | null): User | null {
     avatarUrl: 'avatarUrl' in row ? row.avatarUrl : undefined,
     isBannedFromPosting:
       'isBannedFromPosting' in row ? row.isBannedFromPosting : undefined,
-    ...(row.data as any),
+    ...toPublicUser((row.data ?? {}) as Record<string, unknown>),
     createdTime: tsToMillis(row.created_time),
     id: row.id,
     username: row.username,

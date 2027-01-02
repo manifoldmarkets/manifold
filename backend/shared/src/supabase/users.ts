@@ -10,7 +10,7 @@ import {
 import { removeUndefinedProps } from 'common/util/object'
 import { getBettingStreakResetTimeBeforeNow } from 'shared/utils'
 import { log } from 'node:console'
-import { groupBy, mapValues, sumBy } from 'lodash'
+import { groupBy, mapValues, omitBy, sumBy } from 'lodash'
 import { Row } from 'common/supabase/utils'
 
 // used for API to allow username as parm
@@ -79,15 +79,30 @@ export const getMostlyActiveUserIds = async (
   )
 }
 
+// What updateUser accepts. name, username and isBot are columns and take plain
+// values. Every other field lives in the data JSONB and may also be given a
+// FieldVal (FieldVal.delete() to remove the key, and so on).
+type UserColumnField = 'name' | 'username' | 'isBot'
+export type UserFieldsUpdate = Partial<Pick<User, UserColumnField>> & {
+  [K in Exclude<keyof User, UserColumnField>]?: User[K] | FieldValFunction
+}
+
 /** Updates user data. Handles name/username as top-level columns automatically.
- *  Do not use for balances — use incrementBalance instead. */
+ *  Do not use for balances — use incrementBalance instead.
+ *
+ *  Returns what it announces on the user's websocket topic: the new values,
+ *  without the fields that were given a FieldVal (an instruction to the
+ *  database is not a value). Pass broadcast: false inside a transaction and
+ *  send the returned update with broadcastUpdatedUser once it has committed:
+ *  otherwise a transaction that rolls back has announced a change that never
+ *  happened. */
 export const updateUser = async (
   db: SupabaseDirectClient,
   id: string,
-  update: Partial<User>,
+  update: UserFieldsUpdate,
   // Pass false inside a transaction and broadcast after it commits.
-  opts: { broadcast?: boolean } = {}
-) => {
+  options?: { broadcast?: boolean }
+): Promise<Partial<User> & { id: string }> => {
   const { name, username, isBot, ...rest } = update
 
   // name, username, and is_bot are top-level columns, not in the data JSONB.
@@ -120,7 +135,12 @@ export const updateUser = async (
     await updateData(db, 'users', 'id', { id, ...rest })
   }
 
-  if (opts.broadcast !== false) broadcastUpdatedUser({ id, ...update })
+  const userUpdate = {
+    id,
+    ...omitBy(update, (value) => typeof value === 'function'),
+  } as Partial<User> & { id: string }
+  if (options?.broadcast !== false) broadcastUpdatedUser(userUpdate)
+  return userUpdate
 }
 
 // Record a completed mana purchase on the user row: mark them a purchaser and,

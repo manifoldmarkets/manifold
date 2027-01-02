@@ -173,23 +173,9 @@ export type User = {
     | 'ineligible'
     | 'requires_verification'
 
-  // Free-text note set when an admin (or iDenfy) flags this user — e.g.
-  // "suspected alt of @other-user", "iDenfy: underage", "manual review
-  // requested". Surfaced in admin UI for audit/context only; never shown
-  // to the user themselves.
-  verificationFlagReason?: string
-
-  // Snapshot of the bonusEligibility a user had immediately before an admin
-  // flagged them 'requires_verification', so clearing the flag restores it —
-  // including 'ineligible', since unset now means full default bonuses rather
-  // than a reduced tier. Absent when the user was unset before the flag. Only
-  // set while a flag is active; cleared when the flag is cleared or an admin
-  // sets eligibility directly.
-  previousBonusEligibility?:
-    | 'verified'
-    | 'grandfathered'
-    | 'eligible'
-    | 'ineligible'
+  // The admin's reason for a flag and the pre-flag snapshot of this field are
+  // NOT on the user: this object is public. They live in user_admin_notes
+  // (see UserAdminNote in common/src/user-admin-notes.ts).
 
   // Prize-drawing (cash raffle) eligibility — independent of bonusEligibility so
   // a user can be eligible for one but not the other (e.g. eligible for bonuses
