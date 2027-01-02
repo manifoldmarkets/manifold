@@ -1,3 +1,5 @@
+import { groupBy, sortBy, sumBy } from 'lodash'
+
 import {
   log,
   revalidateContractStaticProps,
@@ -8,7 +10,6 @@ import {
 import { Bet, LimitBet } from 'common/bet'
 import { Contract, isMultiCpmm } from 'common/contract'
 import { paysLegacyReferralHalves, User } from 'common/user'
-import { groupBy, sortBy, sumBy } from 'lodash'
 import { filterDefined } from 'common/util/array'
 import {
   createBetFillNotification,
@@ -18,6 +19,7 @@ import {
   createNewBettorNotification,
   createReferralNotification,
 } from 'shared/create-notification'
+import { completeDailyTopicQuest } from 'shared/daily-topic-quest'
 import { payBettingStreak } from 'shared/betting-streak-bonus'
 import {
   createSupabaseDirectClient,
@@ -173,6 +175,8 @@ export const onCreateBets = async (result: ExecuteNewBetResult) => {
     )
   }
 
+  await completeDailyTopicQuest(contract, originalBettor, bets)
+
   const replyBet = bets.find((bet) => bet.replyToCommentId)
 
   const nonRedemptionNonApiBets = sortBy(
@@ -226,7 +230,9 @@ export const payReferralBetBonus = async (referredUser: User) => {
   const referrerId = referredUser.referredByUserId
   if (!referrerId || !paysLegacyReferralHalves(referredUser)) return
   if (referrerId === referredUser.id) {
-    log(`Skipped referral first-bet bonus - self-referral for ${referredUser.id}`)
+    log(
+      `Skipped referral first-bet bonus - self-referral for ${referredUser.id}`
+    )
     return
   }
 
