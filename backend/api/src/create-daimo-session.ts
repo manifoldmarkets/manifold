@@ -211,7 +211,11 @@ export const createDaimoSession: APIHandler<'create-daimo-session'> = async (
   })
 
   if (!data.session?.sessionId || !data.session?.clientSecret) {
-    log.error('Daimo response missing required fields:', data)
+    log.error('Daimo response missing required fields:', {
+      userId: auth.uid,
+      sessionId: data.session?.sessionId,
+      hasClientSecret: !!data.session?.clientSecret,
+    })
     throw new APIError(500, 'Invalid response from crypto payment service')
   }
 

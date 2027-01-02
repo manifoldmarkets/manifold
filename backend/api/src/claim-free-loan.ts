@@ -36,7 +36,10 @@ import {
 } from 'shared/supabase/users'
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { betsQueue } from 'shared/helpers/fn-queue'
-import { incrementLoanFieldsQuery } from 'shared/helpers/user-contract-loans'
+import {
+  getTransactionStartTime,
+  incrementLoanFieldsQuery,
+} from 'shared/helpers/user-contract-loans'
 import {
   getFreeLoanRate,
   getMaxLoanNetWorthPercent,
@@ -120,11 +123,18 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
             userId,
           ])
 
-          // Re-check claim availability under the lock.
+          // Re-check claim availability under the lock, against the day the
+          // claim will be stamped with (NOW() below), not the app clock.
+          const txStart = await getTransactionStartTime(tx)
           const lockedRow = await tx.oneOrNone<{
             last_free_loan_claim: Date | null
           }>(`SELECT last_free_loan_claim FROM users WHERE id = $1`, [userId])
-          if (!canClaimDailyFreeLoan(lockedRow?.last_free_loan_claim ?? null)) {
+          if (
+            !canClaimDailyFreeLoan(
+              lockedRow?.last_free_loan_claim ?? null,
+              txStart
+            )
+          ) {
             throw new APIError(
               400,
               'You have already claimed your daily free loan today'
@@ -136,7 +146,7 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
           const freeLoanRate = getFreeLoanRate(entitlements)
           const maxLoanPercent = getMaxLoanNetWorthPercent(entitlements)
 
-          const midnightPT = getMidnightPacific()
+          const midnightPT = getMidnightPacific(txStart)
 
           const { amount, distributions } = await planFreeLoan(
             tx,

@@ -10,6 +10,7 @@
 import * as crypto from 'crypto'
 import { APIError } from 'common/api/utils'
 import {
+  CompleteSessionDirectCashierResponse,
   FRAUD_THRESHOLD,
   GIDXCustomerProfile,
   ID_ERROR_MSG,
@@ -29,7 +30,7 @@ import {
   uploadedDocsToVerifyIdentity,
 } from 'common/reason-codes'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { intersection } from 'lodash'
+import { intersection, pick } from 'lodash'
 import { updatePrivateUser, updateUser } from 'shared/supabase/users'
 import { User, UserAndPrivateUser } from 'common/user'
 
@@ -113,6 +114,36 @@ export const throwIfIPNotWhitelisted = (code: number, message: string) => {
     )
   }
 }
+
+// What it takes to follow up a payment. The rest of the answer holds our API key
+// and the customer's account and profile.
+export const getCashierResponseToLog = (
+  response: CompleteSessionDirectCashierResponse
+) => ({
+  ...pick(response, [
+    'MerchantSessionID',
+    'MerchantTransactionID',
+    'SessionID',
+    'SessionStatusCode',
+    'SessionStatusMessage',
+    'AllowRetry',
+    'ReasonCodes',
+    'ResponseCode',
+    'ResponseMessage',
+  ]),
+  // GIDX can leave the payments out when it refuses the session.
+  PaymentDetails: response.PaymentDetails?.map((payment) =>
+    pick(payment, [
+      'PaymentStatusCode',
+      'PaymentStatusMessage',
+      'PaymentAmount',
+      'CurrencyCode',
+      'ProcessorTransactionID',
+      'ProcessorResponseCode',
+      'ProcessorResponseMessage',
+    ])
+  ),
+})
 
 export const verifyReasonCodes = async (
   userAndPrivateUser: UserAndPrivateUser,

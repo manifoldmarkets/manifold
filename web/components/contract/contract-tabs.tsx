@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react'
 import { Answer } from 'common/answer'
 import { DisplayUser } from 'common/api/user-types'
 import { Bet } from 'common/bet'
+import { getTradesTitle, isBetCountCapped } from 'common/bet-count'
 import { ContractComment } from 'common/comment'
 import {
   BinaryContract,
@@ -34,9 +35,11 @@ export function ContractTabs(props: {
   activeIndex: number
   setActiveIndex: (i: number) => void
   totalBets: number
+  totalBetsUnknown?: boolean
   totalPositions: number
   pinnedComments: ContractComment[]
   totalComments: number
+  totalCommentsUnknown?: boolean
   setGraphUser?: (user: DisplayUser | undefined) => void
   setHideGraph?: (hide: boolean) => void
 }) {
@@ -51,7 +54,9 @@ export function ContractTabs(props: {
     activeIndex,
     setActiveIndex,
     totalBets,
+    totalBetsUnknown,
     pinnedComments,
+    totalCommentsUnknown,
     setGraphUser,
     setHideGraph,
   } = props
@@ -78,13 +83,20 @@ export function ContractTabs(props: {
     []
   )
 
-  const commentsTitle =
-    (totalComments > 0 ? `${shortFormatNumber(totalComments)} ` : '') +
-    maybePluralize('Comment', totalComments)
+  const commentsTitle = totalCommentsUnknown
+    ? 'Comments'
+    : (totalComments > 0 ? `${shortFormatNumber(totalComments)} ` : '') +
+      maybePluralize('Comment', totalComments)
 
-  const tradesTitle =
-    (totalBets > 0 ? `${shortFormatNumber(totalBets)} ` : '') +
-    maybePluralize('Trade', totalBets)
+  const isCapped = isBetCountCapped(liveContract.outcomeType, totalBets)
+  // A count that stopped at its cap, or could not be read, is only a floor.
+  // The market can hold more trades than it says, so the list ends when a
+  // page comes back empty.
+  const totalBetsIsFloor = !!totalBetsUnknown || isCapped
+  const tradesTitle = getTradesTitle(totalBets, {
+    isCapped,
+    isUnknown: !!totalBetsUnknown,
+  })
 
   const positionsTitle =
     (totalPositions > 0 ? `${shortFormatNumber(totalPositions)} ` : '') +
@@ -160,6 +172,7 @@ export function ContractTabs(props: {
                   contract={liveContract}
                   bets={bets}
                   totalBets={totalBets}
+                  totalBetsIsFloor={totalBetsIsFloor}
                   setReplyToBet={setReplyTo}
                   setGraphUser={setGraphUser}
                   setHideGraph={setHideGraph}

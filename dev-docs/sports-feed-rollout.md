@@ -8,6 +8,14 @@ Europa League's league-phase window ends 28 January 2027; Conference League's en
 
 Use `/admin/sports` to preview fixtures and enable competitions. New competition IDs are `feed-<provider key>`, with phase `Feed coverage` or `League Phase` for Europa/Conference League. Review existing season windows before activation. Primeira Liga, Allsvenskan, League of Ireland, 3. Liga and Chile remain locked until provider playoff coverage is checked and safe regular-season bounds are established. MLS's broad 2027 window needs regular-season bounds or regulation-time settlement before launch. A phase explicitly switched off overrides its calendar default and overlapping enabled windows.
 
+## Community winner markets for each new league and season
+
+1. When connecting a league, adding a sport or starting a new season, check Manifold for a public community market covering the actual title, event or tournament. Verify the competition, season, rules, closing date and field. Prefer active markets with clear resolution criteria and a complete field or an Other answer. Skip single-team props, independently resolving answers and duplicates.
+2. Connect the contract ID in [season-winner.ts](../web/components/sports/season-winner.ts). Use `byLeague` for scheduled leagues and `bySport` for other topics. List tournaments or seasons in priority order. Every new BDL league needs an entry. Use `[]` while a suitable winner is missing and revisit it when new futures appear. Remove old IDs when rolling the schedule forward.
+3. Check the sport and league Schedule pages at desktop and mobile widths. Confirm the creator, leaders, link and rules. Test a closed or resolved first choice in `season-winner.test.ts`. The next eligible winner takes over automatically. With none, wide boards show the next distinct upcoming game when available. On phones that game is already in the schedule.
+
+These links use existing community markets. They do not create, copy, trade or settle markets. The existing Formula 1 title board takes precedence.
+
 ## Score polling
 
 One scores call covers all games on one provider key. With adaptive mode on, games without explicit overrides use 120 seconds for one active event, 60 seconds for two or three, and 30 seconds for four or more. Count distinct events, excluding future, closed, missing and live-disabled games. Explicit sport/game settings remain authoritative; use the admin **Use default** control to clear a sport override. On dev, the default live interval is zero, so adaptive mode does not enable polling; a positive explicit sport or game override is required. Adaptive mode is off by default and uses the existing settings table without a migration.
