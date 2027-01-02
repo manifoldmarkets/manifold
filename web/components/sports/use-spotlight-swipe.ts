@@ -4,7 +4,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { swipeStep } from './board-layout'
+import { carouselNeighbors, swipeStep } from './board-layout'
 
 const SLIDE_MS = 290
 // The side facing the center sits 8px from the card, even as it scales.
@@ -108,7 +108,9 @@ export function useSpotlightSwipe(
     }
   }
 
-  const neighbor = (dx: number) => (current + (dx < 0 ? 1 : -1) + count) % count
+  const neighbors = carouselNeighbors(count, current)
+  const neighbor = (dx: number) =>
+    dx < 0 ? neighbors.next : neighbors.previous
   const finish = (event: ReactTouchEvent, cancel = false) => {
     const start = drag.current
     reset()
@@ -127,6 +129,7 @@ export function useSpotlightSwipe(
         event.timeStamp - start.started
       )
     const target = neighbor(start.dx)
+    if (target === undefined || !start.dx) return stop()
     if (step) {
       slide(target, step, 'advance', start.dx)
       pick(target)
@@ -154,8 +157,13 @@ export function useSpotlightSwipe(
         if (Math.abs(dx) <= Math.abs(dy)) return reset()
       }
       if (e.cancelable) e.preventDefault()
+      const target = neighbor(dx)
+      if (target === undefined) {
+        start.dx = 0
+        return stop()
+      }
       if (!start.dx || Math.sign(dx) !== Math.sign(start.dx)) {
-        slide(neighbor(dx), dx < 0 ? 1 : -1, 'drag')
+        slide(target, dx < 0 ? 1 : -1, 'drag')
         for (const animation of motion.current) animation.pause()
       }
       start.dx = dx

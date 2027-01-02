@@ -1264,7 +1264,7 @@ function ListOutcome(props: {
     'flex h-full min-h-[44px] w-full min-w-0 flex-wrap items-center gap-x-1 gap-y-1 rounded-xl border px-1 py-1 transition-colors @[6rem]/choice:gap-x-2',
     team
       ? 'content-start justify-center @[12rem]/choice:flex-nowrap @[12rem]/choice:gap-2 @[12rem]/choice:px-3'
-      : 'flex-col @[12rem]/choice:flex-row @[12rem]/choice:justify-center',
+      : 'flex-col @[6rem]/choice:flex-row @[6rem]/choice:justify-center',
     selected
       ? 'border-teal-500/50 bg-teal-500/10 text-teal-700'
       : 'text-ink-900 border-transparent @[36rem]/row:bg-canvas-50 @[0px]/tile:bg-canvas-50',
@@ -1281,7 +1281,7 @@ function ListOutcome(props: {
           'flex min-w-0 items-center justify-center gap-1 text-xs font-medium',
           team
             ? '@[12rem]/choice:order-none @[12rem]/choice:w-auto @[12rem]/choice:flex-1 @[12rem]/choice:justify-start @[12rem]/choice:text-sm order-last w-full'
-            : 'text-ink-600 @[12rem]/choice:order-none @[12rem]/choice:text-sm order-last [overflow-wrap:anywhere]',
+            : 'text-ink-600 @[6rem]/choice:order-none @[6rem]/choice:text-sm order-last [overflow-wrap:anywhere]',
           selected && 'font-semibold'
         )}
       >

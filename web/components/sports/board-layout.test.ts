@@ -2,12 +2,24 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   BoardColumns,
+  carouselNeighbors,
   highlightLayout,
   spotlightNeighbors,
   swipeStep,
   TileKind,
   tileSpan,
 } from './board-layout'
+
+test('a pair slides back and forth, a trio wraps, and a solo event has no peeks', () => {
+  assert.deepEqual(carouselNeighbors(1, 0), {
+    previous: undefined,
+    next: undefined,
+  })
+  assert.deepEqual(carouselNeighbors(2, 0), { previous: undefined, next: 1 })
+  assert.deepEqual(carouselNeighbors(2, 1), { previous: 0, next: undefined })
+  assert.deepEqual(carouselNeighbors(3, 0), { previous: 2, next: 1 })
+  assert.deepEqual(carouselNeighbors(3, 2), { previous: 1, next: 0 })
+})
 
 test('a pull moves one spotlight, a short drag springs back, a flick advances', () => {
   assert.equal(swipeStep(-90, 360, 420), 1)

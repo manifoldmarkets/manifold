@@ -21,7 +21,7 @@ import { ScheduleGame } from 'common/sports-schedule'
 import { spotlightLabel } from 'common/sports-spotlight'
 import { onTabKeyDown } from 'web/components/layout/tabs'
 import { useIsPageVisible } from 'web/hooks/use-page-visible'
-import { spotlightNeighbors } from './board-layout'
+import { carouselNeighbors, spotlightNeighbors } from './board-layout'
 import {
   gameScore,
   getGameDisplayTeams,
@@ -79,9 +79,12 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
   }, [activeIndex, active?.id, activeId])
 
   const multiple = items.length > 1
-  const nextIndex = (activeIndex + 1) % items.length
-  const adjacent = spotlightNeighbors(items.length, activeIndex)
-  const neighbors = showPicker && adjacent
+  const adjacent = carouselNeighbors(items.length, activeIndex)
+  const previews = (['previous', 'next'] as const).flatMap((side) => {
+    const index = adjacent[side]
+    return index === undefined ? [] : [{ side, index }]
+  })
+  const neighbors = showPicker && spotlightNeighbors(items.length, activeIndex)
   const cards = !!neighbors
   const list = showPicker && !cards
   const carousel = !showPicker && multiple
@@ -161,12 +164,13 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
         index === neighbors.next ? 1 : -1
       )
     }
-    if (carousel) swipe.slide(index, index === nextIndex ? 1 : -1)
+    if (carousel) swipe.slide(index, index === adjacent.next ? 1 : -1)
     select(index)
   }
   const advance = () => {
-    if (!running) return
-    swipe.slide(nextIndex, 1)
+    const nextIndex = adjacent.next ?? adjacent.previous
+    if (!running || nextIndex === undefined) return
+    swipe.slide(nextIndex, nextIndex === adjacent.next ? 1 : -1)
     setActiveId(items[nextIndex].id)
   }
   // Focus anywhere inside, a bet dialog included (React events follow
@@ -358,8 +362,7 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
             'relative z-[1] col-start-2 row-start-2 origin-[50%_9rem] rounded-2xl shadow-md',
           list && 'col-start-1 row-start-1',
           carousel &&
-            'relative -mr-3 overflow-hidden pr-[var(--peek)] [--peek:clamp(21px,7vw,36px)] [touch-action:pan-y_pinch-zoom] data-[sliding]:after:absolute data-[sliding]:after:inset-0 data-[sliding]:after:z-[3]',
-          carousel && adjacent && '-ml-3 pl-[var(--peek)]',
+            'relative -mx-3 overflow-hidden px-[var(--peek)] [--peek:clamp(21px,7vw,36px)] [touch-action:pan-y_pinch-zoom] data-[sliding]:after:absolute data-[sliding]:after:inset-0 data-[sliding]:after:z-[3]',
           phone && carousel && 'items-start'
         )}
         style={
@@ -381,7 +384,7 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
             carousel={carousel}
             side={
               carousel && index !== activeIndex
-                ? index === nextIndex
+                ? index === adjacent.next
                   ? 1
                   : -1
                 : undefined
@@ -394,44 +397,34 @@ export function SportsSpotlight<T extends SpotlightItem>(props: {
         {/* The cards peeking in are inert, including their prices. Let a
             tap there select the card, just like its labelled preview below. */}
         {carousel &&
-          (['previous', 'next'] as const).map((side) => {
-            const index = side === 'next' ? nextIndex : adjacent?.previous
-            if (index === undefined) return null
-            return (
-              <button
-                key={side}
-                type="button"
-                tabIndex={-1}
-                data-spotlight-tab
-                aria-label={`Show ${eventLabel(items[index]).title}`}
-                aria-controls={panelId(index)}
-                onClick={() => pick(index)}
-                className={clsx(
-                  'absolute inset-y-2 z-[2] w-[var(--peek)]',
-                  side === 'next' ? 'right-0' : 'left-0'
-                )}
-              />
-            )
-          })}
+          previews.map(({ side, index }) => (
+            <button
+              key={previews.length === 1 ? 'other' : side}
+              type="button"
+              tabIndex={-1}
+              data-spotlight-tab
+              aria-label={`Show ${eventLabel(items[index]).title}`}
+              aria-controls={panelId(index)}
+              onClick={() => pick(index)}
+              className={clsx(
+                'absolute inset-y-2 z-[2] w-[var(--peek)]',
+                side === 'next' ? 'right-0' : 'left-0'
+              )}
+            />
+          ))}
       </div>
       {carousel && (
         <div className="flex gap-2">
-          {adjacent && (
+          {previews.map(({ side, index }) => (
             <SpotlightPreview
+              key={previews.length === 1 ? 'other' : side}
               compact
-              direction="previous"
-              item={items[adjacent.previous]}
-              onPick={() => pick(adjacent.previous)}
-              controls={panelId(adjacent.previous)}
+              direction={side}
+              item={items[index]}
+              onPick={() => pick(index)}
+              controls={panelId(index)}
             />
-          )}
-          <SpotlightPreview
-            compact
-            direction="next"
-            item={items[nextIndex]}
-            onPick={() => pick(nextIndex)}
-            controls={panelId(nextIndex)}
-          />
+          ))}
         </div>
       )}
     </div>
