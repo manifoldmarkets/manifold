@@ -28,6 +28,28 @@ export const getSolanaRpcUrls = (): string[] => {
     : [...configured, PUBLIC_SOLANA_RPC_URL]
 }
 
+const hostForLog = (url: string) => {
+  try {
+    return new URL(url).host
+  } catch {
+    return '<invalid url>'
+  }
+}
+
+class RpcResponseError extends Error {
+  constructor(readonly category: string) {
+    super(category)
+  }
+}
+
+const failureCategory = (host: string, err: unknown) => {
+  if (host === '<invalid url>') return 'invalid url'
+  if (err instanceof RpcResponseError) return err.category
+  if (err instanceof Error && ['AbortError', 'TimeoutError'].includes(err.name))
+    return 'timeout'
+  return 'network error'
+}
+
 export type SolanaAccount = {
   /** Program that owns the account, base58. */
   owner: string
@@ -57,9 +79,10 @@ export const getMultipleAccounts = async (
     try {
       return await requestMultipleAccounts(url, addresses, timeoutMs)
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      failures.push(`${url}: ${message}`)
-      log(`[solana-rpc] ${url} failed — ${message}`)
+      const endpoint = hostForLog(url)
+      const message = failureCategory(endpoint, err)
+      failures.push(`${endpoint}: ${message}`)
+      log(`[solana-rpc] ${endpoint} failed — ${message}`)
     }
   }
   throw new Error(
@@ -86,7 +109,7 @@ const requestMultipleAccounts = async (
     }),
     signal: AbortSignal.timeout(timeoutMs),
   })
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
+  if (!res.ok) throw new RpcResponseError(`http ${res.status}`)
   return parseMultipleAccounts(await res.json(), addresses.length)
 }
 
@@ -101,14 +124,17 @@ const parseMultipleAccounts = (
 ): MultipleAccountsResult => {
   const envelope = asRecord(body)
   const error = asRecord(envelope?.error)
-  if (error) throw new Error(`rpc error ${error.code}: ${error.message}`)
+  if (error)
+    throw new RpcResponseError(
+      Number.isSafeInteger(error.code) ? `rpc error ${error.code}` : 'rpc error'
+    )
   const result = asRecord(envelope?.result)
   const slot = asRecord(result?.context)?.slot
   const value = result?.value
   if (typeof slot !== 'number' || !Array.isArray(value))
-    throw new Error('malformed getMultipleAccounts response')
+    throw new RpcResponseError('malformed getMultipleAccounts response')
   if (value.length !== expected)
-    throw new Error(
+    throw new RpcResponseError(
       `getMultipleAccounts returned ${value.length} accounts for ${expected} addresses`
     )
   const accounts = value.map((entry): SolanaAccount | null => {
@@ -122,7 +148,9 @@ const parseMultipleAccounts = (
       typeof data[0] !== 'string' ||
       data[1] !== 'base64'
     )
-      throw new Error('malformed account in getMultipleAccounts response')
+      throw new RpcResponseError(
+        'malformed account in getMultipleAccounts response'
+      )
     return {
       owner: account.owner,
       data: new Uint8Array(Buffer.from(data[0], 'base64')),

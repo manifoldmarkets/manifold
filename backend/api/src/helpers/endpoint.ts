@@ -17,6 +17,7 @@ import {
   isModId,
   isSweepstakesModId,
 } from 'common/envs/constants'
+import { describeTokenError } from 'shared/monitoring/redact'
 import {
   getUnbannedPrivateUserByKey,
   isApiKeyFresh,
@@ -160,9 +161,11 @@ export const parseCredentials = async (req: Request): Promise<Credentials> => {
       try {
         return { kind: 'jwt', data: await auth.verifyIdToken(payload) }
       } catch (err) {
-        // This is somewhat suspicious, so get it into the firebase console
-        // Don't log the token itself: logs must never hold credentials.
-        log.error('Error verifying Firebase JWT: ', { err, scheme })
+        // This is somewhat suspicious, so get it into the firebase console.
+        log.error('Error verifying Firebase JWT.', {
+          ...describeTokenError(err),
+          scheme,
+        })
         throw new APIError(500, 'Error validating token.')
       }
     case 'Key':
