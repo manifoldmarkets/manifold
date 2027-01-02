@@ -63,7 +63,9 @@ const columnLabel = (c: Choice) =>
 
 /** Open by the schedule; the loaded market has the last word (boardMarket). */
 const scheduledOpen = (c: Choice) =>
-  !c.market.isResolved && c.session.status !== 'finished'
+  !c.market.isResolved &&
+  c.session.status !== 'finished' &&
+  c.session.closeTime > Date.now()
 
 /**
  * The tower's price columns: the picked market, then the weekend's other open
@@ -98,6 +100,7 @@ function boardMarket(
       id: c.market.id,
       closed:
         closed ||
+        multi.isResolved ||
         !!multi.resolution ||
         (!!multi.closeTime && multi.closeTime <= Date.now()),
       resolution: multi.resolution ?? undefined,
@@ -188,6 +191,12 @@ export function RaceWeekendHero(props: {
   const host = relatedHost(shown)
   const name = raceDisplayName(weekend.name)
   const boards = choices.map((c) => boardMarket(c, loaded))
+  // The clock can pass the close between two schedule refreshes.
+  const onBet: OnBet = (marketId, answerId) => {
+    const choice = choices.find((c) => c.market.id === marketId)
+    if (choice && !boardMarket(choice, loaded).closed)
+      bet.open(marketId, answerId)
+  }
   const rows = buildDriverBoard(boards, picked.market.id)
   // Open by the loaded markets: one that closed early or settled takes no
   // column or mover from one still open (F4213-17).
@@ -203,18 +212,21 @@ export function RaceWeekendHero(props: {
     !!loaded?.find((c) => c.id === picked.market.id)?.isResolved
 
   const header = (
-    <div className="relative isolate min-w-0 px-4 pb-3 pt-3 sm:px-5">
+    <div className="min-w-0 px-4 pb-3 pt-3 sm:px-5">
       <GiF1Car
         aria-hidden
         className="text-primary-600/10 pointer-events-none absolute -right-4 -top-3 -z-10 h-32 w-32 sm:h-40 sm:w-40"
       />
       <div className="flex items-center gap-2">
-        <SportsMarketBadge market={picked.market} />
+        <span className="relative z-[1] inline-flex">
+          <SportsMarketBadge market={picked.market} />
+        </span>
         <span className="text-primary-700 truncate text-[10px] font-bold uppercase tracking-wider">
           Featured · Formula 1
         </span>
         <div className="ml-auto">
           <SessionControls
+            featured
             volume={picked.market.volume ?? 0}
             traders={picked.market.uniqueBettorCount ?? 0}
             market={picked.market}
@@ -237,7 +249,7 @@ export function RaceWeekendHero(props: {
         <div
           role="group"
           aria-label={`${name} markets`}
-          className="mt-3 flex flex-wrap gap-1.5"
+          className="mt-3 flex flex-wrap gap-1.5 [&>button]:relative"
         >
           {choices.map((c) => (
             <MarketPill
@@ -254,13 +266,13 @@ export function RaceWeekendHero(props: {
   )
   const board =
     view === 'grid' ? (
-      <StartingGrid rows={lead} marketId={picked.market.id} onBet={bet.open} />
+      <StartingGrid rows={lead} marketId={picked.market.id} onBet={onBet} />
     ) : (
       <PodiumStand
         rows={lead}
         marketId={picked.market.id}
         mode={view}
-        onBet={bet.open}
+        onBet={onBet}
       />
     )
 
@@ -273,62 +285,71 @@ export function RaceWeekendHero(props: {
         fill && 'flex flex-1 flex-col'
       )}
     >
-      <CheckeredStrip />
-      {compact ? (
-        // Side by side once there's room, as tall as a featured game.
-        <div
-          className={clsx(
-            '@container/board',
-            fill && 'flex flex-1 flex-col justify-center'
-          )}
-        >
-          <div className="@[40rem]/board:grid-cols-2 @[40rem]/board:items-center grid">
+      {/* The selected market link covers the entire board, stopping above
+          linked markets. Explicit choices and prices keep their own targets. */}
+      <div
+        className={clsx(
+          '@container/board relative isolate',
+          fill && 'flex flex-1 flex-col'
+        )}
+      >
+        <CheckeredStrip />
+        {compact ? (
+          // Side by side once there's room, as tall as a featured game.
+          <div
+            className={fill ? 'flex flex-1 flex-col justify-center' : undefined}
+          >
+            <div className="@[40rem]/board:grid-cols-2 @[40rem]/board:items-center grid">
+              {header}
+              <div
+                id={boardId}
+                className="@[40rem]/board:pt-3 pointer-events-none relative min-w-0 px-3 pb-2 sm:px-4 [&_a]:pointer-events-auto [&_button]:pointer-events-auto"
+              >
+                {board}
+                <Link
+                  href={
+                    // Motorsport: the full weekend. No league filter, which
+                    // could hide the market this card previews.
+                    sportPath(isSportsBdlEnabled() ? 'racing' : 'f1')
+                  }
+                  className="text-primary-700 hover:bg-primary-100 focus-visible:ring-primary-500 mt-1 flex min-h-[44px] items-center justify-center gap-1 rounded-lg text-sm font-semibold transition-colors focus-visible:ring-2"
+                >
+                  Every driver, every market
+                  <ChevronRightIcon className="h-4 w-4" aria-hidden />
+                </Link>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
             {header}
             <div
               id={boardId}
-              className="@[40rem]/board:pt-3 min-w-0 px-3 pb-2 sm:px-4"
+              className="pointer-events-none relative px-3 pb-4 sm:px-4 [&_button]:pointer-events-auto"
             >
-              {board}
-              <Link
-                href={
-                  // Motorsport: the full weekend. No league filter, which
-                  // could hide the market this card previews.
-                  sportPath(isSportsBdlEnabled() ? 'racing' : 'f1')
-                }
-                className="text-primary-700 hover:bg-primary-100 focus-visible:ring-primary-500 mt-1 flex min-h-[44px] items-center justify-center gap-1 rounded-lg text-sm font-semibold transition-colors focus-visible:ring-2"
-              >
-                Every driver, every market
-                <ChevronRightIcon className="h-4 w-4" aria-hidden />
-              </Link>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <>
-          {header}
-          <div id={boardId} className="@container/board px-3 pb-4 sm:px-4">
-            <div className="@[40rem]/board:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] @[40rem]/board:items-start grid gap-3">
-              <div className="flex min-w-0 flex-col gap-3">
-                {board}
-                <Movers
+              <div className="@[40rem]/board:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] @[40rem]/board:items-start grid gap-3">
+                <div className="flex min-w-0 flex-col gap-3">
+                  {board}
+                  <Movers
+                    rows={rows}
+                    choices={choices.filter(isOpen)}
+                    onBet={onBet}
+                  />
+                </div>
+                {/* Remounted once the full field loads, so the switch from the
+                  schedule's leaders doesn't flash every price as a move. */}
+                <TimingTower
+                  key={loaded ? 'loaded' : 'seed'}
                   rows={rows}
-                  choices={choices.filter(isOpen)}
-                  onBet={bet.open}
+                  columns={columns}
+                  loading={!loaded && !markets.error}
+                  onBet={onBet}
                 />
               </div>
-              {/* Remounted once the full field loads, so the switch from the
-                  schedule's leaders doesn't flash every price as a move. */}
-              <TimingTower
-                key={loaded ? 'loaded' : 'seed'}
-                rows={rows}
-                columns={columns}
-                loading={!loaded && !markets.error}
-                onBet={bet.open}
-              />
             </div>
-          </div>
-        </>
-      )}
+          </>
+        )}
+      </div>
       {host && (
         // Keyed by session, so switching to one with props opens them. On
         // the front page they start closed and, as on every game card, warm

@@ -7,7 +7,10 @@ import { SportsOgMarket, sportsOgImageAlt } from 'common/sports-og'
 import { CURATED_SPORTS } from 'common/sports-schedule'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
 import { SportsPageTabs } from 'web/components/sports/sports-page-tabs'
-import { sportsRedirect } from 'web/components/sports/sports-navigation'
+import {
+  liveByLeague,
+  sportsRedirect,
+} from 'web/components/sports/sports-navigation'
 import {
   NoGames,
   SportMarkets,
@@ -158,6 +161,7 @@ export default function SportsPage({
         isSportsBdlEnabled() ? schedule?.availableLeagues ?? [] : undefined
       }
       hideLeague={esportsOff ? isEsportsLeague : undefined}
+      leagueLiveCounts={liveByLeague(games, weekends)}
       upcoming={schedule?.upcoming}
       actions={isSportsBdlEnabled() ? undefined : topic.follow}
       notice={topic.notice}

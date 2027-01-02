@@ -4,6 +4,34 @@ import { InformationCircleIcon } from '@heroicons/react/outline'
 import { Popover, PopoverButton, PopoverPanel } from '@headlessui/react'
 import { scoreAge, scoreAgeLabel } from 'common/sports-score-freshness'
 
+function useScoreAge(updatedTime?: number | null) {
+  const [now, setNow] = useState<number>()
+  useEffect(() => {
+    // A new observation can cross a minute boundary between timer ticks.
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 15_000)
+    return () => clearInterval(timer)
+  }, [updatedTime])
+  const age = now === undefined ? null : scoreAge(updatedTime, now)
+  const label =
+    now === undefined ? 'Scores are delayed' : scoreAgeLabel(updatedTime, now)
+  return { age, label, now }
+}
+
+/** A preview is already a button, so its score age is plain text. */
+export function ScoreAge({ updatedTime }: { updatedTime?: number | null }) {
+  const { age, label, now } = useScoreAge(updatedTime)
+  if (now === undefined) return null
+  return (
+    <span className="whitespace-nowrap text-[11px] font-normal">
+      <span aria-hidden>
+        {age ? `Updated ${age} ago` : 'Update time unknown'}
+      </span>
+      <span className="sr-only">{label}</span>
+    </span>
+  )
+}
+
 /**
  * How old a live score is, as "5m ago" with an (i) that explains the delay.
  * Without a provider time it's the (i) alone. Portalled disclosure works with
@@ -16,15 +44,7 @@ export function ScoreFreshness({
   updatedTime?: number | null
   className?: string
 }) {
-  const [now, setNow] = useState<number>()
-  useEffect(() => {
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 15_000)
-    return () => clearInterval(timer)
-  }, [])
-  const age = now === undefined ? null : scoreAge(updatedTime, now)
-  const label =
-    now === undefined ? 'Scores are delayed' : scoreAgeLabel(updatedTime, now)
+  const { age, label, now } = useScoreAge(updatedTime)
   return (
     <Popover
       className={clsx(

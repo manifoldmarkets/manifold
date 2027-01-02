@@ -23,7 +23,10 @@ import {
   nativeSetStreak,
   nativeSignOut,
 } from 'web/lib/native/native-messages'
-import { clearLocalStoragePreservingNativeInfo } from 'web/lib/native/is-native'
+import {
+  clearLocalStoragePreservingNativeInfo,
+  getIsNative,
+} from 'web/lib/native/is-native'
 import { isShellPage } from 'web/lib/native/native-message-source'
 import { streakBonusPerDay } from 'common/native-message'
 import { safeLocalStorage } from 'web/lib/util/local'
@@ -45,6 +48,7 @@ import toast from 'react-hot-toast'
 import { ensureDeviceToken } from 'web/lib/util/device-token'
 import { Row } from './layout/row'
 import { TokenNumber } from './widgets/token-number'
+import { forgetAccountData } from './reset-on-account-change'
 import { updateSupabaseAuth } from 'web/lib/supabase/db'
 import { setLocalOnlyUserId } from 'common/util/api'
 
@@ -288,10 +292,20 @@ export function AuthProvider(props: {
       async (fbUser) => {
         if (auth.currentUser?.uid !== fbUser?.uid) return
         if (!fbUser || fbUser.uid !== committedUserId.current) {
+          const leftUid = committedUserId.current
           committedUserId.current = undefined
           updateSupabaseAuth(undefined)
           setLoadedSession(undefined)
+          // Not on the first sign-in: nothing was read for anyone else yet.
+          const previousUid = session.current?.uid
+          if (previousUid && previousUid !== fbUser?.uid) forgetAccountData()
           if (fbUser) {
+            // Signing out clears this below, but the app hands over one account
+            // straight after another. In a browser that's a sign-out and a
+            // sign-in this tab slept through: what's saved is the new account's
+            // by now.
+            if (leftUid && getIsNative())
+              clearLocalStoragePreservingNativeInfo()
             // Check queued updates too. React may not have rendered the
             // previous account yet, and requests already use the new token.
             setUserState((prev) => (prev?.id === fbUser.uid ? prev : undefined))

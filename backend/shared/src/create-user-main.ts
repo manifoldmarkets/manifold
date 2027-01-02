@@ -31,7 +31,7 @@ import {
 
 import { ValidatedAPIParams } from 'common/api/schema'
 import { APIError } from 'common/api/utils'
-import { SIGNUP_BONUS_DESCRIPTION, STARTING_BALANCE } from 'common/economy'
+import { SIGNUP_BONUS_DESCRIPTION, getStartingBalance } from 'common/economy'
 import { onCreateUser } from 'shared/helpers/on-create-user'
 import { insert } from 'shared/supabase/utils'
 import { runTxnFromBank } from 'shared/txn/run-txn'
@@ -119,6 +119,12 @@ export const createUserMain = async (
     if (sameNameUser)
       throw new APIError(403, 'Username already taken', { username })
 
+    // users.created_time defaults to now(), which is stable for the transaction.
+    // Use the same instant even if signup spans the starter trophy cutover.
+    const { signupTime } = await tx.one<{ signupTime: number }>(
+      'select floor(extract(epoch from now()) * 1000)::float8 as "signupTime"'
+    )
+    const grant = getStartingBalance(signupTime)
     const userData = {
       id: userId,
       avatarUrl,
@@ -126,7 +132,7 @@ export const createUserMain = async (
       shouldShowWelcome: true,
       creatorTraders: { daily: 0, weekly: 0, monthly: 0, allTime: 0 },
       // Paid in full below, so identity verification never pays a top-up.
-      signupBonusPaid: STARTING_BALANCE,
+      signupBonusPaid: grant,
     }
 
     const privateUser: PrivateUser = {
@@ -158,7 +164,7 @@ export const createUserMain = async (
       fromType: 'BANK',
       toId: userId,
       toType: 'USER',
-      amount: STARTING_BALANCE,
+      amount: grant,
       token: 'M$',
       category: 'SIGNUP_BONUS',
       description: SIGNUP_BONUS_DESCRIPTION,

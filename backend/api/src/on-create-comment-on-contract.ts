@@ -82,6 +82,9 @@ const getReplyInfo = async (
 ) => {
   if (comment.answerOutcome && contract.outcomeType === 'MULTIPLE_CHOICE') {
     const answer = await getAnswer(pg, comment.answerOutcome)
+    // Without an answer to match, every comment that replies to none would count
+    // as part of this thread, and all their authors would be notified.
+    if (!answer) return null
     const comments = await pg.manyOrNone<{
       user_id: string
       data: ContractComment // Need data for context
@@ -90,12 +93,12 @@ const getReplyInfo = async (
       from contract_comments
       where contract_id = $1 and coalesce(data->>'answerOutcome', '') = $2
       order by created_time asc`,
-      [contract.id, answer?.id ?? '']
+      [contract.id, answer.id]
     )
     return {
       repliedToAnswer: answer,
       repliedToType: 'answer',
-      repliedUserId: answer?.userId,
+      repliedUserId: answer.userId,
       commentsInSameReplyChain: comments, // Comments replying to the same answer
     } as const
   } else if (comment.replyToCommentId) {

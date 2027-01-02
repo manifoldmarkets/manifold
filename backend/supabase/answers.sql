@@ -48,6 +48,15 @@ drop index if exists answer_text_fts;
 
 create index answer_text_fts on public.answers using gin (text_fts);
 
+drop index if exists answers_pending_subsidy;
+
+create index answers_pending_subsidy on public.answers using btree (contract_id)
+where
+  (
+    subsidy_pool > 0.0000001
+    and resolution is null
+  );
+
 drop index if exists answers_pkey;
 
 create unique index answers_pkey on public.answers using btree (id);

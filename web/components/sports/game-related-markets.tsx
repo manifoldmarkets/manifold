@@ -209,30 +209,30 @@ export function GameLinkedMarkets(props: {
         ref={disclosureRef}
         onPointerEnter={() => setNearby(true)}
         onFocusCapture={() => setNearby(true)}
-        className={clsx(fill && 'flex flex-1 flex-col')}
+        className={clsx('@container/hero', fill && 'flex flex-1 flex-col')}
       >
         <div
           className={clsx(
-            'grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]',
-            fill && 'flex-1 grid-rows-[1fr_auto] lg:grid-rows-1'
+            '@[46rem]/hero:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] grid',
+            fill && '@[46rem]/hero:grid-rows-1 flex-1 grid-rows-[1fr_auto]'
           )}
         >
           {matchup}
           <div
             className={clsx(
-              'border-primary-200 bg-canvas-0/40 flex min-w-0 flex-col border-t px-4 lg:border-l lg:border-t-0 lg:pb-2',
+              'border-primary-200 bg-canvas-0/40 @[46rem]/hero:border-l @[46rem]/hero:border-t-0 @[46rem]/hero:pb-2 flex min-w-0 flex-col border-t px-4',
               heroPropsOpen && 'pb-2'
             )}
           >
             <Row className="min-h-[44px] items-center justify-between gap-2">
-              {/* Below lg the props sit under the scoreboard, so they fold
+              {/* In a narrow card the props sit under the scoreboard, so they fold
                   away like a card's; beside it they are always shown. */}
               <button
                 type="button"
                 aria-expanded={heroPropsOpen}
                 aria-controls={heroPropsId}
                 onClick={() => setHeroPropsOpen((value) => !value)}
-                className="text-ink-600 focus-visible:ring-primary-500 -mx-1 flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded px-1 text-left text-xs font-semibold focus-visible:ring-2 lg:hidden"
+                className="text-ink-600 focus-visible:ring-primary-500 @[46rem]/hero:hidden -mx-1 flex min-h-[44px] min-w-0 flex-1 items-center gap-2 rounded px-1 text-left text-xs font-semibold focus-visible:ring-2"
               >
                 <ChevronDownIcon
                   className={clsx(
@@ -245,18 +245,20 @@ export function GameLinkedMarkets(props: {
                   {ids.length}
                 </span>
               </button>
-              <h3 className="text-ink-600 hidden text-xs font-semibold lg:block">
+              <h3 className="text-ink-600 @[46rem]/hero:block hidden text-xs font-semibold">
                 Props & more
               </h3>
-              <div className={clsx(!heroPropsOpen && 'max-lg:hidden')}>
+              <div
+                className={clsx(!heroPropsOpen && '@[46rem]/hero:block hidden')}
+              >
                 {addMarket}
               </div>
             </Row>
             <div
               id={heroPropsId}
               className={clsx(
-                'flex flex-1 flex-col',
-                !heroPropsOpen && 'max-lg:hidden'
+                'flex-1 flex-col',
+                heroPropsOpen ? 'flex' : '@[46rem]/hero:flex hidden'
               )}
             >
               <div aria-busy={loadingPreview}>
@@ -308,11 +310,11 @@ export function GameLinkedMarkets(props: {
             aria-busy={loadingPreview || loadingRest}
             className={clsx(
               'border-primary-200 bg-canvas-50 border-t px-4 pb-2',
-              !heroPropsOpen && 'max-lg:hidden'
+              expanded && !heroPropsOpen && '@[46rem]/hero:block hidden'
             )}
           >
             {expanded && (
-              <div className="grid gap-x-6 lg:grid-cols-2">
+              <div className="@[46rem]/hero:grid-cols-2 grid gap-x-6">
                 {moreMarkets?.map((c) => (
                   <div
                     key={c.id}
@@ -566,14 +568,16 @@ export function RelatedMarketRow(props: {
       />
     ) : null
 
+  const singleBetButton = !closed && isMulti && !status
   const question = (
     <Link
       href={contractPath(contract)}
-      className="text-ink-800 hover:text-primary-700 block text-sm leading-snug"
+      className="text-ink-800 hover:text-primary-700 block text-sm leading-snug [overflow-wrap:anywhere]"
     >
       {official && (
         <>
-          <SportsMarketBadge market={contract} />{' '}
+          <SportsMarketBadge market={contract} />
+          {'\u00a0'}
         </>
       )}
       {removeEmojis(
@@ -656,7 +660,16 @@ export function RelatedMarketRow(props: {
           </div>
         </>
       ) : (
-        <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+        <div
+          className={clsx(
+            'flex gap-1.5 sm:gap-3',
+            // A single Bet button fits beside the question even on a phone.
+            // The price and paired actions need the full width below it.
+            singleBetButton
+              ? 'items-start'
+              : 'flex-col sm:flex-row sm:items-start'
+          )}
+        >
           <Row className="min-w-0 flex-1 items-start gap-2">
             {prefix}
             <div className="min-w-0 flex-1">
@@ -664,7 +677,11 @@ export function RelatedMarketRow(props: {
               <div className="mt-1.5">{metadata}</div>
             </div>
           </Row>
-          <div className="self-end sm:self-auto">{actions}</div>
+          <div
+            className={singleBetButton ? undefined : 'self-end sm:self-auto'}
+          >
+            {actions}
+          </div>
         </div>
       )}
       {answers.length > 0 && (
@@ -675,8 +692,12 @@ export function RelatedMarketRow(props: {
           )}
         >
           {answers.map((a) => (
-            <span key={a.id} className="text-ink-500 text-xs">
-              <span className={clsx('text-ink-700')}>{a.text}</span>{' '}
+            <span
+              key={a.id}
+              className="text-ink-500 text-xs [overflow-wrap:anywhere]"
+            >
+              <span className="text-ink-700">{a.text}</span>
+              {'\u00a0'}
               <span className="font-semibold tabular-nums">
                 {formatSportsPrice(a.prob)}
               </span>

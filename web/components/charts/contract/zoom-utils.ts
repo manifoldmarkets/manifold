@@ -44,10 +44,14 @@ export async function getPointsBetween(
   min: number,
   max: number
 ) {
+  // The same params in the same order as the page build (getContractParams), so
+  // that a request for the whole history has the same URL. The CDN can then
+  // answer it from the page build's, and a slow query is not run twice.
   const points = await getBetPointsBetween(contract, {
+    filterRedemptions: true,
+    includeZeroShareRedemptions: false,
     beforeTime: max,
     afterTime: min,
-    filterRedemptions: true,
   })
 
   const compressed = maxMinBin(points, 500)
@@ -71,20 +75,25 @@ export const useDataZoomFetcher = <T>(props: {
     debounce(async (min: number, max: number) => {
       if (min && max) {
         setLoading(true)
-        const zoomedPoints = await getPointsBetween(contract, min, max)
-        const pointsAfterMax = data.filter((p) => p.x >= max)
-        const pointsBeforeMin = data.filter((p) => p.x <= min)
-        const latestPointBeforeMin = maxBy(pointsBeforeMin, 'x')
-        const earliestPointAfterMax = minBy(pointsAfterMax, 'x')
-        setData(
-          buildArray(
-            zoomedPoints.length > 0
-              ? (zoomedPoints as HistoryPoint<T>[])
-              : [latestPointBeforeMin, earliestPointAfterMax]
-          ).sort((a, b) => a.x - b.x)
-        )
-
-        setLoading(false)
+        try {
+          const zoomedPoints = await getPointsBetween(contract, min, max)
+          const pointsAfterMax = data.filter((p) => p.x >= max)
+          const pointsBeforeMin = data.filter((p) => p.x <= min)
+          const latestPointBeforeMin = maxBy(pointsBeforeMin, 'x')
+          const earliestPointAfterMax = minBy(pointsAfterMax, 'x')
+          setData(
+            buildArray(
+              zoomedPoints.length > 0
+                ? (zoomedPoints as HistoryPoint<T>[])
+                : [latestPointBeforeMin, earliestPointAfterMax]
+            ).sort((a, b) => a.x - b.x)
+          )
+        } catch (error) {
+          // Keep the points the chart already has.
+          console.error('Error fetching chart points:', contractId, error)
+        } finally {
+          setLoading(false)
+        }
       } else {
         setData(props.points)
       }

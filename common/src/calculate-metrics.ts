@@ -624,18 +624,24 @@ export const calculateMetricsFromProbabilityChanges = (
     if (!contract) return metric
 
     let newProb: number
+    let cancelled = contract.resolution === 'CANCEL'
     if (isMultiCpmm(contract) && metric.answerId) {
       const answer = contract.answers.find((a) => a.id === metric.answerId)
       if (!answer) return metric
       newProb = answer.prob
+      cancelled = cancelled || answer.resolution === 'CANCEL'
     } else if (contract.mechanism === 'cpmm-1') {
       newProb = contract.prob
     } else {
       return metric
     }
 
-    // Calculate new metrics based on probability change
-    const updatedMetric = calculateProfitMetricsAtProbOrCancel(newProb, metric)
+    // Calculate new metrics based on probability change. A cancelled market or
+    // answer keeps its last probability, but its bets were refunded: no profit.
+    const updatedMetric = calculateProfitMetricsAtProbOrCancel(
+      cancelled ? 'CANCEL' : newProb,
+      metric
+    )
 
     // Calculate period profit changes (from calculatePeriodProfit logic)
     const calculatePeriodChange = (period: 'day' | 'week' | 'month') => {

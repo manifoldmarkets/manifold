@@ -16,8 +16,10 @@ import {
   formatSweepies,
   SWEEPIES_MONIKER,
 } from 'common/util/format'
+import { escapeHtmlAttribute } from 'common/util/html'
 import { formatNumericProbability } from 'common/pseudo-numeric'
 import { inferPriceDecimals } from 'common/perps/format'
+import { emailAddress } from './helpers/email-address'
 import { sendTemplateEmail, sendTextEmail } from './send-email'
 import { contractUrl, getPrivateUser, getUser, log } from 'shared/utils'
 import { getContractOGProps } from 'common/contract-seo'
@@ -25,7 +27,7 @@ import {
   notification_reason_types,
   NotificationReason,
 } from 'common/notification'
-import { chunk, Dictionary } from 'lodash'
+import { chunk, Dictionary, mapValues } from 'lodash'
 import { getEmailNotificationDestinations } from 'shared/unsubscribe-links'
 import { buildOgUrl } from 'common/util/og'
 import { removeUndefinedProps } from 'common/util/object'
@@ -266,11 +268,26 @@ export const sendBulkEmails = async (
     data.append('subject', subject)
     data.append('template', template)
     chunk.forEach(([recipientEmail, details]) => {
-      data.append('to', `${details.name} <${recipientEmail}>`)
+      data.append('to', emailAddress(details.name, recipientEmail))
     })
     data.append(
       'recipient-variables',
-      JSON.stringify(Object.fromEntries(chunk))
+      JSON.stringify(
+        Object.fromEntries(
+          chunk.map(([email, details]) => [
+            email,
+            // The templates put these straight into their HTML, and names,
+            // comments, titles and answers can hold anything.
+            mapValues(details, (value, key) =>
+              // We build this one ourselves, and unsubscribing would break if
+              // Mailgun escaped it too.
+              key === 'unsubscribeUrl'
+                ? value
+                : escapeHtmlAttribute(String(value))
+            ),
+          ])
+        )
+      )
     )
 
     try {
@@ -515,7 +532,7 @@ export const sendNewAnswerEmail = async (
   const marketUrl = `https://${DOMAIN}/${creatorUsername}/${slug}`
 
   const subject = `New answer on ${question}`
-  const from = `${name} <info@manifold.markets>`
+  const from = emailAddress(name, 'info@manifold.markets')
 
   return await sendTemplateEmail(
     privateUser.email,
@@ -712,7 +729,10 @@ export const sendNewPrivateMarketEmail = async (
       groupName,
     },
     {
-      from: `${creatorName} on Manifold <no-reply@manifold.markets>`,
+      from: emailAddress(
+        `${creatorName} on Manifold`,
+        'no-reply@manifold.markets'
+      ),
     }
   )
 }

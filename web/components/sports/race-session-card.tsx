@@ -1,4 +1,4 @@
-import { ChevronRightIcon, HeartIcon, UsersIcon } from '@heroicons/react/solid'
+import { ChevronRightIcon, HeartIcon } from '@heroicons/react/solid'
 import { HeartIcon as OutlineHeartIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import Link from 'next/link'
@@ -21,6 +21,8 @@ import {
   RelatedHost,
 } from 'web/components/sports/game-related-markets'
 import {
+  CARD_WHEN,
+  FixtureActivity,
   LIST_ROW,
   ListPropsToggle,
   ListPropsTray,
@@ -128,6 +130,20 @@ export function RaceSessionCard(props: {
   const top = topRaceMarket(session)
   const host = relatedHost(event)
   const bet = useDriverBet(`sports f1 ${variant}`)
+  // A finished session can reach Results while only its podium has settled.
+  // Never offer the other market there, even if it still has prices.
+  const betFor = (market: RaceMarketRef) => {
+    if (
+      market.isResolved ||
+      event.status === 'finished' ||
+      !(event.closeTime > Date.now())
+    )
+      return undefined
+    return (answerId: string) => {
+      // The schedule can still be on screen when the session closes.
+      if (event.closeTime > Date.now()) bet.open(market.id, answerId)
+    }
+  }
   const title = sessionTitle(event)
   const like =
     likeFor && top
@@ -157,7 +173,7 @@ export function RaceSessionCard(props: {
             key={l.answerId}
             market={main}
             leader={l}
-            onBet={bet.open}
+            onBet={betFor(main)}
           />
         ))}
       </div>
@@ -166,7 +182,7 @@ export function RaceSessionCard(props: {
           key={m.id}
           market={m}
           leaders={m.leaders.slice(0, RACE_CARD_LEADERS)}
-          onBet={bet.open}
+          onBet={betFor(m)}
         />
       ))}
     </>
@@ -219,7 +235,7 @@ export function RaceSessionCard(props: {
                       key={l.answerId}
                       market={main}
                       leader={l}
-                      onBet={bet.open}
+                      onBet={betFor(main)}
                     />
                   ))}
                 </div>
@@ -228,7 +244,7 @@ export function RaceSessionCard(props: {
                     key={m.id}
                     market={m}
                     leaders={m.leaders.slice(0, RACE_CARD_LEADERS)}
-                    onBet={bet.open}
+                    onBet={betFor(m)}
                   />
                 ))}
               </div>
@@ -303,10 +319,12 @@ export function RaceSessionCard(props: {
       className="@container/tile bg-canvas-0 border-ink-200 hover:border-primary-300 flex min-w-0 scroll-mt-32 flex-col overflow-hidden rounded-xl border transition-colors"
     >
       <Row className="min-h-[2.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-          <SessionWhen event={event} />
-          {league}
-          {main && <SportsMarketBadge market={main} />}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+          <SessionWhen event={event} className={CARD_WHEN} />
+          <span className="inline-flex items-center gap-1">
+            {league}
+            {main && <SportsMarketBadge market={main} />}
+          </span>
         </div>
         <SessionControls
           volume={event.volume}
@@ -342,6 +360,8 @@ export function SessionControls(props: {
   market: RaceMarketRef | undefined
   title: string
   like?: MarketLike
+  /** Expand to the featured header for the selected session only. */
+  featured?: boolean
 }) {
   const { volume, traders, market, title, like } = props
   return (
@@ -350,28 +370,25 @@ export function SessionControls(props: {
       aria-label="Session activity and actions"
       className="flex shrink-0 items-center gap-1"
     >
-      <span
-        className={clsx(CONTROL_CLASS, 'border-transparent')}
-        title={`Ṁ${shortFormatNumber(volume)} traded`}
-      >
-        Ṁ{shortFormatNumber(volume)}
-        <span className="sr-only">traded</span>
-      </span>
-      <span
-        className={clsx(CONTROL_CLASS, 'border-transparent')}
-        title={`${traders} traders`}
-      >
-        <UsersIcon className="h-4 w-4" aria-hidden />
-        {shortFormatNumber(traders)}
-        <span className="sr-only">traders</span>
-      </span>
-      {like && <LikeButton like={like} title={title} />}
+      <FixtureActivity
+        volume={volume}
+        traders={traders}
+        featured={!!props.featured}
+      />
+      {like && (
+        <LikeButton like={like} title={title} className="relative z-[1]" />
+      )}
       {market && (
         <Link
           href={marketPath(market)}
           aria-label={`Open ${title}`}
           title="Market page"
-          className={clsx(CONTROL_CLASS, ACTION_CLASS, 'w-8 !px-0')}
+          className={clsx(
+            CONTROL_CLASS,
+            ACTION_CLASS,
+            'w-8 !px-0',
+            props.featured && 'after:absolute after:inset-0'
+          )}
         >
           <ChevronRightIcon className="h-4 w-4" aria-hidden />
         </Link>
@@ -447,13 +464,15 @@ function SessionWhen(props: {
         'flex min-w-0',
         stacked
           ? 'flex-col items-start leading-tight'
-          : 'flex-row items-baseline gap-2',
+          : 'items-baseline gap-x-2',
         className
       )}
     >
       {primary}
       {secondary && (
-        <div className="text-ink-500 text-xs tabular-nums">{secondary}</div>
+        <div className="text-ink-500 whitespace-nowrap text-xs tabular-nums">
+          {secondary}
+        </div>
       )}
     </div>
   )
@@ -466,14 +485,14 @@ function SessionWhen(props: {
 function DriverLine(props: {
   market: RaceMarketRef
   leader: RaceMarketRef['leaders'][number]
-  onBet: OnBet
+  onBet?: (answerId: string) => void
 }) {
   const { market, leader, onBet } = props
   const pct = Math.round(leader.prob * 100)
   // "Other" is nobody in particular: no team colour, no code.
   const color = leader.other ? null : leader.color
   return (
-    <Row className="min-w-0 items-center gap-2">
+    <Row className="relative min-w-0 items-center gap-2">
       <span
         aria-hidden
         className={clsx(
@@ -499,7 +518,7 @@ function DriverLine(props: {
         <span className="sm:hidden">{leader.shortName ?? leader.name}</span>
         <span className="hidden sm:inline">{leader.name}</span>
       </span>
-      {market.isResolved ? (
+      {!onBet ? (
         <span className="text-ink-500 w-16 text-right text-xs tabular-nums sm:w-20">
           {leader.won ? (
             <span className="font-semibold text-teal-700">✓ Won</span>
@@ -509,8 +528,9 @@ function DriverLine(props: {
         </span>
       ) : (
         <PriceChip
+          stretch
           prob={leader.prob}
-          onClick={() => onBet(market.id, leader.answerId)}
+          onClick={() => onBet(leader.answerId)}
           label={`Bet on ${leader.name}, ${market.label.toLowerCase()}`}
         />
       )}
@@ -525,12 +545,12 @@ function DriverLine(props: {
 function DriverCell(props: {
   market: RaceMarketRef
   leader: RaceMarketRef['leaders'][number]
-  onBet: OnBet
+  onBet?: (answerId: string) => void
 }) {
   const { market, leader, onBet } = props
   const color = leader.other ? null : leader.color
   return (
-    <div className="@container/cell flex min-w-0 items-center gap-2">
+    <div className="@container/cell relative flex min-w-0 items-center gap-2">
       <span
         aria-hidden
         className={clsx(
@@ -557,7 +577,7 @@ function DriverCell(props: {
       >
         {leader.shortName ?? leader.name}
       </span>
-      {market.isResolved ? (
+      {!onBet ? (
         <span className="text-ink-500 ml-auto w-12 shrink-0 text-right text-xs tabular-nums">
           {leader.won ? (
             <span className="font-semibold text-teal-700">✓ Won</span>
@@ -567,10 +587,11 @@ function DriverCell(props: {
         </span>
       ) : (
         <PriceChip
+          stretch
           prob={leader.prob}
           size="sm"
           className="ml-auto"
-          onClick={() => onBet(market.id, leader.answerId)}
+          onClick={() => onBet(leader.answerId)}
           label={`Bet on ${leader.name}, ${market.label.toLowerCase()}`}
         />
       )}
@@ -585,7 +606,7 @@ function DriverCell(props: {
 function MarketLine(props: {
   market: RaceMarketRef
   leaders: RaceMarketRef['leaders']
-  onBet: OnBet
+  onBet?: (answerId: string) => void
 }) {
   const { market, leaders, onBet } = props
   return (
@@ -602,12 +623,12 @@ function MarketLine(props: {
           <button
             key={l.answerId}
             type="button"
-            disabled={market.isResolved}
-            onClick={() => onBet(market.id, l.answerId)}
+            disabled={!onBet}
+            onClick={() => onBet?.(l.answerId)}
             aria-label={
               l.won
                 ? `${l.name}: won`
-                : `Bet on ${
+                : `${onBet ? 'Bet on ' : ''}${
                     l.name
                   }, ${market.label.toLowerCase()} (${Math.round(
                     l.prob * 100
