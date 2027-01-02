@@ -80,7 +80,7 @@ describe('a bearer token that fails verification', () => {
       message: 'Error validating token.',
     })
 
-    expect(verifyIdToken).toHaveBeenCalledWith(token)
+    expect(verifyIdToken.mock.calls[0][0]).toBe(token)
     const out = lines.join('\n')
     expect(out).not.toContain(token)
     // No part of it either: header, payload or signature.
