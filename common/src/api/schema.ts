@@ -41,6 +41,7 @@ import {
   MAX_COMMENT_LENGTH,
   PostComment,
   type ContractComment,
+  type ContractCommentTree,
 } from 'common/comment'
 import {
   AIGeneratedMarket,
@@ -2063,6 +2064,20 @@ export const API = (_apiTypeCheck = {
       replyComments: ContractComment[]
       parentComments: ContractComment[]
     },
+  },
+  'comment-trees': {
+    method: 'GET',
+    visibility: 'public',
+    authed: false,
+    props: z
+      .object({
+        contractId: z.string(),
+        limit: z.coerce.number().gte(0).lte(100).default(10),
+        page: z.coerce.number().gte(0).default(0),
+      })
+      .strict(),
+    cache: DEFAULT_CACHE_STRATEGY,
+    returns: [] as ContractCommentTree[],
   },
   'comment-thread': {
     method: 'GET',

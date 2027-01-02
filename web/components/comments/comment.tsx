@@ -26,7 +26,7 @@ import { ReplyToggle } from './reply-toggle'
 export type ReplyToUserInfo = { id: string; username: string }
 
 export const roundThreadColor = 'border-ink-100 dark:border-ink-300'
-const straightThreadColor = 'bg-ink-100 dark:bg-ink-300'
+export const straightThreadColor = 'bg-ink-100 dark:bg-ink-300'
 
 export const FeedComment = memo(function FeedComment(props: {
   playContract: Contract
@@ -39,7 +39,8 @@ export const FeedComment = memo(function FeedComment(props: {
   inTimeline?: boolean
   isParent?: boolean
   bets?: Bet[]
-  lastInReplyChain?: boolean
+  // Draws the line down to this reply's own replies.
+  hasShownReplies?: boolean
   isPinned?: boolean
   showParentLine?: boolean
   blockedUserIds?: string[]
@@ -54,7 +55,7 @@ export const FeedComment = memo(function FeedComment(props: {
     inTimeline,
     isParent,
     bets,
-    lastInReplyChain,
+    hasShownReplies,
     isPinned,
     showParentLine,
     blockedUserIds,
@@ -154,14 +155,21 @@ export const FeedComment = memo(function FeedComment(props: {
           </UserHovercard>
 
           {/* Outer vertical reply line*/}
-          {(showParentLine || !isParent) && (
+          {isParent && showParentLine && (
             <div
               className={clsx(
                 straightThreadColor,
-                'absolute bottom-0 left-4 w-0.5',
-                isParent ? 'top-0' : '-top-1',
-                !isBetParent && 'group-last:hidden',
-                lastInReplyChain && 'hidden'
+                'absolute bottom-0 left-4 top-0 w-0.5'
+              )}
+            />
+          )}
+
+          {/* Line to this reply's replies */}
+          {!isParent && hasShownReplies && (
+            <div
+              className={clsx(
+                straightThreadColor,
+                'absolute bottom-0 left-11 top-5 w-0.5'
               )}
             />
           )}
@@ -233,14 +241,14 @@ export const FeedComment = memo(function FeedComment(props: {
                     )}
                   />
                   {/* Outer vertical bet reply line */}
-                  <div
-                    className={clsx(
-                      straightThreadColor,
-                      'absolute bottom-0 left-4 w-0.5 group-last:hidden ',
-                      isParent ? 'top-0' : '-top-1',
-                      lastInReplyChain ? 'hidden' : ''
-                    )}
-                  />
+                  {isParent && (
+                    <div
+                      className={clsx(
+                        straightThreadColor,
+                        'absolute bottom-0 left-4 top-0 w-0.5'
+                      )}
+                    />
+                  )}
                   <FeedReplyBet
                     className={'bg-canvas-50'}
                     avatarSize={'2xs'}

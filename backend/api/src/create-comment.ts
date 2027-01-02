@@ -27,7 +27,10 @@ import { broadcastNewComment } from 'shared/websockets/helpers'
 import { APIError, type APIHandler, AuthedUser } from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 import { onCreateCommentOnContract } from './on-create-comment-on-contract'
-import { linkCommentToOpenDiscussion } from 'shared/social-discussion'
+import {
+  linkCommentToOpenDiscussion,
+  marketReplyTarget,
+} from 'shared/social-discussion'
 
 // TODO: generate ids in supabase instead
 export const newCommentId = () => Math.random().toString(36).substring(2, 15)
@@ -138,21 +141,30 @@ export const createCommentOnContractInternal = async (
 
   const now = Date.now()
 
+  // A reply to a reply is stored under its thread's top-level comment, and
+  // names the reply it answers.
+  let threadRootId: string | undefined
+  let parentReplyId: string | undefined
   if (replyToCommentId) {
-    const repliedComment = await db.oneOrNone<{
-      comment_id: string
-      reply_to_comment_id: string | null
-    }>(
-      `select comment_id, data->>'replyToCommentId' as reply_to_comment_id
-       from contract_comments
-       where comment_id = $1 and contract_id = $2`,
-      [replyToCommentId, contractId]
-    )
+    const findComment = (commentId: string) =>
+      db.oneOrNone<{ reply_to_comment_id: string | null }>(
+        `select data->>'replyToCommentId' as reply_to_comment_id
+         from contract_comments
+         where comment_id = $1 and contract_id = $2`,
+        [commentId, contractId]
+      )
+    const repliedComment = await findComment(replyToCommentId)
     if (!repliedComment) {
       throw new APIError(404, 'Comment to reply to not found')
     }
+    threadRootId = replyToCommentId
     if (repliedComment.reply_to_comment_id) {
-      throw new APIError(400, 'Can only reply to top-level comments')
+      threadRootId = await marketReplyTarget(db, contractId, replyToCommentId)
+      const root = await findComment(threadRootId)
+      if (!root || root.reply_to_comment_id) {
+        throw new APIError(400, 'The thread of that comment is incomplete')
+      }
+      parentReplyId = replyToCommentId
     }
   }
 
@@ -186,7 +198,8 @@ export const createCommentOnContractInternal = async (
     contractId: contractId,
     contractSlug: contract.slug,
     contractQuestion: contract.question,
-    replyToCommentId: replyToCommentId,
+    replyToCommentId: threadRootId,
+    parentReplyId,
     answerOutcome: replyToAnswerId,
     visibility: contract.visibility,
 

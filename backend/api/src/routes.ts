@@ -131,6 +131,7 @@ import { getCashouts } from './get-cashouts'
 import {
   getCommentThread,
   getContractCommentThreads,
+  getContractCommentTrees,
 } from './get-comment-threads'
 import { getComments, getUserComments } from './get-comments'
 import { getContract } from './get-contract'
@@ -410,6 +411,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   comment: createComment,
   'comment-threads': getContractCommentThreads,
   'comment-thread': getCommentThread,
+  'comment-trees': getContractCommentTrees,
   'hide-comment': hideComment,
   'edit-comment': editComment,
   'leave-review': leaveReview,

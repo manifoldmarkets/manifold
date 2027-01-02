@@ -40,21 +40,30 @@ export const createPostComment: APIHandler<'create-post-comment'> =
     const post = await getPost(pg, postId)
     if (!post) throw new APIError(404, 'Post not found')
 
+    // A reply to a reply is stored under its thread's top-level comment, and
+    // names the reply it answers.
+    let threadRootId: string | undefined
+    let parentReplyId: string | undefined
     if (replyToCommentId) {
-      const repliedComment = await pg.oneOrNone<{
-        comment_id: string
-        reply_to_comment_id: string | null
-      }>(
-        `select comment_id, data->>'replyToCommentId' as reply_to_comment_id
-         from old_post_comments
-         where comment_id = $1 and post_id = $2`,
-        [replyToCommentId, postId]
-      )
+      const findComment = (commentId: string) =>
+        pg.oneOrNone<{ reply_to_comment_id: string | null }>(
+          `select data->>'replyToCommentId' as reply_to_comment_id
+           from old_post_comments
+           where comment_id = $1 and post_id = $2`,
+          [commentId, postId]
+        )
+      const repliedComment = await findComment(replyToCommentId)
       if (!repliedComment) {
         throw new APIError(404, 'Comment to reply to not found')
       }
+      threadRootId = replyToCommentId
       if (repliedComment.reply_to_comment_id) {
-        throw new APIError(400, 'Can only reply to top-level comments')
+        threadRootId = repliedComment.reply_to_comment_id
+        const root = await findComment(threadRootId)
+        if (!root || root.reply_to_comment_id) {
+          throw new APIError(400, 'The thread of that comment is incomplete')
+        }
+        parentReplyId = replyToCommentId
       }
     }
 
@@ -79,7 +88,8 @@ export const createPostComment: APIHandler<'create-post-comment'> =
       userName: creator.name,
       userUsername: creator.username,
       userAvatarUrl: creator.avatarUrl,
-      replyToCommentId,
+      replyToCommentId: threadRootId,
+      parentReplyId,
       visibility: post.visibility,
       postId: post.id,
       commentType: 'post',
@@ -110,11 +120,12 @@ export const createPostComment: APIHandler<'create-post-comment'> =
           // Handle notifications
           try {
             let repliedUserId: string | undefined = undefined
-            if (comment.replyToCommentId) {
+            const answeredId = comment.parentReplyId ?? comment.replyToCommentId
+            if (answeredId) {
               const repliedCommentData = await pg.oneOrNone<{
                 data: PostComment
               }>(`SELECT data FROM old_post_comments WHERE comment_id = $1`, [
-                comment.replyToCommentId,
+                answeredId,
               ])
               if (repliedCommentData) {
                 repliedUserId = repliedCommentData.data.userId

@@ -2,21 +2,21 @@ import { useEvent } from 'client-common/hooks/use-event'
 import clsx from 'clsx'
 import { Bet } from 'common/bet'
 import { ContractComment } from 'common/comment'
+import { buildReplyTree, countReplies } from 'common/comment-tree'
 import { Contract } from 'common/contract'
 import { uniq } from 'lodash'
 import { useMemo, useState } from 'react'
-import TriangleDownFillIcon from 'web/lib/icons/triangle-down-fill-icon.svg'
-import TriangleFillIcon from 'web/lib/icons/triangle-fill-icon.svg'
-import { Button } from '../buttons/button'
 import { Col } from '../layout/col'
-import { Row } from '../layout/row'
 import {
   FeedComment,
   ParentFeedComment,
   ReplyToUserInfo,
   roundThreadColor,
+  straightThreadColor,
 } from './comment'
 import { ContractCommentInput } from './comment-input'
+import { CommentReplyTree } from './comment-reply-tree'
+import { ReplyToggle } from './reply-toggle'
 
 export function FeedCommentThread(props: {
   playContract: Contract
@@ -24,7 +24,6 @@ export function FeedCommentThread(props: {
   threadComments: ContractComment[]
   parentComment: ContractComment
   trackingLocation: string
-  collapseMiddle?: boolean
   inTimeline?: boolean
   idInUrl?: string
   showReplies?: boolean
@@ -38,7 +37,6 @@ export function FeedCommentThread(props: {
     liveContract,
     threadComments,
     parentComment,
-    collapseMiddle,
     trackingLocation,
     inTimeline,
     idInUrl,
@@ -59,14 +57,26 @@ export function FeedCommentThread(props: {
 
   const onSeeRepliesClick = useEvent(() => setSeeReplies(!seeReplies))
   const clearReply = useEvent(() => setReplyToUserInfo(undefined))
+
+  // Replies whose own replies have been folded away
+  const [collapsedIds, setCollapsedIds] = useState<string[]>([])
+  const isCollapsed = (id: string) => collapsedIds.includes(id)
+  const toggleCollapsed = (id: string) =>
+    setCollapsedIds((ids) =>
+      ids.includes(id) ? ids.filter((i) => i !== id) : [...ids, id]
+    )
+
   const onReplyClick = useEvent((comment: ContractComment) => {
     setSeeReplies(true)
+    setCollapsedIds((ids) => ids.filter((id) => id !== comment.id))
     setReplyToUserInfo({ id: comment.id, username: comment.userUsername })
   })
-  const [collapseToIndex, setCollapseToIndex] = useState<number>(
-    collapseMiddle && threadComments.length > 2
-      ? threadComments.length - 2
-      : Infinity
+
+  const replyTree = buildReplyTree(threadComments)
+  // The reply being answered, if the thread still shows it. Its input goes
+  // under it; otherwise the input goes at the end of the thread.
+  const answeredReply = threadComments.find(
+    (c) => c.id === replyToUserInfo?.id && !c.deleted
   )
 
   // Get thread participant user IDs for mention prioritization (parent author first, then replies)
@@ -77,6 +87,29 @@ export function FeedCommentThread(props: {
         ...threadComments.map((c) => c.userId),
       ]).filter((id) => id !== playContract.creatorId),
     [parentComment.userId, threadComments, playContract.creatorId]
+  )
+
+  const replyInput = replyToUserInfo && (
+    <div className="stop-prop flex">
+      <div
+        className={clsx(
+          roundThreadColor,
+          '-mt-3 ml-4 h-7 w-4 rounded-bl-xl border-b-2 border-l-2'
+        )}
+      />
+      <ContractCommentInput
+        key={replyToUserInfo.id}
+        playContract={playContract}
+        parentCommentId={replyToUserInfo.id}
+        replyToUserInfo={replyToUserInfo}
+        clearReply={clearReply}
+        trackingLocation={trackingLocation}
+        className="w-full min-w-0 grow"
+        commentTypes={['comment']}
+        autoFocus
+        commenterUserIds={threadUserIds}
+      />
+    </div>
   )
 
   return (
@@ -97,67 +130,48 @@ export function FeedCommentThread(props: {
         bets={bets?.filter((bet) => bet.replyToCommentId === parentComment.id)}
         blockedUserIds={blockedUserIds}
       />
-      {seeReplies &&
-        threadComments
-          .slice(0, collapseToIndex)
-          .map((comment, i) => (
-            <FeedComment
-              key={comment.id}
-              playContract={playContract}
-              liveContract={liveContract}
-              comment={comment}
-              highlighted={idInUrl === comment.id}
-              onReplyClick={onReplyClick}
-              trackingLocation={trackingLocation}
-              bets={bets?.filter((bet) => bet.replyToCommentId === comment.id)}
-              lastInReplyChain={i === threadComments.length - 1}
-              blockedUserIds={blockedUserIds}
-            />
-          ))}
-      {seeReplies && threadComments.length > collapseToIndex && (
-        <Row
-          className={'justify-end sm:-mb-2 sm:mt-1'}
-          key={parentComment.id + 'see-replies-feed-button'}
-        >
-          <Button
-            size={'xs'}
-            color={'gray-white'}
-            onClick={() => {
-              setCollapseToIndex(Infinity)
+      {seeReplies && replyTree.length > 0 && (
+        <div className="-mt-3">
+          <CommentReplyTree
+            nodes={replyTree}
+            lineClassName={straightThreadColor}
+            isCollapsed={isCollapsed}
+            renderComment={(node) => {
+              const { comment, children } = node
+              return (
+                <FeedComment
+                  playContract={playContract}
+                  liveContract={liveContract}
+                  comment={comment}
+                  highlighted={idInUrl === comment.id}
+                  onReplyClick={onReplyClick}
+                  trackingLocation={trackingLocation}
+                  bets={bets?.filter(
+                    (bet) => bet.replyToCommentId === comment.id
+                  )}
+                  hasShownReplies={
+                    children.length > 0 && !isCollapsed(comment.id)
+                  }
+                  blockedUserIds={blockedUserIds}
+                >
+                  <ReplyToggle
+                    seeReplies={!isCollapsed(comment.id)}
+                    numComments={countReplies(node)}
+                    onSeeReplyClick={() => toggleCollapsed(comment.id)}
+                  />
+                </FeedComment>
+              )
             }}
-          >
-            <Col>
-              <TriangleFillIcon className={'mr-2 h-2'} />
-              <TriangleDownFillIcon className={'mr-2 h-2'} />
-            </Col>
-            See {threadComments.length - 1} replies
-          </Button>
-        </Row>
+            renderAfterReplies={(comment) =>
+              comment.id === answeredReply?.id && (
+                <div className="pt-3">{replyInput}</div>
+              )
+            }
+          />
+        </div>
       )}
 
-      <div
-        className={clsx('stop-prop flex', replyToUserInfo ? 'block' : 'hidden')}
-      >
-        <div
-          className={clsx(
-            roundThreadColor,
-            '-mt-3 ml-4 h-7 w-4 rounded-bl-xl border-b-2 border-l-2'
-          )}
-        />
-        {replyToUserInfo && (
-          <ContractCommentInput
-            playContract={playContract}
-            parentCommentId={parentComment.id}
-            replyToUserInfo={replyToUserInfo}
-            clearReply={clearReply}
-            trackingLocation={trackingLocation}
-            className="w-full min-w-0 grow"
-            commentTypes={['comment']}
-            autoFocus
-            commenterUserIds={threadUserIds}
-          />
-        )}
-      </div>
+      {!(seeReplies && answeredReply) && replyInput}
     </Col>
   )
 }
