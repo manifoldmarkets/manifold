@@ -72,6 +72,9 @@ beforeAll(async () => {
     'utf8'
   )
   await db.exec(ddl.split('-- Row Level Security')[0])
+  await db.exec(
+    "create table contracts (id text primary key, creator_id text); insert into contracts values ('m', 'owner')"
+  )
   const client = {
     none: async (sql: string, params: unknown[]) => {
       await db.query(sql, params)
