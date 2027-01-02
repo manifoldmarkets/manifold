@@ -503,8 +503,7 @@ function GameCard(props: GameRowProps) {
                       <div
                         key={team.answerId}
                         className={clsx(
-                          'row-span-3 row-start-1 -my-2 grid min-w-0 grid-cols-1 grid-rows-[subgrid] justify-items-center rounded-xl py-2 transition-colors',
-                          '[&:has(button:enabled:active)]:bg-teal-500/20 [&:has(button:enabled:hover)]:bg-teal-500/10 [&:has(button:focus-visible)]:bg-teal-500/10',
+                          'row-span-3 row-start-1 grid min-w-0 grid-cols-1 grid-rows-[subgrid] justify-items-center',
                           index === 0 ? 'col-start-1' : 'col-start-2'
                         )}
                       >
