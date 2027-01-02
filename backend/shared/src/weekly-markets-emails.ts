@@ -1,5 +1,6 @@
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
-import { chunk, first } from 'lodash'
+import { pickEmailMarkets } from 'common/email-markets'
+import { chunk, first, partition } from 'lodash'
 
 import { getPrivateUsersNotSent, isProd, log } from 'shared/utils'
 import { sendInterestingMarketsEmail } from 'shared/emails'
@@ -11,6 +12,10 @@ import {
   buildUserInterestsCache,
   userIdsToAverageTopicConversionScores,
 } from 'shared/topic-interests'
+import {
+  classifyQuestionSensitivity,
+  isSensitiveQuestion,
+} from 'shared/helpers/email-subject-safety'
 import { filterDefined } from 'common/util/array'
 
 // Run every minute on Monday for 3 hours starting at 12pm PT.
@@ -40,16 +45,13 @@ export async function sendWeeklyMarketsEmails() {
     for (const chunk of chunks) {
       const results = await Promise.allSettled(
         chunk.map(async (privateUser) => {
-          const contractsToSend = await getForYouMarkets(
-            privateUser.id,
-            6,
-            privateUser
-          )
+          const contractsToSend = await getEmailMarkets(privateUser, 6)
           // TODO: bulkify this
           const sent = await sendInterestingMarketsEmail(
             privateUser.name,
             privateUser,
-            contractsToSend
+            contractsToSend,
+            FILTER_EMAIL_MARKETS
           )
           if (userIdsToAverageTopicConversionScores[privateUser.id]) {
             delete userIdsToAverageTopicConversionScores[privateUser.id]
@@ -84,6 +86,40 @@ export async function sendWeeklyMarketsEmails() {
       [userIdsNotSent]
     )
   }
+}
+
+// Off: the emails pick markets as they always have. On: they skip markets that
+// are settled, closing, personal, repetitive or sensitive.
+export const FILTER_EMAIL_MARKETS: boolean = false
+const FILTER_CANDIDATES = 100
+
+export async function getEmailMarkets(
+  privateUser: PrivateUser,
+  limit: number,
+  filtered = FILTER_EMAIL_MARKETS
+) {
+  if (!filtered) return getForYouMarkets(privateUser.id, limit, privateUser)
+  // getForYouMarkets fetches twice its limit.
+  const candidates = await getForYouMarkets(
+    privateUser.id,
+    FILTER_CANDIDATES / 2,
+    privateUser
+  )
+  const [sensitive, rest] = partition(candidates, (c) =>
+    isSensitiveQuestion(c.question)
+  )
+  // Ask the classifier about a few spares, not about every candidate.
+  const shortlist = pickEmailMarkets(rest, limit * 2)
+  const sensitiveById = await classifyQuestionSensitivity(shortlist)
+  const [alsoSensitive, safe] = partition(shortlist, (c) =>
+    sensitiveById.get(c.id)
+  )
+  // Sensitive ones only fill a gap, so nobody misses the email over this.
+  return [
+    ...pickEmailMarkets(safe, limit),
+    ...alsoSensitive,
+    ...sensitive,
+  ].slice(0, limit)
 }
 
 export async function getForYouMarkets(
