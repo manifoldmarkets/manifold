@@ -36,6 +36,7 @@ import { processMembershipGrants } from './process-membership-grants'
 import { processMembershipRenewals } from './process-membership-renewals'
 import { checkSubscriptionExpiry } from './check-subscription-expiry'
 import { expirePersonalizedManaOffers } from './expire-personalized-mana-offers'
+import { recoverCryptoOrders } from './recover-crypto-orders'
 import {
   refreshAchAccountAge,
   refreshAchComments,
@@ -359,6 +360,11 @@ export function createJobs(jobSet: SchedulerJobSet) {
       // or accidentally-expired offers will redeem at the offer rate again.
       '0 17 * * * *',
       expirePersonalizedManaOffers
+    ),
+    createJob(
+      'recover-crypto-orders',
+      '0 */10 * * * *', // every 10 minutes
+      recoverCryptoOrders
     ),
     createJob(
       'send-unseen-notifications',

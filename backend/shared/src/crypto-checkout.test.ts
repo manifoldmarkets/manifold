@@ -52,7 +52,8 @@ import { unifoldwebhook } from 'api/unifold-webhook'
 import { API } from 'common/api/schema'
 import { ENV_CONFIG } from 'common/envs/constants'
 import { HOUR_MS, MINUTE_MS } from 'common/util/time'
-import { syncCryptoOrder } from 'shared/crypto-checkout/orders'
+import { recoverCryptoOrders } from 'scheduler/jobs/recover-crypto-orders'
+import { failCryptoOrder, syncCryptoOrder } from 'shared/crypto-checkout/orders'
 import { getUnifold } from 'shared/crypto-checkout/unifold'
 import { sendThankYouEmail } from 'shared/emails'
 import { getGeoLocation } from 'shared/ip-geolocation'
@@ -1241,5 +1242,324 @@ describe('after an order exists', () => {
       '0x0000000000000000000000000000000000000009'
     expect(await sendNotice(paymentId)).toBe(200)
     expect(await balance()).toBe(1100)
+  })
+})
+
+describe('the recovery job', () => {
+  // Makes an order look this old, and as if nothing has happened to it since.
+  const age = (orderId: string, ms: number) =>
+    rows(
+      `update crypto_orders
+          set created_time = now() - $2 * interval '1 millisecond',
+              updated_time = now() - $2 * interval '1 millisecond'
+        where id = $1`,
+      [orderId, ms]
+    )
+
+  it('does nothing, and needs no key, without open orders', async () => {
+    delete process.env.UNIFOLD_SECRET_KEY
+    await recoverCryptoOrders()
+    expect(log.error).not.toHaveBeenCalled()
+  })
+
+  it('credits a paid order whose notice never came, once', async () => {
+    const { orderId, paymentId } = await startAndPay({ amountDollars: 10 }, 10)
+    await recoverCryptoOrders()
+    // Too new: the webhook may still be on its way.
+    expect(await balance()).toBe(0)
+
+    await age(orderId, 11 * MINUTE_MS)
+    await recoverCryptoOrders()
+    await recoverCryptoOrders()
+    expect(await sendNotice(paymentId)).toBe(200)
+    expect(await balance()).toBe(1100)
+    expect(await purchases()).toHaveLength(1)
+  })
+
+  it('credits with the switches off', async () => {
+    const { orderId } = await startAndPay({ amountDollars: 10 }, 10)
+    await age(orderId, HOUR_MS)
+    cryptoPurchasesEnabled = false
+    await rows(`update system_trading_status set status = false`)
+    await recoverCryptoOrders()
+    expect(await balance()).toBe(1100)
+  })
+
+  it('sends a part payment to a person after an hour', async () => {
+    const { orderId, paymentId } = await startAndPay({ amountDollars: 10 }, 5, {
+      status: 'processing',
+    })
+    await age(orderId, 2 * HOUR_MS)
+    // The first time the job sees the money, its hour starts.
+    await recoverCryptoOrders()
+    expect(await readOrder(orderId)).toMatchObject({
+      status: 'processing',
+      amount_received_units: 5 * DOLLAR,
+    })
+
+    await age(orderId, 61 * MINUTE_MS)
+    await recoverCryptoOrders()
+    expect(await readOrder(orderId)).toMatchObject({
+      status: 'needs_review',
+      last_error: 'Only $5 of $10 has arrived',
+    })
+    await recoverCryptoOrders()
+    // Staff hear of it once.
+    expect(sendTextEmail).toHaveBeenCalledTimes(1)
+    const [, subject, text] = jest.mocked(sendTextEmail).mock.calls[0]
+    expect(subject).toBe('A crypto order needs a person')
+    for (const detail of [
+      orderId,
+      paymentId,
+      'Only $5 of $10 has arrived',
+      'Received: $5 of $10',
+      'No mana was added',
+    ]) {
+      expect(text).toContain(detail)
+    }
+
+    // Staff hear about more money too, also when it is still not enough.
+    setPayment(paymentId, {
+      destination_amount_received: String(9 * DOLLAR),
+    })
+    await recoverCryptoOrders()
+    await recoverCryptoOrders()
+    expect(sendTextEmail).toHaveBeenCalledTimes(2)
+    expect(jest.mocked(sendTextEmail).mock.calls[1][2]).toContain(
+      'Only $9 of $10 has arrived'
+    )
+
+    // The rest can still arrive, and its notice can be lost too.
+    setPayment(paymentId, {
+      status: 'succeeded',
+      destination_amount_received: String(10 * DOLLAR),
+    })
+    await recoverCryptoOrders()
+    expect(await balance()).toBe(1100)
+    expect((await readOrder(orderId)).status).toBe('credited')
+  })
+
+  it('credits a payment made after a cancel, for 3 days', async () => {
+    const { orderId } = await start({ amountDollars: 10 })
+    await cancelCryptoOrder({ orderId }, authOf('buyer'), request())
+    const { payment_id } = await readOrder(orderId)
+    await recoverCryptoOrders()
+    expect((await readOrder(orderId)).status).toBe('canceled')
+
+    setPayment(payment_id, {
+      status: 'succeeded',
+      destination_amount_received: String(10 * DOLLAR),
+    })
+    await age(orderId, 73 * HOUR_MS)
+    await recoverCryptoOrders()
+    expect(await balance()).toBe(0)
+
+    await age(orderId, 71 * HOUR_MS)
+    await recoverCryptoOrders()
+    expect(await balance()).toBe(1100)
+  })
+
+  it('keeps trying a late payment whose credit failed', async () => {
+    const { orderId } = await start({ amountDollars: 10 })
+    await cancelCryptoOrder({ orderId }, authOf('buyer'), request())
+    const { payment_id } = await readOrder(orderId)
+    setPayment(payment_id, {
+      status: 'succeeded',
+      destination_amount_received: String(10 * DOLLAR),
+    })
+    await age(orderId, 71 * HOUR_MS)
+    failOn = /insert into crypto_payment_intents/
+    await recoverCryptoOrders()
+    expect(await balance()).toBe(0)
+
+    await age(orderId, 30 * 24 * HOUR_MS)
+    await recoverCryptoOrders()
+    expect(await balance()).toBe(1100)
+  })
+
+  it.each(['credited', 'canceled'])(
+    'leaves an order that staff settled as %s alone, and reports more money',
+    async (status) => {
+      const { orderId, paymentId } = await startAndPay(
+        { amountDollars: 25 },
+        18
+      )
+      await sendNotice(paymentId)
+      await recoverCryptoOrders()
+      const settle = () =>
+        rows(
+          `update crypto_orders
+              set status = $2, settled_units = amount_received_units,
+                  alerted_time = now()
+            where id = $1`,
+          [orderId, status]
+        )
+      await settle()
+      // Known already, and dealt with.
+      expect(await sendNotice(paymentId)).toBe(200)
+      await recoverCryptoOrders()
+      expect(sendTextEmail).toHaveBeenCalledTimes(1)
+      expect((await readOrder(orderId)).status).toBe(status)
+
+      // The rest comes, which would be in time for a normal credit.
+      setPayment(paymentId, {
+        destination_amount_received: String(25 * DOLLAR),
+      })
+      await recoverCryptoOrders()
+      await recoverCryptoOrders()
+      expect(await purchases()).toHaveLength(0)
+      expect(await readOrder(orderId)).toMatchObject({
+        status,
+        last_error: lateMoney(7, 18),
+      })
+      expect(sendTextEmail).toHaveBeenCalledTimes(2)
+      expect(jest.mocked(sendTextEmail).mock.calls[1][2]).toContain(
+        'Dealt with before: $18'
+      )
+
+      await settle()
+      await recoverCryptoOrders()
+      expect(sendTextEmail).toHaveBeenCalledTimes(2)
+      expect(await balance()).toBe(0)
+
+      // The same amount again is a new problem.
+      setPayment(paymentId, {
+        destination_amount_received: String(32 * DOLLAR),
+      })
+      await recoverCryptoOrders()
+      expect((await readOrder(orderId)).last_error).toBe(lateMoney(7, 25))
+      expect(sendTextEmail).toHaveBeenCalledTimes(3)
+    }
+  )
+
+  it('keeps the offer price for a payment that took several tries', async () => {
+    await addOffer('offer-1')
+    const { orderId, paymentId } = await startAndPay({ offerId: 'offer-1' }, 35)
+    await age(orderId, HOUR_MS)
+    failOn = /insert into crypto_payment_intents/
+    await expect(recoverCryptoOrders()).rejects.toThrow('database failure')
+
+    // Paid in time, but the offer and its grace period are over by now, and a
+    // cent more arrives.
+    await rows(
+      `update crypto_orders set paid_time = now() - interval '2 hours'`
+    )
+    await moveOfferEnd('offer-1', -3 * HOUR_MS)
+    setPayment(paymentId, {
+      destination_amount_received: String(35.01 * DOLLAR),
+    })
+    await rows(`update personalized_mana_offers set status = 'expired'`)
+    await recoverCryptoOrders()
+    expect(await balance()).toBe(5000)
+    expect((await readOffer('offer-1')).status).toBe('redeemed')
+  })
+
+  it('tells staff when an order they have can not get its mana', async () => {
+    const { orderId, paymentId } = await startAndPay({ amountDollars: 25 }, 18)
+    await sendNotice(paymentId)
+    await recoverCryptoOrders()
+    setPayment(paymentId, {
+      destination_amount_received: String(25 * DOLLAR),
+    })
+    failOn = /insert into crypto_payment_intents/
+    await recoverCryptoOrders()
+    expect(jest.mocked(sendTextEmail).mock.calls[1][2]).toContain(
+      'its mana could not be added'
+    )
+    await recoverCryptoOrders()
+    expect(await balance()).toBe(2750)
+    expect(await readOrder(orderId)).toMatchObject({
+      status: 'credited',
+      last_error: null,
+    })
+  })
+
+  it('emails staff about late money, and again if the email fails', async () => {
+    const { paymentId } = await startAndPay({ amountDollars: 10 }, 10)
+    await sendNotice(paymentId)
+    // The notice for it is lost.
+    setPayment(paymentId, {
+      destination_amount_received: String(15 * DOLLAR),
+    })
+
+    jest.mocked(sendTextEmail).mockResolvedValueOnce(null)
+    await expect(recoverCryptoOrders()).rejects.toThrow('Staff email not sent')
+    await recoverCryptoOrders()
+    await recoverCryptoOrders()
+    expect(sendTextEmail).toHaveBeenCalledTimes(2)
+    expect(sendTextEmail).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.any(String),
+      expect.stringContaining('At least $5 more has arrived')
+    )
+  })
+
+  it('cancels an order nobody paid after a day, and frees its offer', async () => {
+    await addOffer('offer-1')
+    const { orderId } = await start({ offerId: 'offer-1' })
+    const { cancel } = unifoldCalls()
+    await age(orderId, 23 * HOUR_MS)
+    await recoverCryptoOrders()
+    expect(cancel).not.toHaveBeenCalled()
+
+    await age(orderId, 25 * HOUR_MS)
+    cancel.mockRejectedValueOnce(new Error('down'))
+    await recoverCryptoOrders()
+    expect((await readOrder(orderId)).status).toBe('awaiting_payment')
+
+    await recoverCryptoOrders()
+    expect((await readOrder(orderId)).status).toBe('canceled')
+    expect((await readOffer('offer-1')).payment_pending_session_id).toBeNull()
+  })
+
+  it('closes an order that never got a payment', async () => {
+    const [{ id }] = await rows<{ id: string }>(
+      `insert into crypto_orders (user_id, recipient_address, amount_units)
+       values ('buyer', $1, 10000000) returning id`,
+      [WALLET]
+    )
+    await age(id, 11 * MINUTE_MS)
+    await recoverCryptoOrders()
+    expect((await readOrder(id)).status).toBe('failed')
+  })
+
+  it('does not close an order that opened after it looked', async () => {
+    const { orderId } = await start({ amountDollars: 10 })
+    await failCryptoOrder(
+      createSupabaseDirectClient(),
+      { id: orderId, offerId: null },
+      'No payment was saved for this order',
+      ['creating']
+    )
+    expect((await readOrder(orderId)).status).toBe('awaiting_payment')
+  })
+
+  it('carries on past an order it can not check, then fails', async () => {
+    const bad = await startAndPay({ amountDollars: 10 }, 10)
+    const good = await startAndPay({ amountDollars: 25 }, 25)
+    await age(bad.orderId, 2 * HOUR_MS)
+    await age(good.orderId, HOUR_MS)
+    const { retrieve } = unifoldCalls()
+    const respondAsUsual = retrieve.getMockImplementation()!
+    retrieve.mockImplementation(async (id, ...rest) => {
+      if (id === bad.paymentId) throw new Error('down')
+      return respondAsUsual(id, ...rest)
+    })
+    await expect(recoverCryptoOrders()).rejects.toThrow(
+      `1 crypto order problems: ${bad.orderId}: down`
+    )
+    expect((await readOrder(good.orderId)).status).toBe('credited')
+    expect((await readOrder(bad.orderId)).status).toBe('awaiting_payment')
+  })
+
+  it('does not fail over a canceled order it can not check', async () => {
+    const { orderId } = await start({ amountDollars: 10 })
+    await cancelCryptoOrder({ orderId }, authOf('buyer'), request())
+    unifoldCalls().retrieve.mockRejectedValueOnce(new Error('down'))
+    await recoverCryptoOrders()
+    expect(log.warn).toHaveBeenCalledWith(
+      'Some closed crypto orders could not be checked',
+      expect.objectContaining({ failed: 1, errors: [`${orderId}: down`] })
+    )
   })
 })

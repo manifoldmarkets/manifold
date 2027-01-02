@@ -14,6 +14,9 @@
 //   - check-subscription-expiry only warns (process-membership-renewals
 //     charges), and expire-personalized-mana-offers only flips offer rows;
 //   - expire-limit-orders cancels orders, which hold no mana;
+//   - recover-crypto-orders pays buyers, each in one transaction, and checks
+//     every order again 10 minutes later, so one brief provider outage leaves
+//     nothing part-way;
 //   - prize drawings: switched off (commented out in ./index.ts).
 export const MAIN_MANA_JOBS: { [name: string]: string } = {
   'auto-award-bounty':
