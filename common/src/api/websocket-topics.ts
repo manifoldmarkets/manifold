@@ -28,6 +28,7 @@ const PUBLIC_TOPIC_PATTERNS = [
   'contract/:contractId/new-answer',
   'contract/:contractId/updated-answers',
   'contract/:contractId/chart-annotation',
+  'contract/:contractId/chart-annotation-change',
   'contract/:contractId/pending-clarification',
   'contract/:contractId/sports-live',
   'contract/:contractId/perp-quote',

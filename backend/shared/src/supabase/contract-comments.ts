@@ -73,6 +73,13 @@ export async function getCommentThreads(
   return { parentComments, replyComments }
 }
 
+// A link can name a deleted comment, or a reply under one. The page needs it to
+// place the thread, but never shows it, so its text stays on the server.
+const withoutDeletedText = (comment: ContractComment): ContractComment =>
+  comment.deleted
+    ? { ...comment, text: undefined, content: { type: 'doc', content: [] } }
+    : comment
+
 export async function getCommentThread(
   pg: SupabaseDirectClient,
   commentId: string,
@@ -84,7 +91,7 @@ export async function getCommentThread(
       where cc.comment_id = $1 and cc.contract_id = $2
     `,
     [commentId, contractId],
-    convertContractComment
+    (r) => (r ? withoutDeletedText(convertContractComment(r)) : null)
   )
   if (!comment) {
     return {
@@ -105,7 +112,7 @@ export async function getCommentThread(
       where cc.comment_id = $1 and cc.contract_id = $2
     `,
           [parentId, contractId],
-          convertContractComment
+          (r) => (r ? withoutDeletedText(convertContractComment(r)) : null)
         )
       : comment
 

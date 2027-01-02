@@ -113,6 +113,7 @@ export function SearchAllMarkets(props: {
  * now, and the season-long futures (MVP, champion, playoff spots…).
  */
 export function SportsMarketSections(props: {
+  excluded?: ReadonlySet<string>
   sport: SportInfo | 'all'
   className?: string
   /** Hold the fetches until the page knows which sport it is showing. */
@@ -150,7 +151,10 @@ export function SportsMarketSections(props: {
 
   const now = Date.now()
   const shown = (c: Contract) =>
-    !isSportsContract(c) && !hides(c.groupSlugs) && !!fits?.(c)
+    !props.excluded?.has(c.id) &&
+    !isSportsContract(c) &&
+    !hides(c.groupSlugs) &&
+    !!fits?.(c)
   // What closes within the week is already in Closing this week above (the
   // schedule's list, which these sections sit under), or on a game's card.
   const trendingMarkets = (trending.data ?? [])

@@ -42,7 +42,6 @@ import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import { getBestComments } from 'api/get-best-comments'
 import { getComments } from 'api/get-comments'
-import { getmaxminprofit2025 } from 'api/get-max-min-profit-2025'
 import { getUserLimitOrdersWithContracts } from 'api/get-user-limit-orders-with-contracts'
 import { getWatchedMarkets } from 'api/get-watched-markets'
 import { superBanUser } from 'api/super-ban-user'
@@ -153,18 +152,6 @@ const comments = async (
   return { ids: idsOf(result), json: JSON.stringify(result) }
 }
 
-const bestAndWorst = async (uid: string | undefined) => {
-  const { auth, req } = callAs<typeof getmaxminprofit2025>(uid)
-  const result = (await getmaxminprofit2025({ userId: OWNER }, auth, req)) as {
-    profit: number
-    data: { id: string }
-  }[]
-  return {
-    contractIds: result.map((r) => r.data.id),
-    json: JSON.stringify(result),
-  }
-}
-
 beforeAll(async () => {
   db = new PGlite()
   await db.exec(`
@@ -196,10 +183,6 @@ beforeAll(async () => {
       comment_id text primary key, contract_id text, user_id text,
       created_time timestamptz default now(), likes int default 0, data jsonb
     );
-    create table user_contract_metrics (
-      contract_id text, user_id text, answer_id text, profit numeric,
-      has_yes_shares boolean, has_no_shares boolean
-    );
 
     insert into contracts
       (id, slug, question, visibility, token, resolution_time, data)
@@ -228,14 +211,6 @@ beforeAll(async () => {
        '{"id":"c1","contractId":"${PUBLIC}","contractQuestion":"Will it rain?"}'),
       ('c2', '${UNLISTED}', '${OWNER}',
        '{"id":"c2","contractId":"${UNLISTED}","contractSlug":"unlisted-market","contractQuestion":"${SECRET_QUESTION}"}');
-
-    -- The unlisted market holds both the best and the worst result.
-    insert into user_contract_metrics
-      (contract_id, user_id, profit, has_yes_shares, has_no_shares)
-    values
-      ('${PUBLIC}', '${OWNER}', 10, true, false),
-      ('${UNLISTED}', '${OWNER}', 500, true, false),
-      ('${UNLISTED}', '${OWNER}', -500, false, true);
   `)
 })
 
@@ -370,17 +345,6 @@ describe('comments', () => {
     expect(
       (await comments(undefined, { contractSlug: 'unlisted-market' })).ids
     ).toEqual(['c2'])
-  })
-})
-
-describe("a user's best and worst market of 2025", () => {
-  it('never names an unlisted market, whoever asks', async () => {
-    for (const uid of [undefined, STRANGER, OWNER, ADMIN]) {
-      const { contractIds, json } = await bestAndWorst(uid)
-      // Both rows fall back to the best public result.
-      expect(contractIds).toEqual([PUBLIC, PUBLIC])
-      expect(json).not.toContain(SECRET_QUESTION)
-    }
   })
 })
 

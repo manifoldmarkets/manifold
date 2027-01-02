@@ -34,10 +34,15 @@ import {
   getSortedAnswers,
   sortAnswers,
 } from './answer'
+import { BET_COUNT_TIMEOUT_MS, resolveWithin } from './bet-count'
 import { getBetPointsAndLatestBetTime, getTotalBetCount } from './bets'
 import { MarketContract } from './contract'
 import { getDashboardsToDisplayOnContract } from './supabase/dashboards'
 import { unauthedApi } from './util/api'
+
+// How long a page build waits for a part the page can do without. The API gives a
+// statement 60 seconds, which is about all the time a page build has.
+export const OPTIONAL_PART_TIMEOUT_MS = 30_000
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -73,9 +78,38 @@ const retryUnAuthedApi = async <T>(
 
 export async function getContractParams(
   contract: Contract,
-  db: SupabaseClient
+  db: SupabaseClient,
+  options?: {
+    // Leave out the chart points, the comment count or the holder count if they
+    // can't be read, and set isMissingParts. Otherwise a failed read is thrown.
+    allowMissingParts?: boolean
+  }
 ): Promise<Omit<ContractParams, 'cash'>> {
   const contractSlug = contract.slug
+  let isMissingParts = false
+  const orWithout = async <T, U>(
+    part: string,
+    read: Promise<T>,
+    without: U
+  ) => {
+    if (!options?.allowMissingParts) return await read
+    try {
+      const value = await resolveWithin(read, OPTIONAL_PART_TIMEOUT_MS)
+      if (value !== undefined) return value
+      console.error(
+        `Timed out reading ${part} for contract params:`,
+        contractSlug
+      )
+    } catch (error) {
+      console.error(
+        `Error reading ${part} for contract params:`,
+        contractSlug,
+        error
+      )
+    }
+    isMissingParts = true
+    return without
+  }
   const isCpmm1 = contract.mechanism === 'cpmm-1'
   const hasMechanism = contract.mechanism !== 'none'
   const isMulti = isMultiCpmm(contract)
@@ -87,15 +121,21 @@ export async function getContractParams(
         contractId: contract.id,
       }).then((res) => res.count)
     )
+  // The API timeout can take the whole page build budget. Try the count
+  // once and build without it if it fails or takes more than 20 seconds.
+  const betCount = () =>
+    resolveWithin(getTotalBetCount(contract.id), BET_COUNT_TIMEOUT_MS).catch(
+      () => undefined
+    )
   const includeRedemptions =
     isMultiCpmm(contract) && contract.shouldAnswersSumToOne
   const [
-    totalBets,
+    countedBets,
     lastBetArray,
     betPoints,
     comments,
     pinnedComments,
-    totalComments,
+    countedComments,
     topContractMetrics,
     totalPositions,
     relatedContracts,
@@ -110,7 +150,7 @@ export async function getContractParams(
         ? // Perp trades live in contract_perp_events, not contract_bets, so
           // the regular count is always 0 for them.
           getPerpTradeCount(contract.id, db)
-        : getTotalBetCount(contract.id)
+        : betCount()
       : 0,
     hasMechanism
       ? retryUnAuthedApi(contractSlug, 'bets', () =>
@@ -123,19 +163,23 @@ export async function getContractParams(
         )
       : ([] as Bet[]),
     hasMechanism && !shouldHideGraph(contract)
-      ? getBetPointsAndLatestBetTime(contract as MarketContract, {
-          filterRedemptions: !includeRedemptions,
-          includeZeroShareRedemptions: includeRedemptions,
-          beforeTime: (contract.lastBetTime ?? contract.createdTime) + 1,
-          afterTime: contract.createdTime,
-        })
+      ? orWithout(
+          'chart points',
+          getBetPointsAndLatestBetTime(contract as MarketContract, {
+            filterRedemptions: !includeRedemptions,
+            includeZeroShareRedemptions: includeRedemptions,
+            beforeTime: (contract.lastBetTime ?? contract.createdTime) + 1,
+            afterTime: contract.createdTime,
+          }),
+          undefined
+        )
       : { points: [], latestBetTime: undefined },
     getRecentTopLevelCommentsAndReplies(db, contract.id, 25),
     getPinnedComments(db, contract.id),
-    getNumContractComments(contract.id),
+    orWithout('comment count', getNumContractComments(contract.id), undefined),
     contract.resolution ? getTopContractMetrics(contract.id, 10, db) : [],
     isCpmm1 || isMulti
-      ? getContractMetricsCount(contract.id, db)
+      ? orWithout('holder count', getContractMetricsCount(contract.id, db), 0)
       : isPerp
       ? getPerpPositionCount(contract.id, db)
       : 0,
@@ -153,7 +197,7 @@ export async function getContractParams(
   ])
 
   // TODO: getMultiBetPoints breaks NUMBER market time series charts and I think MULTI_NUMERIC as well when they get enough bets
-  const allBetPoints = betPoints.points
+  const allBetPoints = betPoints?.points ?? []
   const multiPoints = isMulti ? getMultiBetPoints(allBetPoints, contract) : {}
   const multiPointsString = mapValues(multiPoints, (v) => pointsToBase64(v))
 
@@ -180,6 +224,12 @@ export async function getContractParams(
 
   const lastBet: Bet | undefined = lastBetArray[0]
   const lastBetTime = lastBet?.createdTime
+  // Without a count, the latest trade still says whether there is any, which
+  // is what decides if the page shows its Trades and Holders tabs.
+  const totalBetsUnknown = countedBets === undefined ? true : undefined
+  const totalBets = countedBets ?? (lastBet ? 1 : 0)
+  const totalCommentsUnknown = countedComments === undefined ? true : undefined
+  const totalComments = countedComments ?? comments.length
   return removeUndefinedProps({
     outcomeType: contract.outcomeType,
     contract,
@@ -189,11 +239,15 @@ export async function getContractParams(
     multiPointsString,
     // What the points are known to hold: the response they were made from can
     // be older than the contract above.
-    pointsLatestBetTime: betPoints.latestBetTime,
+    pointsLatestBetTime: betPoints?.latestBetTime,
     comments,
     totalComments,
+    totalCommentsUnknown,
     totalPositions,
     totalBets,
+    totalBetsUnknown,
+    isMissingParts: isMissingParts ? true : undefined,
+    isMissingPoints: betPoints ? undefined : true,
     totalAnswers,
     topContractMetrics,
     relatedContracts: relatedContracts.marketsFromEmbeddings as Contract[],
