@@ -1,4 +1,4 @@
-import { ChevronRightIcon, HeartIcon, UsersIcon } from '@heroicons/react/solid'
+import { ChevronRightIcon, HeartIcon } from '@heroicons/react/solid'
 import { HeartIcon as OutlineHeartIcon } from '@heroicons/react/outline'
 import clsx from 'clsx'
 import Link from 'next/link'
@@ -21,6 +21,8 @@ import {
   RelatedHost,
 } from 'web/components/sports/game-related-markets'
 import {
+  CARD_WHEN,
+  FixtureActivity,
   LIST_ROW,
   ListPropsToggle,
   ListPropsTray,
@@ -303,10 +305,12 @@ export function RaceSessionCard(props: {
       className="@container/tile bg-canvas-0 border-ink-200 hover:border-primary-300 flex min-w-0 scroll-mt-32 flex-col overflow-hidden rounded-xl border transition-colors"
     >
       <Row className="min-h-[2.5rem] flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-          <SessionWhen event={event} />
-          {league}
-          {main && <SportsMarketBadge market={main} />}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+          <SessionWhen event={event} className={CARD_WHEN} />
+          <span className="inline-flex items-center gap-1">
+            {league}
+            {main && <SportsMarketBadge market={main} />}
+          </span>
         </div>
         <SessionControls
           volume={event.volume}
@@ -352,21 +356,11 @@ export function SessionControls(props: {
       aria-label="Session activity and actions"
       className="flex shrink-0 items-center gap-1"
     >
-      <span
-        className={clsx(CONTROL_CLASS, 'border-transparent')}
-        title={`Ṁ${shortFormatNumber(volume)} traded`}
-      >
-        Ṁ{shortFormatNumber(volume)}
-        <span className="sr-only">traded</span>
-      </span>
-      <span
-        className={clsx(CONTROL_CLASS, 'border-transparent')}
-        title={`${traders} traders`}
-      >
-        <UsersIcon className="h-4 w-4" aria-hidden />
-        {shortFormatNumber(traders)}
-        <span className="sr-only">traders</span>
-      </span>
+      <FixtureActivity
+        volume={volume}
+        traders={traders}
+        featured={!!props.featured}
+      />
       {like && (
         <LikeButton like={like} title={title} className="relative z-[1]" />
       )}
@@ -456,13 +450,15 @@ function SessionWhen(props: {
         'flex min-w-0',
         stacked
           ? 'flex-col items-start leading-tight'
-          : 'flex-row items-baseline gap-2',
+          : 'items-baseline gap-x-2',
         className
       )}
     >
       {primary}
       {secondary && (
-        <div className="text-ink-500 text-xs tabular-nums">{secondary}</div>
+        <div className="text-ink-500 whitespace-nowrap text-xs tabular-nums">
+          {secondary}
+        </div>
       )}
     </div>
   )

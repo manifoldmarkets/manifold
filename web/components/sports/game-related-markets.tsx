@@ -568,14 +568,16 @@ export function RelatedMarketRow(props: {
       />
     ) : null
 
+  const singleBetButton = !closed && isMulti && !status
   const question = (
     <Link
       href={contractPath(contract)}
-      className="text-ink-800 hover:text-primary-700 block text-sm leading-snug"
+      className="text-ink-800 hover:text-primary-700 block text-sm leading-snug [overflow-wrap:anywhere]"
     >
       {official && (
         <>
-          <SportsMarketBadge market={contract} />{' '}
+          <SportsMarketBadge market={contract} />
+          {'\u00a0'}
         </>
       )}
       {removeEmojis(
@@ -658,7 +660,16 @@ export function RelatedMarketRow(props: {
           </div>
         </>
       ) : (
-        <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+        <div
+          className={clsx(
+            'flex gap-1.5 sm:gap-3',
+            // A single Bet button fits beside the question even on a phone.
+            // The price and paired actions need the full width below it.
+            singleBetButton
+              ? 'items-start'
+              : 'flex-col sm:flex-row sm:items-start'
+          )}
+        >
           <Row className="min-w-0 flex-1 items-start gap-2">
             {prefix}
             <div className="min-w-0 flex-1">
@@ -666,7 +677,11 @@ export function RelatedMarketRow(props: {
               <div className="mt-1.5">{metadata}</div>
             </div>
           </Row>
-          <div className="self-end sm:self-auto">{actions}</div>
+          <div
+            className={singleBetButton ? undefined : 'self-end sm:self-auto'}
+          >
+            {actions}
+          </div>
         </div>
       )}
       {answers.length > 0 && (
@@ -677,8 +692,12 @@ export function RelatedMarketRow(props: {
           )}
         >
           {answers.map((a) => (
-            <span key={a.id} className="text-ink-500 text-xs">
-              <span className={clsx('text-ink-700')}>{a.text}</span>{' '}
+            <span
+              key={a.id}
+              className="text-ink-500 text-xs [overflow-wrap:anywhere]"
+            >
+              <span className="text-ink-700">{a.text}</span>
+              {'\u00a0'}
               <span className="font-semibold tabular-nums">
                 {formatSportsPrice(a.prob)}
               </span>
