@@ -246,3 +246,40 @@ describe('the push notification bonus', () => {
     expect(await pushEnabled('second')).toBe(1)
   })
 })
+
+describe('only a token the apps could have sent is stored', () => {
+  const storedToken = async (uid: string) =>
+    (
+      await rows(
+        `select data->>'pushToken' as token from private_users where id = $1`,
+        [uid]
+      )
+    )[0].token
+
+  it.each([
+    '',
+    'any string at all',
+    'ExponentPushToken[]',
+    'ExponentPushToken[abc',
+    'ExponentPushToken[a b]',
+    'prefix ExponentPushToken[device-token]',
+    'a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6',
+  ])('refuses %j and keeps the registered one', async (pushToken) => {
+    await addAccount('ann', START)
+    await setToken('ann', 'ExpoPushToken[device-token]')
+    await expect(setToken('ann', pushToken)).rejects.toMatchObject({
+      code: 400,
+    })
+    expect(await storedToken('ann')).toBe('ExpoPushToken[device-token]')
+  })
+
+  it('does not take a token away from another account when refusing', async () => {
+    await addAccount('ann', START)
+    await addAccount('bob', START)
+    await setToken('bob', 'ExponentPushToken[device-token]')
+    await expect(
+      setToken('ann', 'ExponentPushToken[device-token] ')
+    ).rejects.toMatchObject({ code: 400 })
+    expect(await storedToken('bob')).toBe('ExponentPushToken[device-token]')
+  })
+})
