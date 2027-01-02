@@ -19,10 +19,6 @@ select
 
 drop policy if exists "public write access" on user_topics;
 
-create policy "public write access" on user_topics for insert
-with
-  check (true);
-
 -- Indexes
 drop index if exists user_topics_pkey;
 
