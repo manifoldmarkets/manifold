@@ -222,6 +222,10 @@ export function CommentInputTextArea(props: {
     modComment,
   } = props
   const modCommentOn = !!modComment?.on
+  // The picture is put in the text when its upload is done. Until then the
+  // text would go out without it, so sending waits.
+  const isUploading = !!editor?.storage.upload.mutation.isLoading
+  const canSend = !isSubmitting && !isUploading
   useEffect(() => {
     editor?.setEditable(!isSubmitting)
   }, [isSubmitting, editor])
@@ -242,7 +246,8 @@ export function CommentInputTextArea(props: {
             // emoji list is closed
             !emojiMenuActive(view)
           ) {
-            submit?.(commentTypes[0])
+            if (!editor.storage.upload.mutation.isLoading)
+              submit?.(commentTypes[0])
             event.preventDefault()
             return true
           }
@@ -283,7 +288,7 @@ export function CommentInputTextArea(props: {
       )}
     >
       <Row className={''}>
-        {user && !isSubmitting && submit && commentTypes.includes('repost') && (
+        {user && canSend && submit && commentTypes.includes('repost') && (
           <Tooltip
             text={
               modCommentOn
@@ -330,7 +335,7 @@ export function CommentInputTextArea(props: {
             </button>
           </Tooltip>
         )}
-        {!isSubmitting &&
+        {canSend &&
           submit &&
           (commentTypes[0] === 'comment' ||
             commentTypes[0] === 'top-level-post') && (
@@ -348,7 +353,7 @@ export function CommentInputTextArea(props: {
             </button>
           )}
 
-        {submit && isSubmitting && (
+        {submit && !canSend && (
           <LoadingIndicator
             size={'md'}
             className={'px-4'}

@@ -10,6 +10,9 @@ import Compressor from 'compressorjs'
 import { last } from 'lodash'
 
 const ONE_YEAR_SECS = 60 * 60 * 24 * 365
+// Sending a comment waits for its picture. Firebase itself goes on for ten
+// minutes, or for ever if the server takes the picture and doesn't answer.
+const GIVE_UP_AFTER_MS = 60_000
 
 export const uploadPublicImage = async (
   username: string,
@@ -27,7 +30,8 @@ export const uploadPublicImage = async (
   return await uploadImage(
     await removePhotoDetails(file),
     storageRef,
-    onProgress
+    onProgress,
+    GIVE_UP_AFTER_MS
   )
 }
 
@@ -73,7 +77,9 @@ const hasPhotoDetails = async (file: File) => {
 const uploadImage = async (
   file: File,
   storageRef: StorageReference,
-  onProgress?: (progress: number, isRunning: boolean) => void
+  onProgress?: (progress: number, isRunning: boolean) => void,
+  // How long to go on without any progress.
+  giveUpAfterMs?: number
 ) => {
   if (file.size > 20 * 1024 ** 2) {
     return Promise.reject('File is over 20 MB')
@@ -113,9 +119,25 @@ const uploadImage = async (
     rejectPromise = reject
   })
 
+  let bytesSent = 0
+  let giveUpTimer: ReturnType<typeof setTimeout> | undefined
+  const restartGiveUpTimer = () => {
+    if (!giveUpAfterMs) return
+    clearTimeout(giveUpTimer)
+    giveUpTimer = setTimeout(() => {
+      rejectPromise('Your picture is not getting through. Please try again.')
+      uploadTask.cancel()
+    }, giveUpAfterMs)
+  }
+  restartGiveUpTimer()
+
   const unsubscribe = uploadTask.on(
     'state_changed',
     (snapshot) => {
+      if (snapshot.bytesTransferred > bytesSent) {
+        bytesSent = snapshot.bytesTransferred
+        restartGiveUpTimer()
+      }
       const progress = snapshot.bytesTransferred / snapshot.totalBytes
       const isRunning = snapshot.state === 'running'
       if (onProgress) onProgress(progress, isRunning)
@@ -127,15 +149,20 @@ const uploadImage = async (
       unsubscribe()
     },
     () => {
-      getDownloadURL(uploadTask.snapshot.ref).then((downloadURL) => {
-        resolvePromise(downloadURL)
-      })
+      getDownloadURL(uploadTask.snapshot.ref).then(
+        resolvePromise,
+        rejectPromise
+      )
 
       unsubscribe()
     }
   )
 
-  return await promise
+  try {
+    return await promise
+  } finally {
+    clearTimeout(giveUpTimer)
+  }
 }
 
 export const uploadPrivateImage = async (
