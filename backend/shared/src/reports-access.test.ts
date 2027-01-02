@@ -150,6 +150,7 @@ const newDatabase = async (state: StartState) => {
     alter table reports owner to table_owner;
     alter table mod_reports owner to table_owner;
     alter table txns owner to table_owner;
+    alter table users owner to table_owner;
     alter table kyc_bonus_rewards owner to table_owner;
     alter table audit_events owner to table_owner;
     grant all on reports, mod_reports to anon, authenticated, service_role;
