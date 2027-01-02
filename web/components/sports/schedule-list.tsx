@@ -365,6 +365,7 @@ export function GameFeed(props: {
         game={item}
         variant={view === 'compact' ? 'compact' : 'card'}
         grouped={view === 'compact'}
+        horizontal={!layout.wide}
         showLeague={showLeague}
         liked={likes.liked.has(item.id)}
         likeDisabled={likes.disabled(item.id)}
@@ -401,7 +402,7 @@ export function GameFeed(props: {
       <GameRow
         key={item.id}
         variant="featured"
-        spotlight={wideSchedule}
+        spotlight={wideSchedule || spotlight}
         game={item}
         showLeague={showLeague}
         liked={likes.liked.has(item.id)}

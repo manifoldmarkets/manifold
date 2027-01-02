@@ -4,9 +4,19 @@ import {
   BoardColumns,
   highlightLayout,
   spotlightNeighbors,
+  swipeStep,
   TileKind,
   tileSpan,
 } from './board-layout'
+
+test('a pull moves one spotlight, a short drag springs back, a flick advances', () => {
+  assert.equal(swipeStep(-90, 360, 420), 1)
+  assert.equal(swipeStep(110, 750, 600), -1)
+  assert.equal(swipeStep(-52, 360, 300), 0)
+  assert.equal(swipeStep(40, 360, 70), -1)
+  assert.equal(swipeStep(-10, 360, 9), 0)
+  assert.equal(swipeStep(-90, 0, 120), 0)
+})
 
 test('a narrow board keeps its carousel without a side column', () => {
   for (const width of [0, 366, 640, 759]) {

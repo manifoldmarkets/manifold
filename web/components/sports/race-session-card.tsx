@@ -23,6 +23,7 @@ import {
   FIXTURE_HEADER,
   FIXTURE_LEAGUE,
   FIXTURE_META,
+  FIXTURE_SURFACE,
   FixtureActivity,
   FixtureMarketLink,
   FixtureStart,
@@ -199,7 +200,7 @@ export function RaceSessionCard(props: {
     return (
       <section
         id={raceSessionAnchor(event.id)}
-        className="@container/row scroll-mt-32"
+        className={clsx('@container/row scroll-mt-32', top && FIXTURE_SURFACE)}
       >
         <div className={LIST_ROW.grid}>
           <div className={LIST_ROW.meta}>
@@ -302,7 +303,10 @@ export function RaceSessionCard(props: {
   return (
     <div
       id={raceSessionAnchor(event.id)}
-      className="@container/tile bg-canvas-0 border-ink-200 hover:border-primary-300 flex min-w-0 scroll-mt-32 flex-col overflow-hidden rounded-xl border transition-colors"
+      className={clsx(
+        '@container/tile bg-canvas-0 border-ink-200 hover:border-primary-300 flex min-w-0 scroll-mt-32 flex-col overflow-hidden rounded-xl border transition-colors',
+        top && FIXTURE_SURFACE
+      )}
     >
       <div className={FIXTURE_HEADER}>
         <div className={FIXTURE_META}>
@@ -320,7 +324,7 @@ export function RaceSessionCard(props: {
           like={like}
         />
       </div>
-      {body && <Col className="gap-1.5 px-3 pb-2.5 sm:gap-1">{body}</Col>}
+      {body && <Col className="gap-1.5 px-3 pb-1.5 sm:gap-1">{body}</Col>}
       {host && (
         <div className="mt-auto">
           <GameLinkedMarkets game={host} label={title} />

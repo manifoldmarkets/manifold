@@ -408,7 +408,7 @@ export function GameLinkedMarkets(props: {
         id={panelId}
         hidden={!expanded}
         aria-busy={loadingPreview || loadingRest}
-        className="bg-canvas-50 rounded-b-xl px-4 pb-1"
+        className="bg-canvas-50 pointer-events-auto rounded-b-xl px-4 pb-1"
       >
         {expanded && (
           <>

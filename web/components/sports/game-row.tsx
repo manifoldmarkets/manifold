@@ -121,7 +121,9 @@ const gameAnchor = (game: Pick<ScheduleGame, 'id'>) => `game-${game.id}`
 type GameRowProps = {
   game: ScheduleGame
   variant?: 'card' | 'featured' | 'compact'
-  /** The wide schedule scoreboard, with or without a fixture picker. */
+  /** Keep the outcomes side by side on a single-column board. */
+  horizontal?: boolean
+  /** The schedule scoreboard, with or without a fixture picker. */
   spotlight?: boolean
   showLeague?: boolean
   className?: string
@@ -157,6 +159,11 @@ export function GameRow(props: GameRowProps) {
   )
 }
 
+// Stretch the native activity link behind the tile. Let background taps
+// through, keeping each control, badge tooltip and expanded tray independent.
+export const FIXTURE_SURFACE =
+  'relative isolate [&>*]:pointer-events-none [&_a]:pointer-events-auto [&_button]:pointer-events-auto'
+
 // Keep the league and badge together. Show the countdown at consistent
 // widths across the board, independent of the number of traders.
 export const FIXTURE_HEADER =
@@ -164,7 +171,7 @@ export const FIXTURE_HEADER =
 export const FIXTURE_META =
   'flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-0.5'
 export const FIXTURE_LEAGUE =
-  'inline-flex min-w-0 max-w-full items-center gap-1'
+  '[&>*]:pointer-events-auto inline-flex min-w-0 max-w-full items-center gap-1'
 export const SECONDARY_TIME =
   'sr-only @[22rem]/tile:not-sr-only @[26rem]/row:not-sr-only'
 
@@ -239,7 +246,10 @@ export function FixtureMarketLink(props: {
       href={href}
       title="Open market"
       aria-label={`Open ${label}, ${activity}`}
-      className={clsx(LIST_CONTROL_CLASS, '@[20rem]/row:mr-0 mr-auto px-1')}
+      className={clsx(
+        LIST_CONTROL_CLASS,
+        '@[20rem]/row:mr-0 !static mr-auto px-1 after:!inset-0 after:-z-10'
+      )}
     >
       <FixtureActivity volume={volume} traders={traders} />
     </Link>
@@ -416,32 +426,16 @@ function GameCard(props: GameRowProps) {
         canBet={canBet}
         onBet={() => onBet(outcome)}
         stake={stakeOn(team.answerId)}
-        strip={!!game.draw}
       />
     )
   )
-  // Home, Draw, away: the order of the three-way ticket's picker. A tile
-  // 30rem wide puts them side by side, names over prices; a two-way tile
-  // 40rem wide puts its teams side by side.
+  // Match the three-way ticket's order on both layouts.
   const teams = (
-    <div
-      className={clsx(
-        'grid min-w-0 gap-1.5 sm:gap-1',
-        game.draw
-          ? '@[30rem]/tile:grid-cols-3 @[30rem]/tile:items-end @[30rem]/tile:gap-3'
-          : '@[40rem]/tile:grid-cols-2 @[40rem]/tile:gap-x-6'
-      )}
-    >
+    <div className="grid min-w-0 gap-1.5 sm:gap-1">
       {firstTeam}
       {game.draw && (
-        <Row className={clsx('relative items-center gap-2 pl-10', STRIP.cell)}>
-          <Col
-            className={clsx(
-              'min-w-0 flex-1 gap-0.5',
-              STRIP.line,
-              '@[30rem]/tile:items-center'
-            )}
-          >
+        <Row className="relative items-center gap-2 pl-10">
+          <Col className="min-w-0 flex-1 gap-0.5">
             <span
               className={clsx(
                 'text-sm font-medium',
@@ -464,7 +458,6 @@ function GameCard(props: GameRowProps) {
               onBet('draw')
             }}
             label={`Bet on ${drawLabel}`}
-            className={STRIP.chip}
           />
         </Row>
       )}
@@ -518,7 +511,7 @@ function GameCard(props: GameRowProps) {
               </div>
               <div
                 className={clsx(
-                  '@container/scoreboard mx-auto my-auto w-full px-4 pb-5 sm:px-5',
+                  '@container/scoreboard mx-auto my-auto w-full px-4 pb-2.5 sm:px-5',
                   spotlight ? 'max-w-xl pt-1' : 'max-w-md pt-3'
                 )}
               >
@@ -620,7 +613,7 @@ function GameCard(props: GameRowProps) {
                       <span
                         className={
                           spotlight
-                            ? 'border-ink-200 text-ink-600 inline-flex h-14 w-14 items-center justify-center rounded-full border text-sm font-bold uppercase tracking-widest'
+                            ? 'border-ink-200 text-ink-600 @[22rem]/scoreboard:h-14 @[22rem]/scoreboard:w-14 @[22rem]/scoreboard:text-sm inline-flex h-9 w-9 items-center justify-center rounded-full border text-xs font-bold uppercase tracking-widest'
                             : 'text-ink-400 text-sm font-medium'
                         }
                       >
@@ -688,6 +681,7 @@ function GameCard(props: GameRowProps) {
     <div
       id={gameAnchor(game)}
       className={clsx(
+        FIXTURE_SURFACE,
         // A board tile: as tall as its row, the props at the bottom.
         '@container/tile bg-canvas-0 border-ink-200 hover:border-primary-300 flex min-w-0 scroll-mt-32 flex-col overflow-hidden rounded-xl border transition-colors',
         className
@@ -708,7 +702,16 @@ function GameCard(props: GameRowProps) {
         </div>
         {gameControls}
       </div>
-      <div className="px-3 pb-2.5">{teams}</div>
+      <div className="px-3 pb-1.5">
+        {props.horizontal ? (
+          <>
+            <GameChoices game={game} stake={stake} onBet={onBet} />
+            {stake && <GameChoiceStakes game={game} stake={stake} />}
+          </>
+        ) : (
+          teams
+        )}
+      </div>
       {stake && (
         <PositionSummary
           stake={stake}
@@ -722,17 +725,6 @@ function GameCard(props: GameRowProps) {
       {dialog}
     </div>
   )
-}
-
-/**
- * A three-way tile's outcome from 30rem wide: badge, name and score on a
- * line (as tall as a badge, so the three lines match) over a full-width
- * price, the three side by side.
- */
-const STRIP = {
-  cell: '@[30rem]/tile:flex-col @[30rem]/tile:items-stretch @[30rem]/tile:gap-1 @[30rem]/tile:pl-0',
-  line: '@[30rem]/tile:min-h-[2rem] @[30rem]/tile:justify-center',
-  chip: '@[30rem]/tile:!w-full',
 }
 
 /**
@@ -829,31 +821,13 @@ function TeamLine(props: {
   canBet: boolean
   onBet: () => void
   stake?: OutcomeStake
-  /** A three-way tile's: names over prices once the tile is 30rem wide. */
-  strip?: boolean
 }) {
   const { team, score, won, lost, live, finished, canBet, onBet, stake } = props
-  const strip = props.strip ?? false
   return (
-    <Row
-      className={clsx(
-        '@container/cell relative min-w-0 items-center gap-2',
-        strip && STRIP.cell
-      )}
-    >
-      <Row
-        className={clsx(
-          'min-w-0 flex-1 items-center gap-2',
-          strip && STRIP.line
-        )}
-      >
+    <Row className="@container/cell relative min-w-0 items-center gap-2">
+      <Row className="min-w-0 flex-1 items-center gap-2">
         <TeamBadge team={team} />
-        <Col
-          className={clsx(
-            'min-w-0 flex-1 gap-0.5',
-            strip && '@[30rem]/tile:flex-initial'
-          )}
-        >
+        <Col className="min-w-0 flex-1 gap-0.5">
           <span
             className={clsx(
               'truncate text-sm',
@@ -884,12 +858,7 @@ function TeamLine(props: {
         )}
       </Row>
       {finished ? (
-        <span
-          className={clsx(
-            'text-ink-500 w-14 text-right text-xs tabular-nums sm:w-16',
-            strip && clsx(STRIP.chip, '@[30rem]/tile:text-center')
-          )}
-        >
+        <span className="text-ink-500 w-14 text-right text-xs tabular-nums sm:w-16">
           {formatFeedPrice(team.prob)}
         </span>
       ) : (
@@ -903,10 +872,90 @@ function TeamLine(props: {
             onBet()
           }}
           label={`Bet on ${team.name}`}
-          className={strip ? STRIP.chip : undefined}
         />
       )}
     </Row>
+  )
+}
+
+function GameChoices({
+  game,
+  stake,
+  onBet,
+  className,
+}: Pick<GameRowProps, 'game' | 'stake' | 'className'> & {
+  onBet: (outcome: MatchOutcome) => void
+}) {
+  const live = game.status === 'live'
+  const finished = game.status === 'finished'
+  const canBet = canBetOnGame(game)
+  const score = gameScore(game)
+  const [first, second] = getGameDisplayTeams(game)
+  const held = (answerId: string) => backsOutcome(stake?.byAnswer[answerId])
+  const outcomeCell = ({ team, side, outcome }: typeof first) => (
+    <ListOutcome
+      key={team.answerId}
+      team={team}
+      label={team.name}
+      prob={team.prob}
+      score={score?.[side]}
+      won={game.winnerAnswerId === team.answerId}
+      live={live}
+      finished={finished}
+      canBet={canBet}
+      held={held(team.answerId)}
+      onBet={() => onBet(outcome)}
+    />
+  )
+  const draw = game.draw
+  const drawLabel = draw?.label ?? 'Draw'
+  const drawWon = !!draw && game.winnerAnswerId === draw.answerId
+
+  return (
+    <div
+      className={clsx(
+        className,
+        '@[36rem]/row:gap-2 grid gap-1',
+        draw
+          ? '@[36rem]/row:grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,1fr)] grid-cols-[minmax(0,1fr)_minmax(4rem,24%)_minmax(0,1fr)]'
+          : 'grid-cols-2'
+      )}
+    >
+      {outcomeCell(first)}
+      {draw && (
+        <ListOutcome
+          label={drawLabel}
+          prob={draw.prob}
+          won={drawWon}
+          finished={finished}
+          canBet={canBet}
+          held={held(draw.answerId)}
+          onBet={() => onBet('draw')}
+        />
+      )}
+      {outcomeCell(second)}
+    </div>
+  )
+}
+
+function GameChoiceStakes({
+  game,
+  stake,
+}: {
+  game: ScheduleGame
+  stake: GameStake
+}) {
+  const [first, second] = getGameDisplayTeams(game)
+  const { draw } = game
+  return (
+    <ListStakes
+      stake={stake}
+      outcomes={[
+        { id: first.team.answerId, label: mobileTeamName(first.team) },
+        ...(draw ? [{ id: draw.answerId, label: draw.label ?? 'Draw' }] : []),
+        { id: second.team.answerId, label: mobileTeamName(second.team) },
+      ]}
+    />
   )
 }
 
@@ -929,39 +978,16 @@ function GameListRow(props: GameRowProps) {
     onPositionsChange
   )
   const [propsOpen, setPropsOpen] = useState(false)
-  const live = game.status === 'live'
-  const finished = game.status === 'finished'
-  const canBet = canBetOnGame(game)
-  const score = gameScore(game)
-  const [first, second] = getGameDisplayTeams(game)
   const matchupLabel = game.draw
     ? `${game.home.name} vs ${game.away.name}`
     : `${game.away.name} at ${game.home.name}`
   const trayId = useId()
-  const held = (answerId: string) => backsOutcome(stake?.byAnswer[answerId])
-  const outcomeCell = ({ team, side, outcome }: typeof first) => (
-    <ListOutcome
-      key={team.answerId}
-      team={team}
-      label={team.name}
-      prob={team.prob}
-      score={score?.[side]}
-      won={game.winnerAnswerId === team.answerId}
-      live={live}
-      finished={finished}
-      canBet={canBet}
-      held={held(team.answerId)}
-      onBet={() => onBet(outcome)}
-    />
-  )
-  const draw = game.draw
-  const drawLabel = draw?.label ?? 'Draw'
-  const drawWon = !!draw && game.winnerAnswerId === draw.answerId
 
   return (
     <section
       id={gameAnchor(game)}
       className={clsx(
+        FIXTURE_SURFACE,
         '@container/row scroll-mt-32',
         !grouped && 'bg-canvas-0 border-ink-200 rounded-xl border',
         className
@@ -986,29 +1012,12 @@ function GameListRow(props: GameRowProps) {
             </span>
           )}
         </div>
-        <div
-          className={clsx(
-            LIST_ROW.body,
-            '@[36rem]/row:gap-2 grid gap-1',
-            draw
-              ? '@[36rem]/row:grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,1fr)] grid-cols-[minmax(0,1fr)_minmax(4rem,24%)_minmax(0,1fr)]'
-              : 'grid-cols-2'
-          )}
-        >
-          {outcomeCell(first)}
-          {draw && (
-            <ListOutcome
-              label={drawLabel}
-              prob={draw.prob}
-              won={drawWon}
-              finished={finished}
-              canBet={canBet}
-              held={held(draw.answerId)}
-              onBet={() => onBet('draw')}
-            />
-          )}
-          {outcomeCell(second)}
-        </div>
+        <GameChoices
+          game={game}
+          stake={stake}
+          onBet={onBet}
+          className={LIST_ROW.body}
+        />
         <div
           role="group"
           aria-label="Game activity and actions"
@@ -1057,14 +1066,7 @@ function GameListRow(props: GameRowProps) {
       </div>
       {stake && (
         <div className="border-ink-100 flex flex-col gap-0.5 border-t px-3 py-1.5">
-          <ListStakes
-            stake={stake}
-            outcomes={[
-              { id: first.team.answerId, label: mobileTeamName(first.team) },
-              ...(draw ? [{ id: draw.answerId, label: drawLabel }] : []),
-              { id: second.team.answerId, label: mobileTeamName(second.team) },
-            ]}
-          />
+          <GameChoiceStakes game={game} stake={stake} />
           <PositionSummary stake={stake} href={gamePath(game)} />
         </div>
       )}
@@ -1172,6 +1174,7 @@ export function ListPropsTray(props: {
   return (
     <div
       id={id}
+      className="!pointer-events-auto"
       // Clicks (and Enter or Space) on the tray's own Props & more button.
       onClickCapture={(e) => {
         const target = e.target as Element
@@ -1239,10 +1242,10 @@ function ListOutcome(props: {
     'flex h-full min-h-[44px] w-full min-w-0 flex-wrap items-center gap-x-1 gap-y-1 rounded-xl border px-1 py-1 transition-colors @[6rem]/choice:gap-x-2',
     team
       ? 'content-start justify-center @[12rem]/choice:flex-nowrap @[12rem]/choice:gap-2 @[12rem]/choice:px-3'
-      : 'flex-col @[6rem]/choice:flex-row @[6rem]/choice:justify-center',
+      : 'flex-col @[12rem]/choice:flex-row @[12rem]/choice:justify-center',
     selected
       ? 'border-teal-500/50 bg-teal-500/10 text-teal-700'
-      : 'text-ink-900 border-transparent @[36rem]/row:bg-canvas-50',
+      : 'text-ink-900 border-transparent @[36rem]/row:bg-canvas-50 @[0px]/tile:bg-canvas-50',
     !finished &&
       (canBet
         ? 'hover:border-teal-500/50 hover:bg-teal-500/10 focus-visible:bg-teal-500/10 active:bg-teal-500/20'
@@ -1256,7 +1259,7 @@ function ListOutcome(props: {
           'flex min-w-0 items-center justify-center gap-1 text-xs font-medium',
           team
             ? '@[12rem]/choice:order-none @[12rem]/choice:w-auto @[12rem]/choice:flex-1 @[12rem]/choice:justify-start @[12rem]/choice:text-sm order-last w-full'
-            : 'text-ink-600 @[6rem]/choice:order-none @[6rem]/choice:text-sm order-last [overflow-wrap:anywhere]',
+            : 'text-ink-600 @[12rem]/choice:order-none @[12rem]/choice:text-sm order-last [overflow-wrap:anywhere]',
           selected && 'font-semibold'
         )}
       >
@@ -1294,7 +1297,7 @@ function ListOutcome(props: {
             ? 'text-ink-500'
             : selected
             ? 'text-teal-700'
-            : 'text-ink-1000 @[36rem]/row:text-teal-700',
+            : 'text-ink-1000 @[36rem]/row:text-teal-700 @[0px]/tile:text-teal-700',
           !finished && flash === 'up' && 'bg-teal-500/20',
           !finished && flash === 'down' && 'bg-scarlet-500/20 text-scarlet-700'
         )}
