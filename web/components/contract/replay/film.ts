@@ -89,14 +89,20 @@ async function score(p: Plan, sound: Sound) {
     : new Score(p, music, sound)
 }
 // Audition the actual score around this replay's turning point.
-export function listenStory(p: Plan, done: () => void, failed: () => void) {
-  const ctx = new AudioContext({ sampleRate: rate })
-  const src = ctx.createBufferSource()
-  src.connect(ctx.destination)
+export function listenStory(
+  p: Plan,
+  output: GainNode,
+  done: () => void,
+  failed: () => void
+) {
+  const src = output.context.createBufferSource()
+  src.connect(output)
+  let cancelled = false
+  let started = false
   src.onended = done
   void score(p, { track: 'story', effects: false, followPace: false })
     .then((track) => {
-      if (ctx.state === 'closed') return
+      if (cancelled) return
       const n = Math.min(11, p.length)
       const at = clamp(detectStory(p).at - 5.5, 0, p.length - n)
       src.buffer = track.chunk(at, n)
@@ -110,20 +116,51 @@ export function listenStory(p: Plan, done: () => void, failed: () => void) {
           )
       }
       src.start()
+      started = true
     })
     .catch(() => {
-      if (ctx.state !== 'closed') failed()
+      if (!cancelled) failed()
     })
   return {
     pause: () => {
+      cancelled = true
       src.onended = null
+      if (started) src.stop()
       src.disconnect()
-      void ctx.close()
     },
   }
 }
 export class Player {
-  ctx?: AudioContext
+  private bus?: { ctx: AudioContext; gain: GainNode }
+  private volume = 1
+
+  // Only browser playback goes through this gain. MP4 export reads Score directly.
+  setVolume(level: number) {
+    this.volume = clamp(level)
+    if (this.bus) {
+      const { ctx, gain } = this.bus
+      gain.gain.setTargetAtTime(this.volume, ctx.currentTime, 0.008)
+    }
+  }
+
+  private output() {
+    if (!this.bus) {
+      const ctx = new AudioContext({ sampleRate: rate })
+      const gain = ctx.createGain()
+      gain.gain.value = this.volume
+      gain.connect(ctx.destination)
+      this.bus = { ctx, gain }
+    }
+    return this.bus
+  }
+
+  sampleOutput() {
+    const bus = this.output()
+    // Closing the editor can interrupt a pending resume.
+    void bus.ctx.resume().catch(() => {})
+    return bus
+  }
+
   private nodes = new Set<AudioBufferSourceNode>()
   private token = 0
   private timer = 0
@@ -135,14 +172,13 @@ export class Player {
   }
   close() {
     this.stop()
-    void this.ctx?.close()
-    this.ctx = undefined
+    void this.bus?.ctx.close()
+    this.bus = undefined
   }
   async begin(p: Plan, sound: Sound, at: () => number, playing: () => boolean) {
     this.stop()
     const ticket = this.token
-    this.ctx ??= new AudioContext({ sampleRate: rate })
-    const ctx = this.ctx
+    const { ctx, gain } = this.output()
     await ctx.resume()
     const track = await score(p, sound)
     if (ticket !== this.token || !playing()) return
@@ -156,7 +192,7 @@ export class Player {
         const n = Math.min(3, p.length - ahead)
         const node = ctx.createBufferSource()
         node.buffer = track.chunk(ahead, n)
-        node.connect(ctx.destination)
+        node.connect(gain)
         const start = anchor + ahead - offset
         node.start(
           Math.max(ctx.currentTime, start),

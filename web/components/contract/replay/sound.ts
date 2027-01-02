@@ -211,6 +211,7 @@ export function tradePreview(p: Plan | undefined, followPace: boolean) {
 }
 
 export function auditionTrades(
+  output: GainNode,
   done: () => void,
   p: Plan | undefined,
   followPace: boolean
@@ -230,17 +231,16 @@ export function auditionTrades(
       a[a.length - 1 - j] *= j / 480
     }
   }
-  const ctx = new AudioContext()
-  const node = ctx.createBufferSource()
+  const node = output.context.createBufferSource()
   node.buffer = buffer
-  node.connect(ctx.destination)
+  node.connect(output)
   node.onended = done
   node.start()
   return {
     pause: () => {
       node.onended = null
+      node.stop()
       node.disconnect()
-      void ctx.close()
     },
   }
 }

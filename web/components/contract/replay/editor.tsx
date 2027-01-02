@@ -8,6 +8,8 @@ import {
   LinkIcon,
   RefreshIcon,
   ShareIcon,
+  VolumeOffIcon,
+  VolumeUpIcon,
 } from '@heroicons/react/outline'
 import { PauseIcon, PlayIcon } from '@heroicons/react/solid'
 import { isMultiCpmm, type Contract } from 'common/contract'
@@ -319,7 +321,7 @@ function usePreview(
   const counter = useRef<HTMLSpanElement>(null)
   const picture = useRef<Picture>()
   const previous = useRef<Plan>()
-  const audio = useRef<Player>()
+  const [player] = useState(() => new Player())
   const raf = useRef(0)
   const at = useRef(0)
   const initial = useRef(true)
@@ -335,9 +337,9 @@ function usePreview(
   }, [])
   const pause = useCallback(() => {
     cancelAnimationFrame(raf.current)
-    audio.current?.stop()
+    player.stop()
     setPlaying(false)
-  }, [])
+  }, [player])
   useEffect(() => {
     if (!plan || !canvas.current) {
       pause()
@@ -385,12 +387,11 @@ function usePreview(
   useEffect(
     () => () => {
       cancelAnimationFrame(raf.current)
-      audio.current?.stop()
+      player.close()
       picture.current = undefined
     },
-    []
+    [player]
   )
-  useEffect(() => () => audio.current?.close(), [])
   const seek = (t: number) => {
     if (!plan) return
     pause()
@@ -409,7 +410,6 @@ function usePreview(
     const start = performance.now() - at.current * 1000
     setPlaying(true)
     if (hasWebAudio && (sound.track !== 'none' || sound.effects)) {
-      const player = (audio.current ??= new Player())
       void player
         .begin(
           plan,
@@ -430,6 +430,7 @@ function usePreview(
     loop()
   }
   return {
+    player,
     at,
     canvas,
     slider,
@@ -446,6 +447,55 @@ function usePreview(
       initial.current = true
     },
   }
+}
+
+function PreviewVolume({
+  player,
+  hidden,
+}: {
+  player: Player
+  hidden: boolean
+}) {
+  const [level, setLevel] = useState(100)
+  const previous = useRef(100)
+  const change = (percent: number) => {
+    if (percent > 0) previous.current = percent
+    setLevel(percent)
+    player.setVolume(percent / 100)
+  }
+  const action = level ? 'Mute preview' : 'Unmute preview'
+  const Icon = level ? VolumeUpIcon : VolumeOffIcon
+  return (
+    <div
+      className={
+        hidden ? 'hidden' : 'text-ink-600 flex items-center gap-2 text-xs'
+      }
+      title="Only changes playback here. Exported audio stays the same."
+    >
+      <button
+        type="button"
+        className="hover:text-primary-600 hover:bg-primary-50 flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+        onClick={() => change(level ? 0 : previous.current)}
+        aria-label={action}
+        title={action}
+      >
+        <Icon className="h-5 w-5" aria-hidden />
+      </button>
+      <label className="flex min-w-0 flex-1 items-center gap-3">
+        <span className="shrink-0">Preview volume</span>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={level}
+          aria-valuetext={level + '%'}
+          onChange={(e) => change(e.currentTarget.valueAsNumber)}
+          className="accent-primary-600 h-9 w-0 min-w-0 flex-1 cursor-pointer"
+        />
+      </label>
+      <span className="w-9 text-right tabular-nums">{level}%</span>
+    </div>
+  )
 }
 
 function ThemePicker({
@@ -793,6 +843,7 @@ function Studio({
     ]
   )
   const {
+    player,
     at,
     canvas,
     slider,
@@ -897,7 +948,12 @@ function Studio({
         )
       }
       try {
-        sample.current = listenStory(plan, stopSample, failed)
+        sample.current = listenStory(
+          plan,
+          player.sampleOutput().gain,
+          stopSample,
+          failed
+        )
         setPreview('music')
       } catch {
         failed()
@@ -905,13 +961,31 @@ function Studio({
       return
     }
     const el = new Audio(trackUrl(sound.track))
-    sample.current = el
+    let node: MediaElementAudioSourceNode | undefined
+    try {
+      if (hasWebAudio) {
+        const { ctx, gain } = player.sampleOutput()
+        node = ctx.createMediaElementSource(el)
+        node.connect(gain)
+      }
+    } catch {
+      setError('Could not play this soundtrack. Please try again.')
+      return
+    }
+    const playback = {
+      pause: () => {
+        el.onended = null
+        el.pause()
+        node?.disconnect()
+      },
+    }
+    sample.current = playback
     setPreview('music')
     el.onended = () => {
-      if (sample.current === el) stopSample()
+      if (sample.current === playback) stopSample()
     }
     void el.play().catch(() => {
-      if (sample.current === el) {
+      if (sample.current === playback) {
         stopSample()
         setError('Could not play this soundtrack. Please try again.')
       }
@@ -923,6 +997,7 @@ function Studio({
     pause()
     try {
       sample.current = auditionTrades(
+        player.sampleOutput().gain,
         stopSample,
         plan,
         sound.followPace && sound.effects
@@ -1239,6 +1314,7 @@ function Studio({
             )}
           </>
         )}
+        {hasWebAudio && <PreviewVolume player={player} hidden={!!position} />}
       </div>
       <div className="sidebar-scroll -mx-1 min-w-0 px-1 text-sm md:col-start-2 md:row-span-2 md:row-start-1 md:h-full md:overflow-y-auto md:overscroll-contain md:pt-0.5">
         <div className="mb-4 md:mb-3">
@@ -1332,6 +1408,69 @@ function Studio({
             ]}
           />
           <ThemePicker theme={theme} onChange={setTheme} />
+          <div>
+            <div className="flex items-end gap-2">
+              <label className="min-w-0 flex-1 font-medium">
+                Soundtrack
+                <select
+                  className={field}
+                  value={sound.track}
+                  onChange={(e) => {
+                    pause()
+                    stopSample()
+                    setSound({ ...sound, track: e.target.value as Track })
+                  }}
+                >
+                  {Object.entries(music).map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {id === 'story' && story
+                        ? 'Story score · ' + story.kind
+                        : name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="border-ink-300 text-primary-600 hover:bg-canvas-100 flex h-[38px] w-24 shrink-0 items-center justify-center gap-1 rounded-lg border font-medium disabled:opacity-40"
+                onClick={listen}
+                disabled={
+                  sound.track === 'none' ||
+                  (sound.track === 'story' && (!plan || !hasWebAudio))
+                }
+                aria-label={
+                  listening ? 'Stop soundtrack preview' : 'Listen to soundtrack'
+                }
+              >
+                {listening ? (
+                  <PauseIcon className="h-4 w-4" />
+                ) : (
+                  <PlayIcon className="h-4 w-4" />
+                )}
+                {listening ? 'Stop' : 'Listen'}
+              </button>
+            </div>
+            {sound.track === 'story' && (
+              <p className="text-ink-600 mt-2 text-xs">
+                {!story
+                  ? 'Your score will be ready to preview once the trades load.'
+                  : story.kind === 'Comeback'
+                  ? story.subject +
+                    ' fell from ' +
+                    Math.round(story.high * 100) +
+                    '% to ' +
+                    Math.round(story.low * 100) +
+                    '%. The music lifts when it crosses 50% again at ' +
+                    clock(story.at) +
+                    '.'
+                  : story.kind === 'Market pulse'
+                  ? 'The rhythm follows trading activity and builds toward the biggest order.'
+                  : 'The score follows the biggest odds swing, with a change at ' +
+                    clock(story.at) +
+                    '.'}
+              </p>
+            )}
+          </div>
           <div className="border-ink-200 divide-ink-100 divide-y border-y">
             <Setting
               label="Animated bet log"
@@ -1368,7 +1507,7 @@ function Studio({
           <details
             className="group/advanced"
             onToggle={(e) => {
-              if (!e.currentTarget.open) stopSample()
+              if (!e.currentTarget.open && preview === 'effects') stopSample()
             }}
           >
             <summary className="bg-canvas-0 text-primary-600 hover:text-primary-700 focus-visible:ring-primary-500 sticky top-0 z-10 flex min-h-[44px] cursor-pointer list-none items-center gap-2 py-2 font-semibold focus-visible:ring-2 [&::-webkit-details-marker]:hidden">
@@ -1626,69 +1765,6 @@ function Studio({
                 />
               )}
               <div className="border-ink-200 border-t pt-3">
-                <div className="flex items-end gap-2">
-                  <label className="min-w-0 flex-1 font-medium">
-                    Soundtrack
-                    <select
-                      className={field}
-                      value={sound.track}
-                      onChange={(e) => {
-                        pause()
-                        stopSample()
-                        setSound({ ...sound, track: e.target.value as Track })
-                      }}
-                    >
-                      {Object.entries(music).map(([id, name]) => (
-                        <option key={id} value={id}>
-                          {id === 'story' && story
-                            ? 'Story score · ' + story.kind
-                            : name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    className="border-ink-300 text-primary-600 hover:bg-canvas-100 flex h-[38px] w-24 items-center justify-center gap-1 rounded-lg border font-medium disabled:opacity-40"
-                    onClick={listen}
-                    disabled={
-                      sound.track === 'none' ||
-                      (sound.track === 'story' && (!plan || !hasWebAudio))
-                    }
-                    aria-label={
-                      listening
-                        ? 'Stop soundtrack preview'
-                        : 'Listen to soundtrack'
-                    }
-                  >
-                    {listening ? (
-                      <PauseIcon className="h-4 w-4" />
-                    ) : (
-                      <PlayIcon className="h-4 w-4" />
-                    )}
-                    {listening ? 'Stop' : 'Listen'}
-                  </button>
-                </div>
-                {sound.track === 'story' && (
-                  <p className="text-ink-600 mt-2 text-xs">
-                    {!story
-                      ? 'Your score will be ready to preview once the trades load.'
-                      : story.kind === 'Comeback'
-                      ? story.subject +
-                        ' fell from ' +
-                        Math.round(story.high * 100) +
-                        '% to ' +
-                        Math.round(story.low * 100) +
-                        '%. The music lifts when it crosses 50% again at ' +
-                        clock(story.at) +
-                        '.'
-                      : story.kind === 'Market pulse'
-                      ? 'The rhythm follows trading activity and builds toward the biggest order.'
-                      : 'The score follows the biggest odds swing, with a change at ' +
-                        clock(story.at) +
-                        '.'}
-                  </p>
-                )}
                 <Setting
                   label="Trade sounds"
                   on={sound.effects}
