@@ -26,7 +26,11 @@ import { MnxDashboard, perpConfigFields } from 'common/perps/management'
 import { randomStringRegex } from 'common/util/random'
 import type { BrowsePersonalization } from 'common/browse-personalization'
 import { MAX_ANSWER_LENGTH, type Answer } from 'common/answer'
-import { coerceBoolean, contentSchema } from 'common/api/zod-types'
+import {
+  coerceBoolean,
+  contentSchema,
+  timestampCursorSchema,
+} from 'common/api/zod-types'
 import { AnyBalanceChangeType } from 'common/balance-change'
 import {
   parseSportsAttentionCursor,
@@ -135,6 +139,7 @@ import type { ManaPayTxn, Txn } from 'common/txn'
 import { LEARN_STEPS } from '../learn-steps'
 import { z } from 'zod'
 import { ModReport } from '../mod-report'
+import { UserReport } from '../report'
 import { AdminPrivateUserView, PrivateUser, User, UserBan } from '../user'
 import {
   FIRESTORE_DOC_REF_ID_REGEX,
@@ -167,7 +172,8 @@ import {
   checkoutParams,
   verificationParams,
 } from 'common/gidx/gidx'
-import { Notification } from 'common/notification'
+import { DELETE_PUSH_TOKEN, Notification } from 'common/notification'
+import { isExpoPushToken } from 'common/push-token'
 import { RegistrationReturnType } from 'common/reason-codes'
 import { NON_POINTS_BETS_LIMIT } from 'common/supabase/bets'
 import { PrivateMessageChannel } from 'common/supabase/private-messages'
@@ -200,6 +206,7 @@ export const DEFAULT_CACHE_STRATEGY =
 export const LIGHT_CACHE_STRATEGY =
   'public, max-age=1, stale-while-revalidate=0'
 const MAX_EXPIRES_AT = 1_000 * YEAR_MS
+export const MAX_SIGNUP_VISITS = 100
 
 type APIGenericSchema = {
   // GET is for retrieval, POST is to mutate something, PUT is idempotent mutation (can be repeated safely)
@@ -208,6 +215,8 @@ type APIGenericSchema = {
   visibility: 'public' | 'undocumented' | 'private'
   // whether the endpoint requires authentication
   authed: boolean
+  // Only for requests that must run between Firebase sign-in and signup.
+  allowWithoutProfile?: boolean
   // zod schema for the request body (or for params for GET requests)
   props: z.ZodType
   // note this has to be JSON serializable
@@ -638,12 +647,18 @@ export const API = (_apiTypeCheck = {
     method: 'POST',
     visibility: 'public',
     authed: true,
+    allowWithoutProfile: true,
     returns: {} as { user: User; privateUser: PrivateUser },
     props: z
       .object({
         deviceToken: z.string().optional(),
         adminToken: z.string().optional(),
-        visitedContractIds: z.array(z.string()).optional(),
+        // Older tabs send the entire visit history.
+        visitedContractIds: z
+          .array(z.string())
+          .max(5000)
+          .transform((ids) => ids.slice(-MAX_SIGNUP_VISITS))
+          .optional(),
       })
       .strict(),
   },
@@ -762,7 +777,11 @@ export const API = (_apiTypeCheck = {
     method: 'GET',
     visibility: 'undocumented',
     authed: false,
-    cache: LIGHT_CACHE_STRATEGY,
+    // Orders on unlisted markets are only in the answer for the user they
+    // belong to (and admins), so the client waits for sign-in to settle
+    // rather than asking as nobody and keeping the shorter answer.
+    preferAuth: true,
+    cache: 'private, no-store',
     returns: {} as {
       bets: LimitBet[]
       contracts: MarketContract[]
@@ -2147,7 +2166,8 @@ export const API = (_apiTypeCheck = {
       .object({
         email: z.string().email().optional(),
         // API keys are made on the server: see 'me/api-key/create'.
-        pushToken: z.string().optional(),
+        // Registration goes through set-push-token to reclaim the device.
+        pushToken: z.literal(DELETE_PUSH_TOKEN).optional(),
         rejectedPushNotificationsOn: z.number().optional(),
         lastPromptedToEnablePushNotifications: z.number().optional(),
         interestedInPushNotifications: z.boolean().optional(),
@@ -2312,7 +2332,14 @@ export const API = (_apiTypeCheck = {
     method: 'POST',
     visibility: 'undocumented',
     authed: true,
-    props: z.object({ pushToken: z.string() }).strict(),
+    props: z
+      .object({
+        // Only what the apps send.
+        pushToken: z
+          .string()
+          .refine(isExpoPushToken, { message: 'Not an Expo push token' }),
+      })
+      .strict(),
   },
   'update-notif-settings': {
     method: 'POST',
@@ -2584,7 +2611,14 @@ export const API = (_apiTypeCheck = {
         userId: z.string(),
       })
       .strict(),
-    returns: {} as { success: boolean; skippedMarketCleanup: boolean },
+    returns: {} as {
+      success: boolean
+      skippedMarketCleanup: boolean
+      // Null when cleanup was skipped or the update wasn't confirmed.
+      deletedCommentCount?: number | null
+      // True when comment cleanup threw.
+      commentCleanupFailed?: boolean
+    },
   },
   'admin-ip-ban-user': {
     method: 'POST',
@@ -2842,7 +2876,10 @@ export const API = (_apiTypeCheck = {
     method: 'GET',
     visibility: 'public',
     authed: false,
-    cache: LIGHT_CACHE_STRATEGY,
+    // Unlisted markets on a watchlist are only in the answer for the user it
+    // belongs to (and admins), so the client waits for sign-in to settle.
+    preferAuth: true,
+    cache: 'private, no-store',
     props: z
       .object({
         userId: z.string(),
@@ -2997,7 +3034,7 @@ export const API = (_apiTypeCheck = {
         offset: z.coerce.number().gte(0).default(0),
         count: coerceBoolean.optional(),
         order: z.enum(['asc', 'desc']).default('desc'),
-        cursorTime: z.string().datetime({ offset: true }).optional(),
+        cursorTime: timestampCursorSchema.optional(),
         cursorId: z.coerce.number().int().optional(),
       })
       .strict(),
@@ -3413,7 +3450,7 @@ export const API = (_apiTypeCheck = {
     method: 'POST',
     visibility: 'public',
     authed: true,
-    returns: {} as { success: boolean },
+    returns: {} as { success: boolean; category_id: number },
     props: z
       .object({
         id: z.number(),
@@ -4111,6 +4148,36 @@ export const API = (_apiTypeCheck = {
       })
       .strict(),
     returns: {} as { success: boolean },
+  },
+  // Open user reports, for mods and admins (the handler checks the caller).
+  'get-user-reports': {
+    method: 'GET',
+    visibility: 'undocumented',
+    authed: true,
+    props: z
+      .object({
+        limit: z.coerce.number().int().gte(1).lte(100).default(50),
+        offset: z.coerce.number().int().gte(0).lte(100_000).default(0),
+        order: z.enum(['asc', 'desc']).default('desc'),
+        // The sort_time and id of the last row of the previous page.
+        cursorTime: timestampCursorSchema.optional(),
+        cursorId: z
+          .string()
+          .min(1)
+          .max(200)
+          .refine((id) => !id.includes('\u0000'), 'Invalid id')
+          .optional(),
+      })
+      .strict()
+      .refine(
+        (p) => (p.cursorTime === undefined) === (p.cursorId === undefined),
+        'cursorTime and cursorId go together'
+      )
+      .refine(
+        (p) => p.cursorTime === undefined || p.offset === 0,
+        'offset must be zero when using a cursor'
+      ),
+    returns: {} as { reports: UserReport[] },
   },
   'create-post': {
     method: 'POST',

@@ -1,11 +1,16 @@
 import { isAdminId, isModId } from 'common/envs/constants'
 import { getContract, revalidateContractStaticProps } from 'shared/utils'
-import { APIError, type APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
+import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getComment } from 'shared/supabase/contract-comments'
 import { updateData } from 'shared/supabase/utils'
 
-export const pinComment: APIHandler<'pin-comment'> = async (
+const pinCommentMain: APIHandler<'pin-comment'> = async (
   { commentPath },
   auth
 ) => {
@@ -23,13 +28,13 @@ export const pinComment: APIHandler<'pin-comment'> = async (
   const contract = await getContract(pg, contractId)
   if (!contract) throw new APIError(404, 'Contract not found')
 
-  const isContractCreator = contract.creatorId === auth.uid
-
-  if (!isAdminId(auth.uid) && !isContractCreator && !isModId(auth.uid)) {
-    throw new APIError(
-      403,
-      'Only the market creator or mod can pin/unpin comments'
-    )
+  if (contract.creatorId !== auth.uid) {
+    if (!isAdminId(auth.uid) && !isModId(auth.uid))
+      throw new APIError(
+        403,
+        'Only the market creator or mod can pin/unpin comments'
+      )
+    requireSignedInSession(auth, "pin comments on someone else's market")
   }
 
   const comment = await getComment(pg, commentId)
@@ -46,3 +51,8 @@ export const pinComment: APIHandler<'pin-comment'> = async (
 
   await revalidateContractStaticProps(contract)
 }
+
+// Pinning is the creator's and the mods' say over a market's comments, as
+// hiding is.
+export const pinComment: APIHandler<'pin-comment'> =
+  onlyUsersWhoCanPerformAction('pinComment', pinCommentMain)

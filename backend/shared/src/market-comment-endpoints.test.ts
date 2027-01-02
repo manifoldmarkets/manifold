@@ -47,6 +47,8 @@ jest.mock('api/social-posts', () => ({
   reactToSocialPost: jest.fn(),
 }))
 
+import { ENV_CONFIG } from 'common/envs/constants'
+import { createComment } from 'api/create-comment'
 import { editComment } from 'api/edit-comment'
 import { AuthedUser } from 'api/helpers/endpoint'
 import { hideComment } from 'api/hide-comment'
@@ -209,6 +211,106 @@ const hide = (uid: string, action?: 'hide' | 'delete') =>
     as(uid),
     req
   )
+
+const keyFor = (uid: string): AuthedUser => ({
+  uid,
+  creds: { kind: 'key', data: 'key' },
+})
+const admin = ENV_CONFIG.adminIds[0]
+
+test.each([
+  [
+    'moderator comments',
+    (auth: AuthedUser) =>
+      createComment(
+        API.comment.props.parse({
+          contractId: 'market',
+          content: formatted,
+          isModComment: true,
+        }),
+        auth,
+        req
+      ),
+  ],
+  [
+    'editing',
+    (auth: AuthedUser) =>
+      editComment(
+        API['edit-comment'].props.parse({
+          contractId: 'market',
+          commentId: 'c1',
+          content: formatted,
+        }),
+        auth,
+        req
+      ),
+  ],
+  [
+    'pinning',
+    (auth: AuthedUser) => pinComment({ commentPath: path }, auth, req),
+  ],
+  [
+    'hiding',
+    (auth: AuthedUser) =>
+      hideComment({ commentPath: path, action: 'hide' }, auth, req),
+  ],
+  [
+    'deletion',
+    (auth: AuthedUser) =>
+      hideComment({ commentPath: path, action: 'delete' }, auth, req),
+  ],
+] as const)(
+  'requires an admin session for %s on another market',
+  async (_, run) => {
+    await expect(run(keyFor(admin))).rejects.toMatchObject({ code: 403 })
+    expect(updateData).not.toHaveBeenCalled()
+    expect(pg.none).not.toHaveBeenCalled()
+    await run(as(admin))
+    expect(
+      pg.none.mock.calls.length + jest.mocked(updateData).mock.calls.length
+    ).toBeGreaterThan(0)
+  }
+)
+
+test.each([
+  ['a moderator', MOD],
+  ['an admin', admin],
+])(
+  'a mod comment takes a session to edit, for %s who wrote it too',
+  async (_, uid) => {
+    const modComment = { ...comment, userId: uid, isModComment: true }
+    jest.mocked(getComment).mockResolvedValue(modComment)
+    const run = (auth: AuthedUser) =>
+      editComment(
+        API['edit-comment'].props.parse({
+          contractId: 'market',
+          commentId: 'c1',
+          content: formatted,
+        }),
+        auth,
+        req
+      )
+    await expect(run(keyFor(uid))).rejects.toMatchObject({ code: 403 })
+    expect(updateData).not.toHaveBeenCalled()
+    await run(as(uid))
+    expect(updateData).toHaveBeenCalledTimes(1)
+    // Their ordinary comments stay editable with a key.
+    jest.mocked(getComment).mockResolvedValue({ ...comment, userId: uid })
+    await run(keyFor(uid))
+    expect(updateData).toHaveBeenCalledTimes(2)
+  }
+)
+
+test('a house key can hide on its own market without hiding on Yap', async () => {
+  linked = { id: 'mc-c1' }
+  jest.mocked(getContract).mockResolvedValue({ ...contract, creatorId: admin })
+  await hideComment({ commentPath: path, action: 'hide' }, keyFor(admin), req)
+  expect(jest.mocked(updateData).mock.calls[0][3]).toMatchObject({
+    hidden: true,
+    hiddenOnYap: false,
+  })
+  expect(pg.none).not.toHaveBeenCalled()
+})
 
 test("a market creator's hide stays on the market", async () => {
   linked = { id: 'mc-c1' }

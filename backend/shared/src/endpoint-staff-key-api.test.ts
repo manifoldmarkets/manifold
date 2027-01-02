@@ -1,2 +1,2 @@
-// Keep the admin and mod API key refusal in the shared CI test suite.
+// Keep the admin and mod API key rules in the shared CI test suite.
 import '../../api/src/helpers/endpoint-staff-key.test'

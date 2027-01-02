@@ -164,7 +164,8 @@ describe('other counts keep their rows', () => {
   })
 })
 
-describe('statements that are not a count are unchanged', () => {
+// Chart points are in bets-chart-points.test.ts.
+describe('a statement that is not a count is unchanged', () => {
   test('a page of trades', () => {
     expect(
       getBetsWithFilterSql({
@@ -177,21 +178,5 @@ from contract_bets
 where (contract_id = 'small') and (is_redemption = false) and ((shares != 0 or is_redemption = false or loan_amount != 0))
 order by contract_bets.created_time desc
 limit 50`)
-  })
-
-  test('chart points', () => {
-    expect(
-      getBetsWithFilterSql({
-        contractId: 'small',
-        filterRedemptions: true,
-        points: true,
-        limit: 5000,
-      })
-    )
-      .toBe(`select contract_bets.created_time, contract_bets.prob_before, contract_bets.prob_after, contract_bets.answer_id
-from contract_bets
-where (contract_id = 'small') and (is_redemption = false) and ((shares != 0 or is_redemption = false or loan_amount != 0))
-order by contract_bets.bet_id
-limit 5000`)
   })
 })

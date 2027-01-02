@@ -42,12 +42,12 @@ standIn({
       await answers
       return { key: `key of ${uid}` }
     },
-    getSupabaseToken: async () => null,
+    getSupabaseToken: async () => ({ jwt: 'token' }),
   },
   'web/lib/supabase/db': { updateSupabaseAuth: nothing },
   'web/lib/supabase/users': {
     getUserSafe: async (id: string) => ({ id }),
-    getPrivateUserSafe: async () => ({ id: auth.currentUser!.uid }),
+    getPrivateUser: async () => ({ id: auth.currentUser!.uid }),
   },
   'web/lib/util/cookie': { setCookie: nothing, getCookie: nothing },
   'web/lib/util/device-token': { ensureDeviceToken: nothing },
@@ -61,7 +61,7 @@ standIn({
     useWebsocketPrivateUser: nothing,
   },
   'web/hooks/use-save-visits': { getSavedContractVisitsLocally: nothing },
-  'react-hot-toast': { default: { success: nothing } },
+  'react-hot-toast': { default: { success: nothing, error: nothing } },
   'web/components/layout/row': {},
   'web/components/widgets/token-number': {},
   'client-common/hooks/use-api-subscription': {

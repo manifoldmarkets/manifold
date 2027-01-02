@@ -1,9 +1,15 @@
-import { useEffect, useRef } from 'react'
-import { useApiSubscription } from './use-api-subscription'
-import { User } from 'common/user'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+
+import {
+  onConnectionIdentified,
+  useApiSubscription,
+} from './use-api-subscription'
+import {
+  createPrivateUserSession,
+  type PrivateUserSession,
+} from '../lib/private-user-session'
+import { PrivateUser, User } from 'common/user'
 import { FullUser } from 'common/api/user-types'
-import { PrivateUser } from 'common/user'
 import { SUPPORTER_ENTITLEMENT_IDS } from 'common/supporter-config'
 
 type UserUpdate = Partial<User> & { id: string }
@@ -196,32 +202,50 @@ export const useWebsocketUser = (
 export const useWebsocketPrivateUser = (
   userId: string | undefined,
   isPageVisible: boolean,
-  getPrivateUser: () => Promise<PrivateUser | null>
+  getPrivateUser: () => Promise<PrivateUser | null>,
+  session?: PrivateUserSession
 ) => {
   const [privateUser, setPrivateUser] = useState<
     PrivateUser | null | undefined
   >()
 
+  const active = useRef<PrivateUserSession>()
+  const refresh = async () => {
+    const current = active.current
+    if (!current) return
+    const snapshot = await current.read(getPrivateUser)
+    if (snapshot && current === active.current) current.apply(snapshot)
+  }
+
   useApiSubscription({
     topics: [`private-user/${userId ?? '_'}`],
-    onBroadcast: () => {
-      getPrivateUser().then((result) => {
-        if (result) {
-          setPrivateUser(result)
-        }
-      })
-    },
+    onBroadcast: refresh,
   })
+
+  // Before identification the server filters private broadcasts. If it
+  // already succeeded before we subscribed, the initial read covers the gap.
+  useEffect(() => {
+    if (!userId) return
+    // Web shares the session with auth. Standalone callers own their state.
+    active.current = session ?? createPrivateUserSession(userId, setPrivateUser)
+    const unsubscribe = onConnectionIdentified((uid) => {
+      if (uid === userId) refresh()
+    })
+    return () => {
+      active.current = undefined
+      unsubscribe?.()
+    }
+  }, [userId, session])
 
   useEffect(() => {
     if (!isPageVisible) return
 
     if (userId) {
-      getPrivateUser().then((result) => setPrivateUser(result))
+      refresh()
     } else {
       setPrivateUser(null)
     }
-  }, [userId, isPageVisible])
+  }, [userId, session, isPageVisible])
 
   // getPrivateUser reads the signed-in account, which can differ from userId
   // during an account switch.

@@ -1,6 +1,7 @@
 // The dashboard create and update endpoints against a real Postgres engine
 // (PGlite), with real transactions: a failed statement aborts the transaction
 // and a thrown error rolls it back, as in production.
+jest.mock('api/helpers/require-profile', () => ({ requireProfile: jest.fn() }))
 jest.mock('./utils', () => ({
   LOCAL_ONLY: true,
   // Every level: the endpoint wrapper also logs requests made by staff.
@@ -24,7 +25,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { NextFunction, Request, Response } from 'express'
 import { ITask } from 'pg-promise'
 import { ENV_CONFIG, MOD_IDS } from 'common/envs/constants'
-import { User } from 'common/user'
+import { BanType, User } from 'common/user'
 import { createdashboard } from 'api/create-dashboard'
 import { updatedashboard } from 'api/update-dashboard'
 import { updateDashboardGroups } from './supabase/dashboard'
@@ -39,6 +40,7 @@ const CREATOR = 'dashboard-creator'
 const STRANGER = 'someone-else'
 
 let db: PGlite
+let creatorBan: BanType | undefined
 // Every statement sent inside a transaction, in order.
 let statements: string[] = []
 
@@ -75,6 +77,11 @@ const client = {
     async (sql) => (await db.query<Rows[number]>(sql)).rows,
     (p) => p
   ),
+  // The ban check reads the caller's account and active bans together.
+  multi: async (_sql: string, [id]: string[]) => [
+    [{ id, data: {} }],
+    id === CREATOR && creatorBan ? [{ user_id: id, ban_type: creatorBan }] : [],
+  ],
   // A transaction that commits when the function resolves and rolls back when
   // it throws. It also refuses a function that returns while statements it
   // started are still running: those are statements nobody awaited.
@@ -206,6 +213,7 @@ beforeAll(async () => {
 afterAll(() => db.close())
 beforeEach(() => {
   statements = []
+  creatorBan = undefined
   jest
     .mocked(createSupabaseDirectClient)
     .mockReturnValue(
@@ -226,6 +234,41 @@ test('the test accounts are what they claim to be', () => {
     expect(MOD_IDS).not.toContain(uid)
     expect(ENV_CONFIG.adminIds).not.toContain(uid)
   }
+})
+
+describe('dashboard posting bans', () => {
+  test('refuses creation before writing a dashboard or topics', async () => {
+    creatorBan = 'posting'
+    const before = await countDashboards()
+    const result = await create(CREATOR, 'Blocked board', ['tech'])
+    expect(result).toMatchObject({ ok: false, code: 403 })
+    expect(statements).toEqual([])
+    expect(await countDashboards()).toBe(before)
+  })
+
+  test('refuses an edit by the owner without changing the dashboard or topics', async () => {
+    creatorBan = 'posting'
+    const id = await addDashboard(['politics'])
+    const result = await update(CREATOR, id, ['tech'])
+    expect(result).toMatchObject({ ok: false, code: 403 })
+    expect(statements).toEqual([])
+    expect(await titleOf(id)).toBe('Old title')
+    expect(await topicsOf(id)).toEqual(['politics'])
+  })
+
+  test.each<[string, BanType | undefined]>([
+    ['an unbanned owner', undefined],
+    ['an owner with only a trading ban', 'trading'],
+  ])('%s can create and edit a dashboard', async (_, ban) => {
+    creatorBan = ban
+    const result = await create(CREATOR, 'My board', ['politics'])
+    expect(result.ok).toBe(true)
+    const id = String(result.body?.id)
+    expect(await titleOf(id)).toBe('My board')
+    expect((await update(CREATOR, id, ['tech'])).ok).toBe(true)
+    expect(await titleOf(id)).toBe('New title')
+    expect(await topicsOf(id)).toEqual(['tech'])
+  })
 })
 
 describe('updating a dashboard', () => {

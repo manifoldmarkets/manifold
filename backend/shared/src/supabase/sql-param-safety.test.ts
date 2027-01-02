@@ -13,6 +13,7 @@ jest.mock('shared/supabase/init', () => {
 
 import { PGlite } from '@electric-sql/pglite'
 import { API } from 'common/api/schema'
+import { ENV_CONFIG } from 'common/envs/constants'
 import { fill, LimitBet } from 'common/bet'
 import { PrivateUser, User } from 'common/user'
 import {
@@ -166,7 +167,7 @@ const loose = {
 // An API handler called the way the router calls it, minus the request.
 type Handler = (
   props: Record<string, unknown>,
-  auth?: { uid: string }
+  auth?: { uid: string; creds?: { kind: string } }
 ) => Promise<unknown>
 const handler = (h: unknown) => h as Handler
 
@@ -838,6 +839,37 @@ describe('rendered SQL is not formatted again', () => {
       expect(rendered).toContain(`'${v}'`)
     }
   })
+
+  it.each(['key', 'jwt'])(
+    'limits unlisted market access in search and profile positions (%s)',
+    async (kind) => {
+      const map = recordingMap()
+      jest.mocked(createSupabaseDirectClient).mockReturnValue(
+        asClient({
+          map,
+          oneOrNone: async () => null,
+        })
+      )
+      const uid = ENV_CONFIG.adminIds[0]
+      const auth = { uid, creds: { kind } }
+      await handler(searchMarketsLite)(
+        API['search-markets'].props.parse({}),
+        auth
+      )
+      await handler(getUserContractMetricsWithContracts)(
+        { userId: 'bettor', limit: 7 },
+        auth
+      )
+      expect(map).toHaveBeenCalledTimes(2)
+      for (const [sql, params] of map.mock.calls) {
+        const rendered = pgp.as.format(sql, params)
+        expect(rendered).toContain(`creator_id=${pgp.as.text(uid)}`)
+        expect(rendered).toMatch(
+          kind === 'jwt' ? /or true\s+or exists/i : /or false\s+or exists/i
+        )
+      }
+    }
+  )
 
   it('profile positions keep the viewer id in the privacy filter', async () => {
     let rendered = ''

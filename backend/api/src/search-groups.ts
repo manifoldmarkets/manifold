@@ -30,6 +30,7 @@ export const searchGroups: APIHandler<'search-groups'> = async (
     offset,
     limit,
     uid,
+    staffPowers: auth?.creds?.kind === 'jwt',
     addingToContract,
     // An alternative would be to create a topics view with only these lite group columns
     fieldSet:
@@ -51,6 +52,7 @@ function getSearchGroupSQL(props: {
   offset: number
   limit: number
   uid?: string
+  staffPowers: boolean
   addingToContract?: boolean
   memberGroupsOnly?: boolean
   fieldSet?: string
@@ -60,7 +62,13 @@ function getSearchGroupSQL(props: {
   return renderSql(
     select(fieldSet ?? '*'),
     from('groups'),
-    memberGroupsOnly && where(`is_group_member(id, $1) or is_admin($1)`, [uid]),
+    memberGroupsOnly &&
+      where(
+        props.staffPowers
+          ? 'is_group_member(id, $1) or is_admin($1)'
+          : 'is_group_member(id, $1)',
+        [uid]
+      ),
 
     addingToContract &&
       where(

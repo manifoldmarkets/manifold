@@ -297,7 +297,9 @@ export function editChartAnnotation(params: {
   text?: string
   probChange: number | null
 }) {
-  return call(getApiUrl('edit-chart-annotation'), 'POST', params) as Promise<{annotation: ChartAnnotation}>
+  return call(getApiUrl('edit-chart-annotation'), 'POST', params) as Promise<{
+    annotation: ChartAnnotation
+  }>
 }
 
 export function deleteChartAnnotation(params: { id: number }) {

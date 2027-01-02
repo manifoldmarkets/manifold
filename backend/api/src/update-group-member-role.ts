@@ -1,7 +1,13 @@
 import { z } from 'zod'
 
-import { isAdminId, isModId } from 'common/envs/constants'
-import { APIError, authEndpoint, validate } from './helpers/endpoint'
+import { isOfficialSportsGroupSlug } from 'common/sports'
+import {
+  APIError,
+  authEndpoint,
+  validate,
+  hasModeratorSession,
+  requireSessionIfStaff,
+} from './helpers/endpoint'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 
 const bodySchema = z
@@ -37,10 +43,7 @@ export const updatememberrole = authEndpoint(async (req, auth) => {
       throw new APIError(404, 'Member cannot be found in group')
     if (!requesterUser) throw new APIError(401, 'Your account was not found')
 
-    const isAdminRequest = isAdminId(auth.uid)
-    const isModRequest = isModId(auth.uid)
-
-    if (!isAdminRequest && !isModRequest) {
+    if (!hasModeratorSession(auth)) {
       const requesterMembership = await tx.oneOrNone(
         'select role from group_members where member_id = $1 and group_id = $2',
         [auth.uid, groupId]
@@ -57,6 +60,11 @@ export const updatememberrole = authEndpoint(async (req, auth) => {
       if (auth.uid === affectedMember.member_id && role !== 'member')
         throw new APIError(403, 'You can only change your role to a lower role')
     }
+
+    // An official sports topic is made by a sports job or a signed-in admin,
+    // never with an API key. An admin or mod sets who runs it from a session.
+    if (isOfficialSportsGroupSlug(group.slug))
+      requireSessionIfStaff(auth, 'change an official sports topic')
 
     const ret = await tx.one(
       `update group_members

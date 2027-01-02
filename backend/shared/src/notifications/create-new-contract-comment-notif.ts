@@ -49,7 +49,8 @@ export const createCommentOnContractNotification = async (
   sourceContract: Contract,
   repliedUsersInfo: replied_users_info,
   taggedUserIds: string[],
-  requiresResponse: boolean
+  requiresResponse: boolean,
+  staffPowers = true
 ) => {
   // Bots deliver silently. Temporary blanket mute until the per-user bot
   // notification level ships; see PR #4001. isBot is the users.is_bot column
@@ -120,8 +121,7 @@ export const createCommentOnContractNotification = async (
   if (
     taggedUserIds?.includes(ALL_TRADERS_ID) &&
     (sourceUser.id === sourceContract.creatorId ||
-      isAdminId(sourceUser.id) ||
-      isModId(sourceUser.id))
+      (staffPowers && (isAdminId(sourceUser.id) || isModId(sourceUser.id))))
   ) {
     const allBettors = await getUniqueBettorIds(sourceContract.id, pg)
     const allVoters = await getUniqueVoterIds(sourceContract.id, pg)

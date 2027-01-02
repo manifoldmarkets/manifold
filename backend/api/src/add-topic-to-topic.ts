@@ -1,10 +1,11 @@
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { APIError, APIHandler } from './helpers/endpoint'
+import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 import { isAdminId, isModId } from 'common/envs/constants'
 import { revalidateStaticProps } from 'shared/utils'
 import { groupPath } from 'common/group'
 
-export const addOrRemoveTopicFromTopic: APIHandler<
+const addOrRemoveTopicFromTopicMain: APIHandler<
   'group/by-id/:topId/group/:bottomId'
 > = async (props, auth) => {
   const { topId, bottomId, remove } = props
@@ -45,3 +46,7 @@ export const addOrRemoveTopicFromTopic: APIHandler<
     continue: continuation,
   }
 }
+
+// Arranging topics is the same control as adding one to a market.
+export const addOrRemoveTopicFromTopic: APIHandler<'group/by-id/:topId/group/:bottomId'> =
+  onlyUsersWhoCanPerformAction('addTopic', addOrRemoveTopicFromTopicMain)

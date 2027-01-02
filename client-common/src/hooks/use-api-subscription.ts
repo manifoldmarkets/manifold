@@ -8,6 +8,9 @@ const client =
     ? new APIRealtimeClient(getWebsocketUrl())
     : undefined
 
+export const onConnectionIdentified = (listener: (uid: string) => void) =>
+  client?.onConnectionIdentified(listener)
+
 // The server only sends a user's own topics (their notifications, private
 // user and messages) to a connection that has shown it is that user.
 //
@@ -16,12 +19,14 @@ const client =
 // the socket is replaced at once, without waiting for any token, and every
 // topic the page is subscribed to is sent again on the new one.
 export function setWebsocketFirebaseUser(
-  fbUser: { uid: string; getIdToken: () => Promise<string> } | null | undefined
+  fbUser: { uid: string; getIdToken: () => Promise<string> } | null | undefined,
+  options?: { afterSignup: boolean }
 ) {
   client?.setUser(
     fbUser
       ? { uid: fbUser.uid, getToken: () => fbUser.getIdToken() }
-      : undefined
+      : undefined,
+    options
   )
 }
 

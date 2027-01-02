@@ -9,7 +9,12 @@ import { getAnswer, updateAnswer } from 'shared/supabase/answers'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getContract, getUser } from 'shared/utils'
 import { z } from 'zod'
-import { APIError, authEndpoint, validate } from './helpers/endpoint'
+import {
+  APIError,
+  authEndpoint,
+  requireSignedInSession,
+  validate,
+} from './helpers/endpoint'
 import { getActiveUserBans } from './helpers/rate-limit'
 
 const bodySchema = z
@@ -77,6 +82,17 @@ export const editanswercpmm = authEndpoint(async (req, auth) => {
     !isModOrAdmin
   )
     throw new APIError(403, 'Contract owner, mod, or answer owner required')
+
+  // Where only the creator adds answers, an admin's or mod's answer is there
+  // by a staff override (create-answer-cpmm.ts). Renaming it within the hour
+  // is part of that override, so it takes a session as adding it did.
+  if (
+    (isAdminId(auth.uid) || isModId(auth.uid)) &&
+    answer.userId === auth.uid &&
+    contract.creatorId !== auth.uid &&
+    contract.addAnswersMode !== 'ANYONE'
+  )
+    requireSignedInSession(auth, "edit an answer on someone else's market")
 
   const update = removeUndefinedProps({ text, color })
   await updateAnswer(pg, answerId, update)

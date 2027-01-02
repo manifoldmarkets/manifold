@@ -281,7 +281,14 @@ class Connection {
    * token on this socket. Cheap to call often. One runs at a time; calls made
    * meanwhile are folded into one more run after it.
    */
-  syncIdentity() {
+  async syncIdentity(afterSignup = false) {
+    if (afterSignup) {
+      // A pre-signup refusal can arrive after the profile was created.
+      await this.identifying
+      if (this.retired) return
+      // Retry the same credential, but still respect server rate limits.
+      if (this.failed !== undefined) this.retryAt = 0
+    }
     if (this.identifying) {
       this.identifyAgain = true
       return this.identifying
@@ -342,9 +349,13 @@ class Connection {
       this.identifyFailed(slowDown ? undefined : credential)
       throw err
     }
+    if (this.retired) return
+    // A change of uid always gets a new socket. A new token alone doesn't.
+    const firstConfirmation = this.confirmed === undefined
     this.confirmed = credential
     this.failures = 0
     this.retryAt = 0
+    if (firstConfirmation) client.notifyIdentified(user.uid)
   }
 
   private identifyFailed(credential?: string) {
@@ -368,6 +379,7 @@ export class APIRealtimeClient {
   // Who is signed in. With nobody, the connection is anonymous and only gets
   // public topics.
   user?: RealtimeUser
+  private identifiedListeners = new Set<(uid: string) => void>()
   private warnedNoTls = false
   // Set by close(). Until connect() is called, nothing reopens the client.
   private closed = false
@@ -416,6 +428,17 @@ export class APIRealtimeClient {
     if (connection !== this.connection) return
     connection.retire('Heartbeat failed.')
     this.waitAndReconnect()
+  }
+
+  onConnectionIdentified(listener: (uid: string) => void) {
+    this.identifiedListeners.add(listener)
+    return () => {
+      this.identifiedListeners.delete(listener)
+    }
+  }
+
+  notifyIdentified(uid: string) {
+    this.identifiedListeners.forEach((listener) => listener(uid))
   }
 
   // For the connection in use to hand over a broadcast.
@@ -470,7 +493,7 @@ export class APIRealtimeClient {
    * nothing still arriving on the old socket reaches the new one. The topics
    * the app is subscribed to are sent again when the new socket opens.
    */
-  setUser(user: RealtimeUser | undefined) {
+  setUser(user: RealtimeUser | undefined, options?: { afterSignup: boolean }) {
     const changed = user?.uid !== this.user?.uid
     this.user = user
     // A sign-out also replaces a socket that has identified when no user was
@@ -478,7 +501,7 @@ export class APIRealtimeClient {
     if ((changed || !user) && this.connection.identityStarted && !this.closed) {
       this.connect()
     }
-    return this.connection.syncIdentity()
+    return this.connection.syncIdentity(options?.afterSignup)
   }
 
   /** See Connection.syncIdentity. */

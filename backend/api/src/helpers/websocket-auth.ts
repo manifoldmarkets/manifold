@@ -2,6 +2,7 @@ import * as admin from 'firebase-admin'
 
 import { LOCAL_ONLY } from 'shared/utils'
 import { WebsocketAuthenticator } from 'shared/websockets/server'
+import { requireProfile } from './require-profile'
 
 // Who a websocket connection is, from what it sent in `identify`. The same
 // check that parseCredentials and lookupUser in ./endpoint make for a Bearer
@@ -29,6 +30,7 @@ export const authenticateWebsocket: WebsocketAuthenticator = async ({
     // data. shared/utils refuses to start with LOCAL_ONLY set on a deployed
     // instance.
     if (!uid) throw new Error('Missing uid (LOCAL_ONLY mode).')
+    await requireProfile(uid)
     return { uid, expiresAt: Number.POSITIVE_INFINITY }
   }
   if (!token) throw new Error('Missing Firebase ID token.')
@@ -36,5 +38,6 @@ export const authenticateWebsocket: WebsocketAuthenticator = async ({
   if (typeof decoded.user_id !== 'string') {
     throw new Error('JWT must contain Manifold user ID.')
   }
+  await requireProfile(decoded.user_id)
   return { uid: decoded.user_id, expiresAt: decoded.exp * 1000 }
 }

@@ -3,6 +3,7 @@ import { Server as HttpServer } from 'node:http'
 import { createClient } from '@redis/client'
 import { Server as WebSocketServer, RawData, WebSocket } from 'ws'
 import { isError } from 'lodash'
+import { describeTokenError } from 'shared/monitoring/redact'
 import { LOCAL_DEV, log, metrics } from 'shared/utils'
 import {
   ClientIdentity,
@@ -98,8 +99,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 function parseJson(data: RawData): unknown {
   try {
     return JSON.parse(data.toString())
-  } catch (err) {
-    log.error(err)
+  } catch {
+    // JSON.parse can quote the token. processMessage logs the fixed error below.
     throw new MessageParseError('Message was not valid UTF-8 encoded JSON.')
   }
 }
@@ -182,7 +183,7 @@ async function identify(
     identity = await authenticate({ uid, token })
   } catch (err) {
     // A bad token, or a check that could not be made: the two look alike.
-    log.debug('Websocket identify refused.', { error: serializeError(err) })
+    log.debug('Websocket identify refused.', describeTokenError(err))
     throw new WebsocketRequestError(
       'Could not verify that token.',
       WS_ACK_CODES.unverified

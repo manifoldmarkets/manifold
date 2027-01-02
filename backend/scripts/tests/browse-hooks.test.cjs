@@ -20,6 +20,7 @@ const useEvent = load('client-common/src/hooks/use-event.ts', {
   },
 })
 const json = load('common/src/util/json.ts', {})
+const valueStore = load('web/hooks/use-value-store.ts', { react: React })
 const persistent = load('web/hooks/use-persistent-local-state.ts', {
   react: React,
   'common/util/json': json,
@@ -708,6 +709,7 @@ test('Supabase auth can reset REST and realtime credentials after logout', () =>
     {
       'common/supabase/utils': { createClient: () => db },
       'common/envs/constants': { ENV_CONFIG: {} },
+      'web/hooks/use-value-store': valueStore,
     },
     { process: { env: {} } }
   )
@@ -731,6 +733,7 @@ async function authFixture() {
     {
       'common/supabase/utils': { createClient: () => db },
       'common/envs/constants': { ENV_CONFIG: {} },
+      'web/hooks/use-value-store': valueStore,
     },
     { process: { env: {} } }
   )
@@ -755,14 +758,15 @@ async function authFixture() {
         },
       },
       'web/lib/firebase/users': { auth, firebaseLogout: async () => {} },
+      'web/lib/native/native-message-source': { isShellPage: () => false },
+      'common/api/schema': { MAX_SIGNUP_VISITS: 100 },
+      'common/util/json': json,
+      'common/util/time': { sleep: async () => {} },
       'web/lib/api/api': {
         getSupabaseToken: () => tokenRequest(),
         createUser: () => {
           throw new Error('Unexpected signup')
         },
-      },
-      'web/hooks/use-state-check-equality': {
-        useStateCheckEquality: React.useState,
       },
       'common/envs/constants': {
         AUTH_COOKIE_NAME: 'auth',
@@ -789,6 +793,10 @@ async function authFixture() {
       'client-common/hooks/use-websocket-user': {
         trackUserChanges: () => ({ since: {}, stop: noop }),
       },
+      'client-common/lib/private-user-session': load(
+        'client-common/src/lib/private-user-session.ts',
+        {}
+      ),
       'client-common/hooks/use-api-subscription': {
         setWebsocketFirebaseUser: (user) =>
           websocketUsers.push(user?.uid ?? null),
@@ -799,9 +807,9 @@ async function authFixture() {
       },
       'web/lib/supabase/users': {
         getUserSafe: async (id) => ({ id }),
-        getPrivateUserSafe: async () => ({ id: auth.currentUser.uid }),
+        getPrivateUser: async () => ({ id: auth.currentUser.uid }),
       },
-      'react-hot-toast': { default: { success: noop } },
+      'react-hot-toast': { default: { success: noop, error: noop } },
       'web/lib/util/device-token': { ensureDeviceToken: () => 'device' },
       './layout/row': { Row: noop },
       './widgets/token-number': { TokenNumber: noop },
@@ -900,6 +908,50 @@ test('the notification bell resumes from the newest HTTP row after a live delive
   assert.equal(stored.get('latest-notification-time-bob'), live.createdTime)
 })
 
+test("a late notification read never lands in the next account's cache", async () => {
+  const reads = { alice: deferred(), bob: deferred() }
+  let userId = 'alice'
+  const api = () => reads[userId].promise
+
+  const stored = new Map()
+  // Like the real hook: the setter writes to whichever key is current.
+  function usePersistentLocalState(initialValue, key) {
+    const [value, setValue] = React.useState(
+      () => stored.get(key) ?? initialValue
+    )
+    React.useEffect(() => {
+      if (value !== undefined) stored.set(key, value)
+    }, [key, value])
+    return [value, setValue, true]
+  }
+  const { useNotifications } = load(
+    'client-common/src/hooks/use-notifications.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'client-common/hooks/use-api-subscription': {
+        useApiSubscription: () => {},
+      },
+    }
+  )
+  const bell = await mount(() =>
+    useNotifications(userId, api, usePersistentLocalState, 30, true)
+  )
+
+  userId = 'bob'
+  await bell.rerender()
+  await act(async () => reads.bob.resolve([{ id: 'bob-1', createdTime: 5 }]))
+  await act(async () =>
+    reads.alice.resolve([{ id: 'alice-private', createdTime: 10 }])
+  )
+
+  assert.deepEqual(
+    Array.from(stored.get('notifications-bob'), (n) => n.id),
+    ['bob-1']
+  )
+  assert.equal(stored.get('latest-notification-time-bob'), 5)
+})
+
 test('same-user refresh failure retains the JWT, and a later refresh replaces it', async () => {
   const f = await authFixture()
   await act(async () => f.change('alice'))
@@ -930,16 +982,17 @@ test('account change clears the previous JWT immediately, even if new credential
   assert.equal(f.realtime.at(-1), null)
   // The websocket hears of Bob at once, while his credentials are pending.
   assert.equal(f.websocketUsers.at(-1), 'bob')
-  assert.equal(f.probe.value.props.value.authLoaded, false)
+  assert.equal(f.probe.value.props.value, undefined)
   await act(async () => {
     next.reject(new Error('offline'))
     await pending
   })
   assert.equal(f.db.rest.headers.Authorization, undefined)
-  assert.equal(f.probe.value.props.value.user.id, 'bob')
+  assert.equal(f.probe.value.props.value, undefined)
   f.request(async () => ({ jwt: 'jwt-bob' }))
   await act(async () => f.change('bob'))
   assert.equal(f.db.rest.headers.Authorization, 'Bearer jwt-bob')
+  assert.equal(f.probe.value.props.value.user.id, 'bob')
 })
 
 for (const nextUser of [null, 'bob']) {

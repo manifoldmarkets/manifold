@@ -18,21 +18,26 @@ import {
   SupabaseTransaction,
 } from 'shared/supabase/init'
 import { getUser, sanitizeJsonContent } from 'shared/utils'
-import { APIError, APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
 export const createPost: APIHandler<'create-post'> =
   onlyUsersWhoCanPerformAction('post', async (props, auth) => {
-    const pg = createSupabaseDirectClient()
-
     const { title, content, isAnnouncement, visibility, isChangeLog } = props
-    if ((isAnnouncement || isChangeLog) && !isAdminId(auth.uid)) {
-      throw new APIError(
-        403,
-        'Only admins can create announcement or changelog posts'
-      )
+    if (isAnnouncement || isChangeLog) {
+      if (!isAdminId(auth.uid))
+        throw new APIError(
+          403,
+          'Only admins can create announcement or changelog posts'
+        )
+      requireSignedInSession(auth, 'create announcements or changelog posts')
     }
 
+    const pg = createSupabaseDirectClient()
     const creator = await getUser(auth.uid)
     if (!creator) throw new APIError(401, 'Your account was not found')
 
