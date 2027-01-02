@@ -13,7 +13,6 @@ import {
   calculatePositionFreeLoan,
   canClaimDailyFreeLoan,
   canTakeLoans,
-  filterLoanEquityMetrics,
   isMarketEligibleForLoan,
   getMidnightPacific,
 } from 'common/loans'
@@ -23,10 +22,7 @@ import { UserBan } from 'common/user'
 import { Txn } from 'common/txn'
 import { txnToRow } from 'shared/txn/run-txn'
 import { filterDefined } from 'common/util/array'
-import {
-  getUnresolvedContractMetricsContractsAnswers,
-  getUnresolvedStatsForToken,
-} from 'shared/update-user-portfolio-histories-core'
+import { getUnresolvedContractMetricsContractsAnswers } from 'shared/update-user-portfolio-histories-core'
 import { keyBy, sumBy } from 'lodash'
 import { getInsertQuery } from 'shared/supabase/utils'
 import {
@@ -37,14 +33,19 @@ import {
 import { runTransactionWithRetries } from 'shared/transact-with-retries'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import {
+  assertLoanMarketsUnresolved,
+  assertLoansRecorded,
+  assertLoansSwitchedOn,
   getTransactionStartTime,
   incrementLoanFieldsQuery,
+  LoanMarketResolvedError,
 } from 'shared/helpers/user-contract-loans'
 import {
   getFreeLoanRate,
   getMaxLoanNetWorthPercent,
 } from 'common/supporter-config'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
+import { getLoanEquity } from './helpers/loan-portfolio'
 
 export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
   const pg = createSupabaseDirectClient()
@@ -88,14 +89,6 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
     )
   }
 
-  // Check if loans are globally disabled
-  const loanStatus = await pg.oneOrNone<{ status: boolean }>(
-    `SELECT status FROM system_trading_status WHERE token = 'LOAN'`
-  )
-  if (loanStatus?.status === false) {
-    throw new APIError(503, 'Free loans are temporarily disabled')
-  }
-
   // Get last claim time
   const lastClaimResult = await pg.oneOrNone<{ last_free_loan_claim: Date }>(
     `SELECT last_free_loan_claim FROM users WHERE id = $1`,
@@ -122,6 +115,8 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
           await tx.oneOrNone('select 1 from users where id = $1 for update', [
             userId,
           ])
+
+          await assertLoansSwitchedOn(tx)
 
           // Re-check claim availability under the lock, against the day the
           // claim will be stamped with (NOW() below), not the app clock.
@@ -199,6 +194,9 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
            ${incrementLoansQ};
            ${updateLastClaimQuery}`
           )
+          assertLoansRecorded(res[2], distributions)
+          await assertLoanMarketsUnresolved(tx, distributions)
+          await assertLoansSwitchedOn(tx, { untilCommit: true })
           const userUpdates = res[0] as UserUpdate[]
           return { userUpdates, amount, distributions }
         },
@@ -206,6 +204,8 @@ export const claimFreeLoan: APIHandler<'claim-free-loan'> = async (_, auth) => {
         {
           mode: 'default',
           isExpectedError: (error) => error instanceof APIError,
+          // Plan the loan again without the market that resolved.
+          isRetryableError: (error) => error instanceof LoanMarketResolvedError,
         }
       )
     }, [userId])
@@ -235,21 +235,14 @@ const planFreeLoan = async (
 ) => {
   // Get all unresolved contract metrics and contracts
   const { metrics, contracts } =
-    await getUnresolvedContractMetricsContractsAnswers(tx, [userId])
+    await getUnresolvedContractMetricsContractsAnswers(tx, [userId], {
+      checkCollectable: true,
+      skipUpdatedMetrics: true,
+    })
   const contractsById = keyBy(contracts, 'id')
 
-  // Calculate portfolio value (net of loans) and loan totals.
-  // Perps neither receive loans nor collateralize them — exclude from equity.
-  const { value: portfolioValueNet } = getUnresolvedStatsForToken(
-    'MANA',
-    filterLoanEquityMetrics(metrics, contractsById),
-    contractsById
-  )
-
-  // Calculate equity from net portfolio value (already excludes loans).
   // Using equity prevents the compounding loop where borrowing increases borrowing capacity.
-  // Note: Balance is not included since loans are taken against positions.
-  const equity = Math.max(0, portfolioValueNet)
+  const { equity, loanTotal } = getLoanEquity(metrics, contractsById)
 
   // Calculate limits based on equity (tier-specific max loan)
   const maxLoan = calculateMaxGeneralLoanAmount(equity, maxLoanPercent)
@@ -268,6 +261,7 @@ const planFreeLoan = async (
 
   // Filter to eligible MANA markets with positions
   const eligibleMetrics = metrics.filter((m) => {
+    if (m.collectable === false) return false
     const contract = contractsById[m.contractId]
     if (!contract) return false
     if (contract.token !== 'MANA') return false
@@ -389,16 +383,11 @@ const planFreeLoan = async (
     }
   })
 
-  // Sum up current loans
-  const currentFreeLoan = sumBy(metrics, (m) => m.loan ?? 0)
-  const currentMarginLoan = sumBy(metrics, (m) => m.marginLoan ?? 0)
-  const totalLoan = currentFreeLoan + currentMarginLoan
-
   // Calculate total free loan available (before applying limits)
   const totalFreeLoanAvailable = sumBy(positionFreeLoan, (p) => p.freeLoan)
 
   // Apply limits
-  const availableUnderCap = Math.max(0, maxLoan - totalLoan)
+  const availableUnderCap = Math.max(0, maxLoan - loanTotal)
   const availableToday = Math.max(0, dailyLimit - todayLoans)
   const amount = Math.min(
     totalFreeLoanAvailable,

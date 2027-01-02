@@ -79,9 +79,11 @@ const repayLoanLocked = async (
   const now = Date.now()
 
   // Get all user's contract metrics with loans
-  const { metrics } = await getUnresolvedContractMetricsContractsAnswers(tx, [
-    userId,
-  ])
+  const { metrics } = await getUnresolvedContractMetricsContractsAnswers(
+    tx,
+    [userId],
+    { skipUpdatedMetrics: true }
+  )
 
   // Market-specific repayment
   if (contractId) {

@@ -9,7 +9,7 @@ import {
   log,
   prefixedContractColumnsToSelect,
 } from 'shared/utils'
-import { Dictionary, groupBy, sortBy, sumBy, uniq } from 'lodash'
+import { compact, Dictionary, groupBy, sortBy, sumBy, uniq } from 'lodash'
 import {
   Contract,
   ContractToken,
@@ -31,6 +31,7 @@ import { bulkInsert } from 'shared/supabase/utils'
 import { type User } from 'common/user'
 import { convertAnswer, convertContract } from 'common/supabase/contracts'
 import { Answer } from 'common/answer'
+import { Collectable, ExactDebt, ExactProb, hasValidShares } from 'common/loans'
 import {
   renderSql,
   select,
@@ -238,13 +239,62 @@ export async function updateUserPortfolioHistoriesCore(userIds?: string[]) {
   log('Done.')
 }
 
+// Whether a new loan on the position would be collected (see Collectable).
+// Trades find a position by the copy of its ids in its data, and write to the
+// row that has those as its own. So they have to be this row's, and no other
+// row may have them. A trade doesn't find one without an answerId, not even
+// null, and starts it over without its loans.
+//
+// Only binary and multiple choice markets collect loans when they resolve. A
+// multiple choice one can't without its copy of its answers. A binary position
+// has no answer. A few have a stray second row that does, and then a trigger
+// (update_null_answer_metrics) overwrites the loans of the first with those of
+// the second.
+const COLLECTABLE_SQL = `(
+  ucm.data->'userId' = to_jsonb(ucm.user_id)
+  and ucm.data->'contractId' = to_jsonb(ucm.contract_id)
+  and ucm.data->'answerId' = coalesce(to_jsonb(ucm.answer_id), 'null')
+  and count(*) over (
+    partition by ucm.data->>'userId', ucm.data->>'contractId',
+      ucm.data->>'answerId'
+  ) = 1
+  and c.data->'id' = to_jsonb(c.id)
+  and case
+    when c.mechanism in ${MULTI_CPMM_MECHANISMS_SQL}
+      then a.contract_id = c.id and c.data ? 'answers'
+    when c.mechanism = 'cpmm-1' then not exists (
+      select 1 from user_contract_metrics other
+      where other.user_id = ucm.user_id
+        and other.contract_id = ucm.contract_id
+        and other.answer_id is not null
+    )
+  end
+) is true`
+
 export const getUnresolvedContractMetricsContractsAnswers = async (
   pg: SupabaseDirectClient,
-  userIds: string[]
+  userIds: string[],
+  options: {
+    // Reads everything as of one moment, in any transaction. Without it, and
+    // outside a repeatable-read transaction, trades can land between the three
+    // queries: the prices of a market and of an answer may never have held
+    // together.
+    oneSnapshot?: boolean
+    // Gives what is owed on each position and each answer's probability as
+    // the decimals the database holds, too. Leaves out answers whose
+    // probability is missing or isn't from 0 to 1.
+    exact?: boolean
+    // Says for each position whether a loan on it would be collected. Goes by
+    // the rows' own ids, as writing a loan does, not the copies in their data.
+    checkCollectable?: boolean
+    // Leaves updatedMetricsByContract empty. Working it out throws if any
+    // position has no shares, or its market no copy of its answers.
+    skipUpdatedMetrics?: boolean
+  } = {}
 ): Promise<{
-  metrics: RankedContractMetric[]
+  metrics: (RankedContractMetric & ExactDebt & Collectable)[]
   contracts: MarketContract[]
-  answers: Answer[]
+  answers: (Answer & ExactProb)[]
   updatedMetricsByContract: Dictionary<Omit<ContractMetric, 'id'>[]>
 }> => {
   const sharedClauses = [
@@ -259,6 +309,11 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     select(
       `ucm.data, ucm.loan, ucm.margin_loan, coalesce((c.data->'isRanked')::boolean, true) as is_ranked`
     ),
+    options.exact && select('(ucm.loan + ucm.margin_loan)::text as exact_debt'),
+    options.checkCollectable &&
+      select(
+        `ucm.user_id, ucm.contract_id, ucm.answer_id, ${COLLECTABLE_SQL} as collectable`
+      ),
     from('user_contract_metrics ucm'),
     join('contracts as c on ucm.contract_id = c.id'),
     leftJoin('answers as a on ucm.answer_id = a.id'),
@@ -266,6 +321,7 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
   )
   const contractsSql = renderSql(
     select(`distinct on (c.id) ${prefixedContractColumnsToSelect}`),
+    options.checkCollectable && select('c.id as own_id'),
     from('contracts as c'),
     join('user_contract_metrics ucm on ucm.contract_id = c.id'),
     leftJoin('answers as a on ucm.answer_id = a.id'),
@@ -273,19 +329,35 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
   )
   const answersSql = renderSql(
     select('distinct on (a.id) a.*'),
+    options.exact && select('a.prob::text as exact_prob'),
     from('answers as a'),
     join('user_contract_metrics ucm on ucm.answer_id = a.id'),
     join('contracts as c on ucm.contract_id = c.id'),
-    ...sharedClauses
+    ...sharedClauses,
+    options.exact && where('a.prob between 0 and 1')
   )
 
-  const results = await pg.multi(
-    `
+  const results = options.oneSnapshot
+    ? await multiInOneStatement(
+        pg,
+        [metricsSql, contractsSql, answersSql],
+        [userIds]
+      )
+    : await pg.multi(
+        `
     ${metricsSql};
     ${contractsSql};
     ${answersSql};
     `,
-    [userIds]
+        [userIds]
+      )
+  // A market can't resolve while a position on it has no valid shares.
+  const stuckContractIds = new Set(
+    options.checkCollectable
+      ? results[0]
+          .filter((r) => !hasValidShares(r.data))
+          .map((r) => r.contract_id)
+      : []
   )
   const allMetrics = results[0].map(
     (r) =>
@@ -294,11 +366,27 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
         loan: r.loan ?? r.data.loan ?? 0,
         marginLoan: r.margin_loan ?? r.data.marginLoan ?? 0,
         isRanked: r.is_ranked,
-      } as RankedContractMetric)
+        ...(options.exact && { exactDebt: r.exact_debt ?? undefined }),
+        ...(options.checkCollectable && {
+          userId: r.user_id,
+          contractId: r.contract_id,
+          answerId: r.answer_id,
+          collectable: r.collectable && !stuckContractIds.has(r.contract_id),
+        }),
+      } as RankedContractMetric & ExactDebt & Collectable)
   )
-  const contracts = results[1].map<MarketContract>(convertContract)
+  const contracts = results[1].map((r) => {
+    const contract = convertContract<MarketContract>(r)
+    if (!options.checkCollectable) return contract
+    return {
+      ...contract,
+      id: r.own_id as string,
+      // Looking for an answer in a broken copy of them could throw.
+      ...(isMultiCpmm(contract) && { answers: compact(contract.answers) }),
+    }
+  })
   const loadedContractIds = new Set(contracts.map((c) => c.id))
-  // Callers that run this on their own connection (the loan endpoints) get
+  // Callers that run this on their own connection without oneSnapshot get
   // no snapshot guarantee, so never hand back a metric or answer whose
   // contract did not come with it: the consumers index contractsById and
   // would throw. Under the scheduler's repeatable-read transaction this does
@@ -306,7 +394,10 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
   const orphanMetrics = allMetrics.filter(
     (m) => !loadedContractIds.has(m.contractId)
   )
-  const allAnswers = results[2].map(convertAnswer)
+  const allAnswers = results[2].map((r): Answer & ExactProb => ({
+    ...convertAnswer(r),
+    ...(options.exact && { exactProb: r.exact_prob ?? undefined }),
+  }))
   const orphanAnswers = allAnswers.filter(
     (a) => !loadedContractIds.has(a.contractId)
   )
@@ -339,8 +430,9 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
       ? metricsByContractId[c.id]
       : [],
   }))
-  const { metricsByContract } =
-    calculateUpdatedMetricsForContracts(contractsWithMetrics)
+  const { metricsByContract } = calculateUpdatedMetricsForContracts(
+    options.skipUpdatedMetrics ? [] : contractsWithMetrics
+  )
 
   return {
     metrics,
@@ -348,6 +440,27 @@ export const getUnresolvedContractMetricsContractsAnswers = async (
     answers,
     updatedMetricsByContract: metricsByContract,
   }
+}
+
+// Like pg.multi, but as a single statement, which always sees one snapshot.
+// The rows come as JSON: same numbers, with timestamps as ISO strings.
+const multiInOneStatement = async (
+  pg: SupabaseDirectClient,
+  queries: string[],
+  values: unknown[]
+): ReturnType<SupabaseDirectClient['multi']> => {
+  const rows = await pg.manyOrNone(
+    queries
+      .map(
+        (query, i) =>
+          `select ${i} as query, row_to_json(q) as row from (${query}) q`
+      )
+      .join('\nunion all\n'),
+    values
+  )
+  return queries.map((_, i) =>
+    rows.filter((r) => r.query === i).map((r) => r.row)
+  )
 }
 
 const getPortfolioSnapshot = async (

@@ -21,6 +21,7 @@ import {
 } from 'common/contract'
 import { ContractMetric, getMaxSharesOutcome } from 'common/contract-metric'
 import { SWEEPIES_MARKET_TOOLTIP } from 'common/envs/constants'
+import { getTotalLoan } from 'common/loans'
 import {
   formatPrice as formatPerpPrice,
   inferPriceDecimals as inferPerpPriceDecimals,
@@ -89,6 +90,11 @@ export type BetFilter =
   | 'limit_bet'
 
 const JUNE_1_2022 = new Date('2022-06-01T00:00:00.000Z').valueOf()
+
+// Free and margin loan. A resolved market's payout has settled them, though the
+// metric keeps them.
+const getOutstandingLoan = (contract: Contract, metric: ContractMetric) =>
+  contract.isResolved ? 0 : getTotalLoan(metric)
 
 const getSortProb = (c: MarketContract) => {
   if (c.mechanism !== 'cpmm-1' || c.outcomeType !== 'BINARY') return undefined
@@ -609,7 +615,7 @@ function BetsTable(props: {
     dayPctChange: (c) =>
       -(metricsByContractId[c.id].from?.day.profitPercent ?? 0),
     costBasis: (c) => -(metricsByContractId[c.id].invested ?? 0),
-    loan: (c) => -(metricsByContractId[c.id].loan ?? 0),
+    loan: (c) => -getOutstandingLoan(c, metricsByContractId[c.id]),
     prob: (c) => -(getSortProb(c) ?? 0),
     dayPriceChange: (c) => -(c.mechanism === 'cpmm-1' ? c.probChanges.day : 0),
     volume24h: (c) => -c.volume24Hours,
@@ -1110,9 +1116,7 @@ function BetsTable(props: {
                             {value === 'loan' && (
                               <div className="text-ink-900 font-semibold">
                                 {formatWithToken({
-                                  amount:
-                                    (metric.loan ?? 0) +
-                                    (metric.marginLoan ?? 0),
+                                  amount: getOutstandingLoan(contract, metric),
                                   token: contract.token,
                                 })}
                               </div>
