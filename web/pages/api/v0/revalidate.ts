@@ -6,7 +6,9 @@ import { z } from 'zod'
 const queryParams = z
   .object({
     // This secret is stored in both Firebase and Vercel's environment variables, as API_SECRET.
-    apiSecret: z.string(),
+    // The backend should send it in the x-api-secret header, because addresses
+    // end up in access logs. The query is only for backends not yet updated.
+    apiSecret: z.string().optional(),
     // Path after domain: e.g. "/JamesGrugett/will-pete-buttigieg-ever-be-us-pres"
     pathToRevalidate: z.string(),
   })
@@ -33,9 +35,10 @@ export default async function handler(
     })
   }
 
-  const { apiSecret, pathToRevalidate } = params
+  const { pathToRevalidate } = params
+  const apiSecret = req.headers['x-api-secret'] ?? params.apiSecret
 
-  if (apiSecret !== process.env.API_SECRET) {
+  if (!apiSecret || apiSecret !== process.env.API_SECRET) {
     return res.status(401).json({ message: 'Invalid api secret' })
   }
 

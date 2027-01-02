@@ -37,6 +37,9 @@ export const UserPositionSearchButton = (props: {
   }, [term])
   const metrics = useSavedContractMetrics(contract)
   const ref = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (searchUsers) ref.current?.focus({ preventScroll: true })
+  }, [searchUsers])
   return (
     <Row className={'flex-row-reverse items-center'}>
       {!searchUsers && displayUser ? (
@@ -106,7 +109,6 @@ export const UserPositionSearchButton = (props: {
         <Col className={'relative mr-1 h-9'}>
           <Input
             ref={ref}
-            autoFocus={true}
             placeholder={'Search users'}
             type={'text'}
             className={'w-full'}
@@ -131,7 +133,7 @@ export const UserPositionSearchButton = (props: {
               >
                 <MenuItems
                   static
-                  className="divide-ink-100 bg-canvas-0 ring-ink-1000 absolute -right-20 mt-2 w-48 origin-top-right cursor-pointer divide-y  rounded-md shadow-lg ring-1 ring-opacity-5 transition duration-100 ease-out focus:outline-none sm:right-0 sm:w-full"
+                  className="divide-ink-100 bg-canvas-0 ring-ink-1000 absolute -right-10 mt-2 w-48 origin-top-right cursor-pointer divide-y  rounded-md shadow-lg ring-1 ring-opacity-5 transition duration-100 ease-out focus:outline-none sm:right-0 sm:w-full"
                 >
                   <div className="py-1">
                     {users.map((user) => (

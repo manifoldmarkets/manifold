@@ -109,8 +109,14 @@ export type User = {
   shouldShowWelcome?: boolean
   lastBetTime?: number
   currentBettingStreak?: number
+  // The longest streak that has ended, kept when the streak resets (since
+  // Nov 2026; earlier ones only show through streak bonus txns).
+  longestBettingStreak?: number
   streakForgiveness: number
   lastStreakFreezeTime?: number // timestamp when a streak freeze was last used
+  // Times a freeze saved the streak, counted by reset-betting-streaks since
+  // the Close Call trophy shipped (Nov 2026).
+  streakFreezesUsed?: number
   hasSeenLoanModal?: boolean
   hasSeenContractFollowModal?: boolean
   // Set when a reader closes the /perps explainer. Until then the page opens
@@ -200,6 +206,7 @@ export type User = {
 
 export type PrivateUser = {
   id: string // same as User.id
+  learnSteps?: import('./learn-steps').LearnStep[]
   email?: string
   old_e_mail?: string // saved from deleted users
   manaBonusSent?: boolean

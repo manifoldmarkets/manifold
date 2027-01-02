@@ -1,6 +1,32 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { BoardColumns, TileKind, tileSpan } from './board-layout'
+import {
+  BoardColumns,
+  highlightLayout,
+  spotlightNeighbors,
+  TileKind,
+  tileSpan,
+} from './board-layout'
+
+test('a narrow board keeps its carousel without a side column', () => {
+  for (const width of [0, 366, 640, 759]) {
+    assert.deepEqual(highlightLayout(width, 3), {
+      wide: false,
+      showPicker: false,
+    })
+  }
+})
+
+test('a wide scoreboard only needs a picker for multiple fixtures', () => {
+  for (const width of [760, 960, 1152]) {
+    for (const count of [1, 2, 3]) {
+      assert.deepEqual(highlightLayout(width, count), {
+        wide: true,
+        showPicker: count > 1,
+      })
+    }
+  }
+})
 
 const KINDS: TileKind[] = ['game', 'three-way', 'session']
 
@@ -19,4 +45,14 @@ test("a tile's span never depends on its neighbours", () => {
     assert.ok(spans.every((span) => span <= columns))
     assert.ok(spans.every((span) => columns % span === 0))
   }
+})
+
+test('spotlight previews wrap around and never duplicate an event', () => {
+  for (const count of [0, 1, 2]) {
+    assert.equal(spotlightNeighbors(count, 0), undefined)
+  }
+  assert.deepEqual(spotlightNeighbors(3, 0), { previous: 2, next: 1 })
+  assert.deepEqual(spotlightNeighbors(3, 1), { previous: 0, next: 2 })
+  assert.deepEqual(spotlightNeighbors(3, 2), { previous: 1, next: 0 })
+  assert.deepEqual(spotlightNeighbors(5, 0), { previous: 4, next: 1 })
 })

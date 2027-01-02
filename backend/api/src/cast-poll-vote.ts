@@ -60,6 +60,11 @@ const castPollVoteMain = async (
       throw new APIError(403, 'This contract is not a poll')
     }
 
+    const { closeTime, isResolved } = contract
+    if (isResolved || (closeTime && closeTime <= Date.now())) {
+      throw new APIError(403, 'This poll is closed')
+    }
+
     const pollType: PollType = contract.pollType ?? 'single'
     const options: PollOption[] = contract.options
     const maxSelections = contract.maxSelections ?? options.length

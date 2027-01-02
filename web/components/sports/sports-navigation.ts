@@ -5,6 +5,7 @@ import {
   isBdlLeagueKey,
 } from 'common/bdl/leagues'
 import { isSportsBdlEnabled } from 'common/bdl/rollout'
+import type { RaceWeekend } from 'common/race-weekends'
 import { leagueForParam } from 'common/sports-league-label'
 import {
   familyLeagues,
@@ -22,6 +23,26 @@ import {
 } from 'common/sports-schedule'
 
 export { leagueHref }
+
+/** All live fixtures are on the first page. Count only those left after
+ * the visitor's topic blocks and esports preference, just like the Live tab. */
+export function liveByLeague(
+  games: readonly Pick<
+    ScheduleGame,
+    'status' | 'navigationLeagueKey' | 'sportsLeagueKey'
+  >[],
+  weekends: readonly Pick<RaceWeekend, 'sessions'>[]
+) {
+  const live: Partial<Record<BdlLeagueKey, number>> = {}
+  for (const game of games) {
+    const key = game.navigationLeagueKey ?? game.sportsLeagueKey
+    if (key && game.status === 'live') live[key] = (live[key] ?? 0) + 1
+  }
+  for (const weekend of weekends)
+    for (const session of weekend.sessions)
+      if (session.status === 'live') live.f1 = (live.f1 ?? 0) + 1
+  return live
+}
 
 export const SPORTS_VIEWS = [
   ['schedule', 'Schedule'],
