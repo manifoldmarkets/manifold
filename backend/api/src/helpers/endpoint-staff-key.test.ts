@@ -326,9 +326,10 @@ it('requires a session before deleting the account', async () => {
   )
 })
 
+const TOKEN = 'ExponentPushToken[device]'
 it('requires a session before reclaiming a device', async () => {
   const register = (auth: string) =>
-    invoke('set-push-token', setPushToken, auth, { pushToken: 'device' })
+    invoke('set-push-token', setPushToken, auth, { pushToken: TOKEN })
   for (const key of ['Key key-user', 'Key key-house', ...STAFF_KEYS]) {
     expect(await register(key)).toHaveBeenCalledWith(
       expect.objectContaining({ code: 403 })
@@ -339,11 +340,11 @@ it('requires a session before reclaiming a device', async () => {
   expect(await register('Bearer session')).not.toHaveBeenCalled()
   expect(mockTx.none).toHaveBeenCalledWith(
     expect.stringContaining("data - 'pushToken'"),
-    ['admin', 'device']
+    ['admin', TOKEN]
   )
   expect(mockTx.one).toHaveBeenCalledWith(
     expect.stringContaining("jsonb_build_object('pushToken'"),
-    ['device', 'admin']
+    [TOKEN, 'admin']
   )
 })
 
