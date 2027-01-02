@@ -1,6 +1,6 @@
 # Manifold Privacy Policy
 
-**Last Updated: January 31st, 2026**
+**Last Updated: January 3rd, 2027**
 
 ## 1. Introduction
 
@@ -33,7 +33,10 @@ This Privacy Policy applies to personal information processed in connection with
 
 ### 3.3 Payment Information
 
-When you purchase Mana or make other payments through our Services, your payment is processed by **Stripe, Inc.** We do not store your full credit card number or payment credentials on our servers. Stripe collects and processes your payment information in accordance with their privacy policy ([stripe.com/privacy](https://stripe.com/privacy)). We receive from Stripe only limited information such as the last four digits of your card, card type, billing address, and transaction confirmations.
+When you purchase Mana or make other payments through our Services, a payment provider processes your payment.
+
+- **Card payments** are processed by **Stripe, Inc.** We do not store your full credit card number or payment credentials on our servers. Stripe collects and processes your payment information in accordance with their privacy policy ([stripe.com/privacy](https://stripe.com/privacy)). We receive from Stripe only limited information such as the last four digits of your card, card type, billing address, and transaction confirmations.
+- **Crypto payments** are processed by **Unifold, Inc.** We send Unifold your Manifold user ID and your order details. When you use its payment window, Unifold collects information such as your wallet address, transaction details, IP address, and device information, in accordance with their privacy policy ([unifold.io/privacy](https://unifold.io/privacy)). We receive from Unifold the status, amount, and payment details of your purchase. We never receive your wallet's private keys. Crypto transactions are recorded on public blockchains, where anyone can see them and neither we nor Unifold can delete them.
 
 ### 3.4 Identity Verification Information (KYC/AML)
 
