@@ -297,6 +297,7 @@ export function NotificationFrame(props: {
           </Row>
           {isPinned && onDismiss && (
             <Button
+              aria-label="Dismiss notification"
               color="gray-white"
               onClick={(e) => {
                 e.preventDefault()

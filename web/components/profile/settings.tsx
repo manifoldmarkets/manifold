@@ -140,6 +140,7 @@ function ApiKeySetting(props: { privateUser: PrivateUser }) {
           <Row className="items-stretch gap-3">
             <Input type="text" value={newKey} readOnly className="w-24 grow" />
             <Button
+              aria-label="Copy API key"
               color="indigo"
               onClick={() => {
                 copyToClipboard(newKey)

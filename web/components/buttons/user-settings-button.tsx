@@ -93,6 +93,7 @@ export function UserSettingButton(props: { user: User }) {
   return (
     <>
       <Button
+        aria-label={isYou ? 'Settings' : 'More options'}
         color={'gray-white'}
         className="rounded-none px-6"
         onClick={() => setIsModalOpen(true)}

@@ -197,6 +197,8 @@ export const StarRating = (props: {
       {range(0, 5).map((i) => {
         return (
           <button
+            aria-label={`${i + 1} ${i === 0 ? 'star' : 'stars'}`}
+            aria-pressed={i + 1 === rating}
             className="relative"
             key={i}
             onClick={(e) => {

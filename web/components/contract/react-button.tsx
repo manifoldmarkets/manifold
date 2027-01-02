@@ -166,6 +166,11 @@ export const ReactButton = memo(function ReactButton(props: {
 
   const otherLikes = reacted ? totalReactions - 1 : totalReactions
   const showList = otherLikes > 0 && !hideReactList
+  // Callers that pass children bring their own visible label.
+  const ariaLabel = children
+    ? undefined
+    : capitalize(reactionType) +
+      (totalReactions > 0 ? ` (${totalReactions})` : '')
 
   return (
     <>
@@ -192,6 +197,8 @@ export const ReactButton = memo(function ReactButton(props: {
       >
         {size == '2xs' ? (
           <button
+            aria-label={ariaLabel}
+            aria-pressed={reacted}
             disabled={disabled}
             className={clsx(
               'disabled:cursor-not-allowed',
@@ -220,6 +227,8 @@ export const ReactButton = memo(function ReactButton(props: {
           </button>
         ) : (
           <Button
+            aria-label={ariaLabel}
+            aria-pressed={reacted}
             color={color}
             disabled={disabled}
             size={size}

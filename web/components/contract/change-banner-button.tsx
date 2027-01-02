@@ -31,21 +31,17 @@ export function ChangeBannerButton(props: {
   const canEdit = isCreator || isAdmin
   const adminAction = isAdmin && !isCreator
   const hasCoverImage = !!contract?.coverImageUrl
+  const label = canEdit
+    ? hasCoverImage
+      ? 'Change banner'
+      : 'Add banner'
+    : 'See full banner'
 
   return (
     <>
-      <Tooltip
-        text={
-          canEdit
-            ? hasCoverImage
-              ? 'Change banner'
-              : 'Add banner'
-            : 'See full banner'
-        }
-        noTap
-        className={className}
-      >
+      <Tooltip text={label} noTap className={className}>
         <button
+          aria-label={label}
           className={clsx(
             hasCoverImage
               ? clsx(

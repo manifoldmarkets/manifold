@@ -41,6 +41,7 @@ export const LinkPreviewNodeView = (props: LinkPreviewProps) => {
     <div className="border-ink-300 not-prose relative w-full max-w-[25rem] overflow-hidden rounded-lg border">
       {!hideCloseButton && (
         <button
+          aria-label="Remove link preview"
           className={
             'bg-canvas-50 absolute right-2 top-2 z-20 rounded-full p-0.5 hover:invert'
           }

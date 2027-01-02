@@ -830,6 +830,7 @@ function BetActions(props: {
       )}
       <Tooltip text="Share" placement="top">
         <button
+          aria-label="Share"
           className="text-ink-400 hover:text-ink-600 hover:bg-ink-100 rounded-md p-1.5 transition-colors"
           onClick={() => setIsSharing(true)}
         >
@@ -839,6 +840,7 @@ function BetActions(props: {
       {onReply && (
         <Tooltip text={`Reply to this ${TRADE_TERM}`} placement="top">
           <button
+            aria-label={`Reply to this ${TRADE_TERM}`}
             className="text-ink-400 hover:text-ink-600 hover:bg-ink-100 rounded-md p-1.5 transition-colors"
             onClick={() => {
               onReply(bet)
@@ -929,6 +931,7 @@ function BetActionsWithGraph(props: {
     <Row className="shrink-0 items-center gap-0.5 sm:gap-1">
       <Tooltip text="Graph trades" placement="top">
         <button
+          aria-label="Graph trades"
           className="text-ink-400 hover:text-primary-600 hover:bg-primary-100 disabled:text-ink-300 rounded-md p-1.5 transition-colors disabled:cursor-not-allowed"
           onClick={handleGraphTrades}
           disabled={!bettor}
@@ -938,6 +941,7 @@ function BetActionsWithGraph(props: {
       </Tooltip>
       <Tooltip text="Share" placement="top">
         <button
+          aria-label="Share"
           className="text-ink-400 hover:text-ink-600 hover:bg-ink-100 rounded-md p-1.5 transition-colors"
           onClick={() => setIsSharing(true)}
         >
@@ -947,6 +951,7 @@ function BetActionsWithGraph(props: {
       {onReply && (
         <Tooltip text={`Reply to this ${TRADE_TERM}`} placement="top">
           <button
+            aria-label={`Reply to this ${TRADE_TERM}`}
             className="text-ink-400 hover:text-ink-600 hover:bg-ink-100 rounded-md p-1.5 transition-colors"
             onClick={() => {
               onReply(bet)

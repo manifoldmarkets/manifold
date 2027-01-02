@@ -508,6 +508,7 @@ function CommunityTab({
               )}
             </Row>
             <button
+              aria-label={pollsExpanded ? 'Hide polls' : 'Show polls'}
               onClick={() => setPollsExpanded((e) => !e)}
               className="text-ink-400 hover:text-ink-600 transition-colors"
             >

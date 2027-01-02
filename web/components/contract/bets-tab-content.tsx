@@ -325,6 +325,7 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
                 {selectedUser.name}
               </span>
               <button
+                aria-label="Clear trader filter"
                 onClick={() => {
                   setSelectedUser(undefined)
                   setOlderBets([])
@@ -386,6 +387,7 @@ export const BetsTabContent = memo(function BetsTabContent(props: {
                   }}
                 />
                 <button
+                  aria-label="Close trader search"
                   onClick={() => {
                     setUserSearchTerm('')
                     setIsEditingUserFilter(false)

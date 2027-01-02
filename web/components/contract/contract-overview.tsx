@@ -791,6 +791,8 @@ const NumberOverview = (props: {
             />
           )}
           <button
+            aria-label="Show distribution"
+            aria-pressed={showDistribution}
             className={clsx(
               'text-ink-500 hover:text-ink-700 rounded-l-md ',
               'border-ink-500 -mr-1.5 border border-opacity-50 px-1.5 '

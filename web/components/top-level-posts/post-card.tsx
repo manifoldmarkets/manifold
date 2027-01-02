@@ -228,6 +228,7 @@ export function PostCard(props: { post: TopLevelPost; className?: string }) {
 
       {/* Full card link overlay */}
       <Link
+        aria-label={post.title}
         href={`/post/${post.slug}`}
         onClick={() => {
           track('select post card', {
