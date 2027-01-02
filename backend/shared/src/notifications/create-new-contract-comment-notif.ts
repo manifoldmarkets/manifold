@@ -15,6 +15,7 @@ import {
   getNewCommentEmail,
   EmailAndTemplateEntry,
 } from '../emails'
+import { emailAddress } from '../helpers/email-address'
 import {
   getNotificationDestinationsForUser,
   notification_destination_types,
@@ -48,7 +49,8 @@ export const createCommentOnContractNotification = async (
   sourceContract: Contract,
   repliedUsersInfo: replied_users_info,
   taggedUserIds: string[],
-  requiresResponse: boolean
+  requiresResponse: boolean,
+  staffPowers = true
 ) => {
   // Bots deliver silently. Temporary blanket mute until the per-user bot
   // notification level ships; see PR #4001. isBot is the users.is_bot column
@@ -119,8 +121,7 @@ export const createCommentOnContractNotification = async (
   if (
     taggedUserIds?.includes(ALL_TRADERS_ID) &&
     (sourceUser.id === sourceContract.creatorId ||
-      isAdminId(sourceUser.id) ||
-      isModId(sourceUser.id))
+      (staffPowers && (isAdminId(sourceUser.id) || isModId(sourceUser.id))))
   ) {
     const allBettors = await getUniqueBettorIds(sourceContract.id, pg)
     const allVoters = await getUniqueVoterIds(sourceContract.id, pg)
@@ -306,7 +307,7 @@ export const createCommentOnContractNotification = async (
     `Comment on ${sourceContract.question}`,
     'market-comment-bulk',
     bulkEmails,
-    `${sourceUser.name} on Manifold <no-reply@manifold.markets>`
+    emailAddress(`${sourceUser.name} on Manifold`, 'no-reply@manifold.markets')
   )
 }
 
@@ -535,7 +536,10 @@ export const createCommentOnPostNotification = async (
       `Comment on post: ${postTitle}`,
       'market-comment-bulk',
       bulkEmails,
-      `${commentCreator.name} on Manifold <no-reply@manifold.markets>`
+      emailAddress(
+        `${commentCreator.name} on Manifold`,
+        'no-reply@manifold.markets'
+      )
     )
   }
 

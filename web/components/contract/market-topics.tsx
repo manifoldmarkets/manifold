@@ -11,6 +11,7 @@ import { Col } from 'web/components/layout/col'
 import { ContractTopicsList } from 'web/components/topics/contract-topics-list'
 import { useAdminOrMod } from 'web/hooks/use-admin'
 import { groupPath, Topic } from 'common/group'
+import { canChangeMarketTopic } from 'common/topic-permissions'
 import { track } from 'web/lib/service/analytics'
 import { removeEmojis } from 'common/util/string'
 import { Tooltip } from '../widgets/tooltip'
@@ -78,8 +79,20 @@ export function MarketTopics(props: TopicRowProps) {
   const topicPickerProps = useTopicsWithContract(contract.id, props.topics)
   const { topics } = topicPickerProps
 
-  const canEditGroup = (groupId: string) =>
-    isCreator || isMod || !!myEditableGroupIds?.includes(groupId)
+  // Whether to offer the remove button on a topic: the rule the API applies.
+  // (A creator cannot take Unranked off their own market, for one.)
+  const canEditGroup = (groupId: string) => {
+    const topic = topics.find((t) => t.id === groupId)
+    if (!user || !topic) return false
+    return canChangeMarketTopic({
+      action: 'remove',
+      userId: user.id,
+      group: { id: topic.id, privacy_status: topic.privacyStatus },
+      contract,
+      // The ids are the topics where the user is an admin or moderator.
+      role: myEditableGroupIds?.includes(groupId) ? 'moderator' : undefined,
+    })
+  }
 
   return (
     <>

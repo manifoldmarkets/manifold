@@ -2,6 +2,7 @@ import { PerpContract } from 'common/contract'
 import { ENV, ENV_CONFIG } from 'common/envs/constants'
 import { MNX_CREATOR_IDS } from 'common/perps/creator-accounts'
 import { getPerpConfig } from 'common/perps/management'
+import { BanType } from 'common/user'
 import { fetchMnxSnapshot, requireMnxReady } from 'shared/mnx'
 import {
   createSupabaseDirectClient,
@@ -55,9 +56,12 @@ let mnxAccountData: {
 let ledger: number
 let receipts: { fromId: string; amount: number; side: string; key: string }[]
 let locked: boolean
+// Active bans by user id.
+let activeBans: Record<string, BanType[]>
 const tx = {
   one: jest.fn(),
   oneOrNone: jest.fn(),
+  manyOrNone: jest.fn(),
   any: jest.fn(),
   none: jest.fn(),
 } as unknown as SupabaseTransaction
@@ -71,6 +75,7 @@ beforeEach(() => {
   ledger = 200
   receipts = []
   locked = false
+  activeBans = {}
   contract = {
     id: 'c1',
     creatorId: mnx,
@@ -103,6 +108,26 @@ beforeEach(() => {
     throw new Error('MNX has no validated live observation or launch margin')
   })
   jest.mocked(tx.any).mockResolvedValue([])
+  jest
+    .mocked(tx.manyOrNone)
+    .mockImplementation(async (query: unknown, values: unknown) => {
+      if (typeof query !== 'string' || !query.includes('from user_bans'))
+        throw new Error(`Unexpected query ${query}`)
+      if (!Array.isArray(values) || typeof values[0] !== 'string')
+        throw new Error('Expected a user id')
+      const userId = values[0]
+      return (activeBans[userId] ?? []).map((ban_type, id) => ({
+        id,
+        user_id: userId,
+        ban_type,
+        reason: null,
+        created_at: new Date().toISOString(),
+        created_by: 'mod',
+        end_time: null,
+        ended_by: null,
+        ended_at: null,
+      }))
+    })
   jest.mocked(tx.one).mockImplementation(async (query: any) => {
     if (typeof query === 'string' && query.startsWith('lock:')) {
       locked = true
@@ -450,4 +475,71 @@ it('stamps an explicit default onto an unset or out-of-range field instead of sk
     mnx
   )
   expect(tx.none).toHaveBeenCalledTimes(1)
+})
+
+const admin = ENV_CONFIG.adminIds[0]
+const ruleEdit = { contractId: 'c1', maxLeverage: 2 }
+
+it.each([mnx, admin])(
+  'refuses a rule edit by %s while banned from market control',
+  async (managerId) => {
+    activeBans = { [managerId]: ['marketControl'] }
+    await expect(setPerpConfig(ruleEdit, managerId)).rejects.toThrow(
+      'active, unbanned'
+    )
+    expect(contract.maxLeverage).toBe(3)
+  }
+)
+
+it('refuses a rule edit when a ban commits between entry and transaction start', async () => {
+  jest.mocked(runTransactionWithRetries).mockImplementationOnce(async (fn) => {
+    expect(tx.manyOrNone).toHaveBeenCalledTimes(1)
+    activeBans = { [mnx]: ['marketControl'] }
+    return fn(tx)
+  })
+  await expect(setPerpConfig(ruleEdit, mnx)).rejects.toThrow('active, unbanned')
+  expect(contract.maxLeverage).toBe(3)
+})
+
+it('lets a rule edit through bans that do not cover editing a market', async () => {
+  activeBans = { [mnx]: ['trading', 'posting', 'purchase', 'modAlert'] }
+  await expect(setPerpConfig(ruleEdit, mnx)).resolves.toMatchObject({
+    maxLeverage: 2,
+  })
+})
+
+it.each([mnx, admin])(
+  'refuses funding by %s while banned from trading',
+  async (managerId) => {
+    activeBans = { [managerId]: ['trading'] }
+    await expect(
+      addManagedPerpSubsidy(
+        { ...mnxSubsidyRequest, fundingAccount: undefined },
+        managerId
+      )
+    ).rejects.toThrow('active, unbanned')
+    expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
+  }
+)
+
+it('refuses MNX funds while the MNX account is banned from trading, whoever asks', async () => {
+  activeBans = { [mnx]: ['trading'] }
+  await expect(addManagedPerpSubsidy(mnxSubsidyRequest, admin)).rejects.toThrow(
+    'active, unbanned'
+  )
+  expect(balance).toBe(1000)
+  expect(runTxnOutsideBetQueue).not.toHaveBeenCalled()
+})
+
+it('lets funding through bans that do not cover adding liquidity', async () => {
+  activeBans = { [mnx]: ['marketControl', 'posting', 'purchase', 'modAlert'] }
+  await expect(
+    addManagedPerpSubsidy(mnxSubsidyRequest, mnx)
+  ).resolves.toMatchObject({ funderId: mnx, poolLong: 150 })
+})
+
+it('asks for no bans when only the dashboard is read', async () => {
+  activeBans = { [mnx]: ['marketControl', 'trading'] }
+  await expect(requirePerpManager(tx, mnx)).resolves.toMatchObject({ id: mnx })
+  expect(tx.manyOrNone).not.toHaveBeenCalled()
 })

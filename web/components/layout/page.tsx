@@ -52,14 +52,20 @@ export function Page(props: {
   const [bans, setBans] = useState<UserBan[]>([])
 
   useEffect(() => {
-    if (user) {
-      api('get-user-bans', { userId: user.id })
-        .then((res) => {
-          setBans(res.bans as UserBan[])
-        })
-        .catch(() => {
-          // Ignore errors fetching bans
-        })
+    // The layout stays mounted across sign-in changes: drop the last
+    // account's bans and ignore its late response.
+    setBans([])
+    if (!user) return
+    let current = true
+    api('get-user-bans', { userId: user.id })
+      .then((res) => {
+        if (current) setBans(res.bans as UserBan[])
+      })
+      .catch(() => {
+        // Ignore errors fetching bans
+      })
+    return () => {
+      current = false
     }
   }, [user?.id])
 

@@ -1,4 +1,8 @@
 import { APIError, type APIHandler } from './helpers/endpoint'
+import {
+  onlyUsersWhoCanPerformAction,
+  throwIfBannedFromAction,
+} from './helpers/rate-limit'
 import { SupabaseTransaction } from 'shared/supabase/init'
 import { getUser, log } from 'shared/utils'
 import {
@@ -39,7 +43,7 @@ import { type Row } from 'common/supabase/utils'
 import { getActiveSupporterEntitlements } from 'shared/supabase/entitlements'
 import { getLoanPortfolio } from './helpers/loan-portfolio'
 
-export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
+const requestLoanMain: APIHandler<'request-loan'> = async (props, auth) => {
   const { amount, clampToLimit, contractId, answerId: _answerId } = props
 
   if (amount <= 0) {
@@ -70,6 +74,9 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
         await tx.oneOrNone('select 1 from users where id = $1 for update', [
           user.id,
         ])
+        // The request may have waited in the queue since it was let in. A ban
+        // that landed meanwhile still stops the payout.
+        await throwIfBannedFromAction(user.id, 'trade', tx)
         const now = Date.now()
 
         await assertLoansSwitchedOn(tx)
@@ -169,6 +176,10 @@ export const requestLoan: APIHandler<'request-loan'> = async (props, auth) => {
 
 // Must be called with the user row locked: the limits and the distribution
 // are only valid against loan state no other request can change.
+// Borrowing is a trading action, as in claim-free-loan.
+export const requestLoan: APIHandler<'request-loan'> =
+  onlyUsersWhoCanPerformAction('trade', requestLoanMain)
+
 const planGeneralLoan = async (
   tx: SupabaseTransaction,
   userId: string,

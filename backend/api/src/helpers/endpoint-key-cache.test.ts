@@ -81,16 +81,14 @@ it('reads the database again after a minute', async () => {
   expect(getUnbannedPrivateUserByKey).toHaveBeenCalledTimes(2)
 })
 
-it('refuses a staff key every time, from memory too', async () => {
+it("remembers an admin's key like any other, and it stays a key", async () => {
   for (let i = 0; i < 2; i++) {
-    await expect(lookup('Key key-admin')).rejects.toMatchObject({
-      code: 403,
-      message: expect.stringContaining(
-        "Admin and mod accounts can't use API keys"
-      ),
-    })
+    const authed = await lookup('Key key-admin')
+    expect(authed.uid).toBe('admin')
+    expect(authed.creds.kind).toBe('key')
   }
   expect(getUnbannedPrivateUserByKey).toHaveBeenCalledTimes(1)
+  expect(isApiKeyFresh).not.toHaveBeenCalled()
 })
 
 it("checks a house key's age on every request", async () => {

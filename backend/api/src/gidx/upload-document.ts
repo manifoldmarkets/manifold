@@ -9,6 +9,7 @@ import { getGIDXStandardParams, GIDX_BASE_URL } from 'shared/gidx/helpers'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updateUser } from 'shared/supabase/users'
 import { isProd, log } from 'shared/utils'
+import { getOwnDocumentPath } from './own-document'
 
 const ENDPOINT =
   GIDX_BASE_URL + '/v3.0/api/DocumentLibrary/DocumentRegistration'
@@ -17,6 +18,12 @@ export const uploadDocument: APIHandler<'upload-document-gidx'> = async (
   auth
 ) => {
   const { fileUrl, CategoryType, fileName } = props
+
+  const bucket = isProd()
+    ? PROD_CONFIG.firebaseConfig.privateBucket
+    : DEV_CONFIG.firebaseConfig.privateBucket
+  const filePath = getOwnDocumentPath(fileUrl, bucket, auth.uid)
+  if (!filePath) throw new APIError(400, 'Please upload the document again')
 
   const form = new FormData()
   const fileBlob = await getBlobFromUrl(fileUrl)
@@ -50,7 +57,7 @@ export const uploadDocument: APIHandler<'upload-document-gidx'> = async (
     'FileName',
     Document.FileName
   )
-  await deleteFileFromFirebase(fileUrl)
+  await deleteFileFromFirebase(bucket, filePath)
   const { isPending } = await getIdentityVerificationDocuments(auth.uid)
 
   const pg = createSupabaseDirectClient()
@@ -75,16 +82,8 @@ const getBlobFromUrl = async (fileUrl: string): Promise<Blob> => {
   return await response.blob()
 }
 
-const deleteFileFromFirebase = async (fileUrl: string) => {
-  const bucket = admin
-    .storage()
-    .bucket(
-      isProd()
-        ? PROD_CONFIG.firebaseConfig.privateBucket
-        : DEV_CONFIG.firebaseConfig.privateBucket
-    )
-  const filePath = decodeURIComponent(fileUrl.split('/o/')[1].split('?')[0])
-  const file = bucket.file(filePath)
+const deleteFileFromFirebase = async (bucket: string, filePath: string) => {
+  const file = admin.storage().bucket(bucket).file(filePath)
 
   try {
     await file.delete()

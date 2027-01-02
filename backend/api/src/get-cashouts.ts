@@ -12,11 +12,11 @@ import { isAdminId } from 'common/envs/constants'
 
 export const getCashouts: APIHandler<'get-cashouts'> = async (props, auth) => {
   const { limit, offset, userId } = props
-  if (!isAdminId(auth.uid) && userId !== auth.uid) {
-    throw new APIError(403, 'Only admins can view all cashout requests')
-  }
-  // Other users' cashouts include bank details.
-  if (userId !== auth.uid) {
+  // Only the admin review view needs the payment details.
+  const includePaymentDetails = userId !== auth.uid
+  if (includePaymentDetails) {
+    if (!isAdminId(auth.uid))
+      throw new APIError(403, 'Only admins can view all cashout requests')
     requireSignedInSession(auth, "view other users' cashouts")
   }
   const pg = createSupabaseDirectClient()
@@ -32,7 +32,7 @@ export const getCashouts: APIHandler<'get-cashouts'> = async (props, auth) => {
         txns.amount,
         txns.created_time,
         (txns.data->'data'->>'payoutInDollars')::numeric AS payout_in_dollars,
-        delete_after_reading.data AS data,
+        case when $4 then delete_after_reading.data end as data,
         ARRAY['Needs review']::text[] AS gidx_status,
         NULL::text AS transaction_id
       FROM delete_after_reading
@@ -71,7 +71,7 @@ export const getCashouts: APIHandler<'get-cashouts'> = async (props, auth) => {
     ORDER BY created_time DESC
     LIMIT $1 OFFSET $2
     `,
-    [limit, offset, userId ?? null],
+    [limit, offset, userId ?? null, includePaymentDetails],
     (row) => ({
       user: {
         id: row.user_id as string,

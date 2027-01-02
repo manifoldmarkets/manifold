@@ -7,6 +7,7 @@ import { PendingClarification } from 'common/pending-clarification'
 import { PerpQuote } from 'common/perps/quote'
 import { ChartAnnotation } from 'common/supabase/chart-annotations'
 import { User } from 'common/user'
+import { toPublicUser } from 'common/user-admin-notes'
 import { SportsLiveScore } from 'common/sports-schedule'
 import { websocketTopic, WebsocketTopic } from 'common/api/websocket-topics'
 import { groupBy } from 'lodash'
@@ -18,16 +19,13 @@ export function broadcastUpdatedPrivateUser(userId: string) {
   broadcast(websocketTopic('private-user/:userId', userId), {})
 }
 
+// user/{id}, the comment topics and the global topics are public: anyone can
+// subscribe. Every user object sent here goes through toPublicUser first, so
+// admin-only keys never go over the wire.
 export function broadcastUpdatedUser(user: Partial<User> & { id: string }) {
-  // Never broadcast admin-only verification fields: the user's own browser
-  // subscribes to user/{id}. Strip them before they go over the wire (they're
-  // also stripped from the public REST response).
-  const {
-    verificationFlagReason: _adminOnlyReason,
-    previousBonusEligibility: _adminOnlyPreviousEligibility,
-    ...safe
-  } = user
-  broadcast(websocketTopic('user/:userId', user.id), { user: safe })
+  broadcast(websocketTopic('user/:userId', user.id), {
+    user: toPublicUser(user),
+  })
 }
 
 export function broadcastNewBets(
@@ -83,7 +81,7 @@ export function broadcastNewComment(
   creator: User,
   comment: ContractComment
 ) {
-  const payload = { creator, comment }
+  const payload = { creator: toPublicUser(creator), comment }
   const topics: WebsocketTopic[] = [
     websocketTopic('contract/:contractId/new-comment', contractId),
   ]
@@ -98,7 +96,7 @@ export function broadcastNewPostComment(
   creator: User,
   comment: PostComment
 ) {
-  const payload = { creator, comment }
+  const payload = { creator: toPublicUser(creator), comment }
   const topics: WebsocketTopic[] = [
     websocketTopic('post/:postId/new-comment', postId),
   ]
@@ -112,7 +110,7 @@ export function broadcastNewPostComment(
 }
 
 export function broadcastNewContract(contract: Contract, creator: User) {
-  const payload = { contract, creator }
+  const payload = { contract, creator: toPublicUser(creator) }
   if (contract.visibility === 'public') {
     broadcastMulti(
       [websocketTopic('global'), websocketTopic('global/new-contract')],
@@ -214,6 +212,22 @@ export function broadcastNewChartAnnotation(
   broadcast(
     websocketTopic('contract/:contractId/chart-annotation', contractId),
     { annotation }
+  )
+}
+
+// Older clients append every message on chart-annotation as a new note.
+// Keep edits and removals off that topic while those tabs are still open.
+export function broadcastChartAnnotationChange(
+  contract: Pick<Contract, 'id' | 'visibility'>,
+  change: { annotation: ChartAnnotation } | { deletedId: number }
+) {
+  // Unlisted markets are accessible by link. As with new notes, only
+  // subscribers to this market's own topic should receive the change.
+  if (contract.visibility !== 'public' && contract.visibility !== 'unlisted')
+    return
+  broadcast(
+    websocketTopic('contract/:contractId/chart-annotation-change', contract.id),
+    change
   )
 }
 

@@ -17,6 +17,7 @@ import {
   isFamilyLeagueList,
   leagueHref,
   leagueRailChoices,
+  liveByLeague,
   matchesGameLeague,
   sportsLeague,
   sportsRailOrder,
@@ -25,6 +26,36 @@ import {
   sportsViewHref,
   SPORTS_VIEWS,
 } from './sports-navigation'
+
+test('league activity uses the browsing league and only live fixtures', () => {
+  const session = {
+    sessionId: 1,
+    label: 'Race',
+    startTime: 1,
+    closeTime: 2,
+    markets: [],
+  }
+  assert.deepEqual(
+    liveByLeague(
+      [
+        { status: 'upcoming', sportsLeagueKey: 'nba' },
+        { status: 'finished', navigationLeagueKey: 'nhl' },
+        { status: 'live', navigationLeagueKey: 'nba', sportsLeagueKey: 'nhl' },
+        { status: 'live', sportsLeagueKey: 'nba' },
+        { status: 'live' },
+      ],
+      [
+        {
+          sessions: [
+            { ...session, status: 'live' },
+            { ...session, sessionId: 2, status: 'upcoming' },
+          ],
+        },
+      ]
+    ),
+    { nba: 2, f1: 1 }
+  )
+})
 
 /** Runs `body` with the new sports navigation switched off, as a rollback. */
 function withNavigationOff(body: () => void) {

@@ -11,6 +11,7 @@ import { SocialLinkPreview } from './social-link-preview'
 import { SocialImageCarousel } from './social-image-carousel'
 import DropdownMenu from '../widgets/dropdown-menu'
 import { useEffect, useState } from 'react'
+import { toast } from 'react-hot-toast'
 import Link from 'next/link'
 import { useRouter } from 'next/router'
 import { ChatAltIcon, HeartIcon } from '@heroicons/react/outline'
@@ -112,6 +113,12 @@ function SocialPostCardContent({
   async function like() {
     if (!user) {
       await firebaseLogin()
+      return
+    }
+    // As on markets and comments, you can't like your own. A like you already
+    // have on your own post can still be taken back.
+    if (user.id === post.author.id && !liked) {
+      toast("Of course you'd like yourself", { icon: '🙄' })
       return
     }
     if (busy) return

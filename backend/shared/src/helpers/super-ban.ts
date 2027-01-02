@@ -166,6 +166,8 @@ export async function superBanUserCore(
   }
 
   const isNewUser = creator.createdTime > Date.now() - WEEK_MS
+  let deletedCommentCount: number | null = null
+  let commentCleanupFailed = false
 
   try {
     const { count } = await pg.one<{ count: number }>(
@@ -190,7 +192,7 @@ export async function superBanUserCore(
         [userId]
       )
 
-      await pg.none(
+      const { rowCount } = await pg.result(
         `update contract_comments
          set data = data
            || jsonb_build_object('deleted', true)
@@ -199,16 +201,19 @@ export async function superBanUserCore(
          where user_id = $1`,
         [userId, Date.now(), bannedByUserId]
       )
-      log(`Deleted ${count} comments for user ${userId}.`)
+      deletedCommentCount = rowCount
+      log(`Deleted ${rowCount} comments for user ${userId}.`)
 
       for (const contract of affectedContracts) {
         await revalidateContractStaticProps(contract)
       }
       log(`Revalidated ${affectedContracts.length} contracts.`)
     } else {
+      deletedCommentCount = 0
       log('No comments found for this user.')
     }
   } catch (error) {
+    commentCleanupFailed = true
     log.error('Error bulk deleting comments:', { error })
   }
 
@@ -307,5 +312,5 @@ export async function superBanUserCore(
   })
   log('superbanned user', userId, { reason, added: SUPER_BAN_TYPES })
 
-  return { skippedMarketCleanup }
+  return { skippedMarketCleanup, deletedCommentCount, commentCleanupFailed }
 }

@@ -20,6 +20,7 @@ const useEvent = load('client-common/src/hooks/use-event.ts', {
   },
 })
 const json = load('common/src/util/json.ts', {})
+const valueStore = load('web/hooks/use-value-store.ts', { react: React })
 const persistent = load('web/hooks/use-persistent-local-state.ts', {
   react: React,
   'common/util/json': json,
@@ -708,6 +709,7 @@ test('Supabase auth can reset REST and realtime credentials after logout', () =>
     {
       'common/supabase/utils': { createClient: () => db },
       'common/envs/constants': { ENV_CONFIG: {} },
+      'web/hooks/use-value-store': valueStore,
     },
     { process: { env: {} } }
   )
@@ -731,6 +733,7 @@ async function authFixture() {
     {
       'common/supabase/utils': { createClient: () => db },
       'common/envs/constants': { ENV_CONFIG: {} },
+      'web/hooks/use-value-store': valueStore,
     },
     { process: { env: {} } }
   )
@@ -777,6 +780,7 @@ async function authFixture() {
       },
       'web/lib/native/is-native': {
         clearLocalStoragePreservingNativeInfo: noop,
+        getIsNative: () => false,
       },
       'common/native-message': { streakBonusPerDay: () => 0 },
       'web/lib/util/local': { safeLocalStorage: undefined },
@@ -804,6 +808,7 @@ async function authFixture() {
       'web/lib/util/device-token': { ensureDeviceToken: () => 'device' },
       './layout/row': { Row: noop },
       './widgets/token-number': { TokenNumber: noop },
+      './reset-on-account-change': { forgetAccountData: noop },
       'web/lib/supabase/db': supabase,
       'common/util/api': { setLocalOnlyUserId: noop },
     },
@@ -896,6 +901,50 @@ test('the notification bell resumes from the newest HTTP row after a live delive
     ['first', 'live', 'missed']
   )
   assert.equal(stored.get('latest-notification-time-bob'), live.createdTime)
+})
+
+test("a late notification read never lands in the next account's cache", async () => {
+  const reads = { alice: deferred(), bob: deferred() }
+  let userId = 'alice'
+  const api = () => reads[userId].promise
+
+  const stored = new Map()
+  // Like the real hook: the setter writes to whichever key is current.
+  function usePersistentLocalState(initialValue, key) {
+    const [value, setValue] = React.useState(
+      () => stored.get(key) ?? initialValue
+    )
+    React.useEffect(() => {
+      if (value !== undefined) stored.set(key, value)
+    }, [key, value])
+    return [value, setValue, true]
+  }
+  const { useNotifications } = load(
+    'client-common/src/hooks/use-notifications.ts',
+    {
+      react: React,
+      lodash: require('lodash'),
+      'client-common/hooks/use-api-subscription': {
+        useApiSubscription: () => {},
+      },
+    }
+  )
+  const bell = await mount(() =>
+    useNotifications(userId, api, usePersistentLocalState, 30, true)
+  )
+
+  userId = 'bob'
+  await bell.rerender()
+  await act(async () => reads.bob.resolve([{ id: 'bob-1', createdTime: 5 }]))
+  await act(async () =>
+    reads.alice.resolve([{ id: 'alice-private', createdTime: 10 }])
+  )
+
+  assert.deepEqual(
+    Array.from(stored.get('notifications-bob'), (n) => n.id),
+    ['bob-1']
+  )
+  assert.equal(stored.get('latest-notification-time-bob'), 5)
 })
 
 test('same-user refresh failure retains the JWT, and a later refresh replaces it', async () => {

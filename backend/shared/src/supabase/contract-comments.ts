@@ -73,6 +73,13 @@ export async function getCommentThreads(
   return { parentComments, replyComments }
 }
 
+// A link can name a deleted comment, or a reply under one. The page needs it to
+// place the thread, but never shows it, so its text stays on the server.
+const withoutDeletedText = (comment: ContractComment): ContractComment =>
+  comment.deleted
+    ? { ...comment, text: undefined, content: { type: 'doc', content: [] } }
+    : comment
+
 export async function getCommentThread(
   pg: SupabaseDirectClient,
   commentId: string,
@@ -84,7 +91,7 @@ export async function getCommentThread(
       where cc.comment_id = $1 and cc.contract_id = $2
     `,
     [commentId, contractId],
-    convertContractComment
+    (r) => (r ? withoutDeletedText(convertContractComment(r)) : null)
   )
   if (!comment) {
     return {
@@ -105,7 +112,7 @@ export async function getCommentThread(
       where cc.comment_id = $1 and cc.contract_id = $2
     `,
           [parentId, contractId],
-          convertContractComment
+          (r) => (r ? withoutDeletedText(convertContractComment(r)) : null)
         )
       : comment
 
@@ -181,6 +188,10 @@ export async function getCommentsDirect(
     commentId?: string
     afterTime?: number
     order?: 'likes' | 'newest' | 'oldest'
+    // Leave out comments on unlisted markets. For reads that are not about
+    // one market the caller already has the link to: a user's comments would
+    // otherwise list the unlisted markets they commented on.
+    publicMarketsOnly?: boolean
   }
 ) {
   const {
@@ -192,6 +203,7 @@ export async function getCommentsDirect(
     commentId,
     afterTime,
     order = 'newest',
+    publicMarketsOnly = false,
   } = filters
 
   const params: any[] = [
@@ -220,6 +232,7 @@ export async function getCommentsDirect(
           and ($6 is null or cc.comment_id = $6)          
           and ($7 is null or cc.created_time > $7)
           and (cc.data->>'deleted' is null or cc.data->>'deleted' = 'false')        
+          ${publicMarketsOnly ? `and c.visibility = 'public'` : ''}
         order by ${orderBy}
         limit $1
         offset $2

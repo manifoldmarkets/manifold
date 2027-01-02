@@ -11,10 +11,11 @@ import {
   UserUpdate,
 } from 'shared/supabase/users'
 import { insertTxns } from 'shared/txn/run-txn'
-import { getUser, getUsers } from 'shared/utils'
+import { getUser, getUsers, log } from 'shared/utils'
 import {
   APIError,
   type APIHandler,
+  type AuthedUser,
   requireSignedInSession,
 } from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
@@ -24,6 +25,24 @@ import { BURN_MANA_USER_ID } from 'common/economy'
 import { betsQueue } from 'shared/helpers/fn-queue'
 import { revalidatePost } from './create-post-comment'
 const IS_PAUSED = false
+
+export function checkManagramPermissions(
+  auth: AuthedUser,
+  amount: number,
+  token: 'M$' | 'CASH',
+  paused: boolean
+) {
+  if (!paused && amount >= 10 && token !== 'CASH') return
+
+  if (!isAdminId(auth.uid)) {
+    if (paused) throw new APIError(403, 'Managrams are paused')
+    if (amount < 10)
+      throw new APIError(403, 'Only admins can send less than 10 mana')
+    throw new APIError(403, 'You cannot send cash.')
+  }
+  // Negative amounts debit the recipients.
+  requireSignedInSession(auth, 'send this managram')
+}
 
 export const managram: APIHandler<'managram'> = onlyUsersWhoCanPerformAction(
   'managram',
@@ -38,21 +57,7 @@ export const managram: APIHandler<'managram'> = onlyUsersWhoCanPerformAction(
     } = props
     const fromId = auth.uid
 
-    if (IS_PAUSED && !isAdminId(fromId)) {
-      throw new APIError(403, 'Managrams are paused')
-    }
-
-    if (!isAdminId(fromId) && amount < 10) {
-      throw new APIError(403, 'Only admins can send less than 10 mana')
-    }
-    if (!isAdminId(fromId) && token === 'CASH') {
-      throw new APIError(403, 'You cannot send cash.')
-    }
-    // Admin-only powers (cash, amounts under 10 including negative ones that
-    // debit the recipients) need a signed-in admin, not just an API key.
-    if (token === 'CASH' || amount < 10) {
-      requireSignedInSession(auth, 'send this managram')
-    }
+    checkManagramPermissions(auth, amount, token, IS_PAUSED)
     if (toIds.includes(fromId)) {
       throw new APIError(400, 'Cannot send mana to yourself.')
     }
@@ -210,9 +215,19 @@ export const managram: APIHandler<'managram'> = onlyUsersWhoCanPerformAction(
       })
     }, [fromId, ...toIds])
 
+    // The mana has moved. An error from here on would tell the sender that the
+    // send failed, and trying again would send it twice.
     await Promise.all(
       toIds.map((toId) =>
-        createManaPaymentNotification(fromUser, toId, amount, message, token)
+        createManaPaymentNotification(
+          fromUser,
+          toId,
+          amount,
+          message,
+          token
+        ).catch((error) =>
+          log.error('Failed to notify about a mana payment', { toId, error })
+        )
       )
     )
 

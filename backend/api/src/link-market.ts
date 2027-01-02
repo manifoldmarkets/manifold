@@ -10,7 +10,11 @@ import {
   upsertMarketLink,
 } from 'shared/supabase/market-links'
 import { getContract } from 'shared/utils'
-import { APIError, type APIHandler } from './helpers/endpoint'
+import {
+  APIError,
+  type APIHandler,
+  requireSignedInSession,
+} from './helpers/endpoint'
 import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 
 const isMod = (userId: string) => isModId(userId) || isAdminId(userId)
@@ -26,11 +30,14 @@ export const linkMarket: APIHandler<'link-market'> =
       await lockMarketLinkContracts(tx, [contractId, parentContractId])
       const child = await getContract(tx, contractId)
       if (!child) throw new APIError(404, 'Market not found')
-      if (child.creatorId !== auth.uid && !isMod(auth.uid))
-        throw new APIError(
-          403,
-          "Only the market's creator or a mod can link it to another market"
-        )
+      if (child.creatorId !== auth.uid) {
+        if (!isMod(auth.uid))
+          throw new APIError(
+            403,
+            "Only the market's creator or a mod can link it to another market"
+          )
+        requireSignedInSession(auth, "link someone else's market")
+      }
 
       const childError = getLinkChildError({
         visibility: child.visibility,
@@ -67,15 +74,16 @@ export const unlinkMarket: APIHandler<'unlink-market'> =
       getContract(pg, contractId),
       getContract(pg, link.parent_contract_id),
     ])
-    const allowed =
-      isMod(auth.uid) ||
-      child?.creatorId === auth.uid ||
-      parent?.creatorId === auth.uid
-    if (!allowed)
-      throw new APIError(
-        403,
-        "Only the market's creator, the linked market's creator or a mod can unlink it"
-      )
+    const isCreator =
+      child?.creatorId === auth.uid || parent?.creatorId === auth.uid
+    if (!isCreator) {
+      if (!isMod(auth.uid))
+        throw new APIError(
+          403,
+          "Only the market's creator, the linked market's creator or a mod can unlink it"
+        )
+      requireSignedInSession(auth, "unlink someone else's market")
+    }
 
     const removed = await deleteMarketLink(
       pg,

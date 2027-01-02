@@ -13,13 +13,19 @@ import { convertPrivateUser } from 'common/supabase/users'
 import { getPrivateUser, getUser, log } from 'shared/utils'
 import { starterTrophiesLaunched } from 'common/trophies'
 import { hasFullBonusAccess } from 'common/user'
+import { isExpoPushToken } from 'common/push-token'
 
-// for mobile or something?
+// Called by the mobile apps with the device's Expo push token.
 export const setPushToken: APIHandler<'set-push-token'> = async (
   props,
   auth
 ) => {
   const { pushToken } = props
+  // The schema checks this too. A well-formed token that no device holds still
+  // passes; only Expo's push service can tell those apart.
+  if (!isExpoPushToken(pushToken)) {
+    throw new APIError(400, 'Invalid push token')
+  }
   const db = createSupabaseDirectClient()
 
   const user = await getUser(auth.uid)
@@ -102,7 +108,16 @@ const payUserPushNotificationsBonus = async (
   payout: number,
   tx: SupabaseTransaction
 ) => {
-  // make sure we don't already have a txn for this user/questType
+  // Once per account, ever: any earlier bonus txn for the user means no
+  // payment, whatever has happened to the token since (changed, cleared and
+  // set again, taken over by another account and back).
+  //
+  // Two calls at once for one user can't both pass this check. The caller has
+  // already written the user's private_users row in this transaction, which
+  // every call does before reaching here, so a second call waits on that row
+  // until this one commits. It then fails to serialize (setPushToken runs
+  // SERIALIZABLE) or, at a lower isolation level, runs this query after the
+  // first call's txn is visible.
   const previousTxn = await tx.oneOrNone(
     `select * from txns where to_id = $1 and category = 'PUSH_NOTIFICATION_BONUS' limit 1`,
     [userId]

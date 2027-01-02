@@ -113,6 +113,30 @@ export const assertContractTradeable = (contract: {
   if (contract.isResolved) throw new APIError(403, 'Market is resolved.')
 }
 
+// Refuse a bet its user can't afford before loading the market, its answers,
+// every open limit order and the makers' metrics. On 2026-12-28 one bot sent
+// about 5 such bets a second for hours, and each one did all of that work.
+//
+// Call it inside the queued function, right before that load, and not before
+// queueing: a bet that waits behind the user's own sale must see the balance
+// the sale leaves. This only saves work. The balance is still checked with the
+// market's data and again inside the transaction, and a missing user is left
+// for that load to report.
+export const assertCanAffordBet = async (
+  pg: SupabaseDirectClient,
+  uid: string,
+  amount: number
+) => {
+  const row = await pg.oneOrNone<{ balance: number }>(
+    `select balance from users where id = $1`,
+    [uid]
+  )
+  if (!row || !(row.balance < amount)) return
+  // The error logged for the response doesn't say whose bet it was.
+  log.info('Refused a bet over the user balance.', { uid, amount })
+  throw new APIError(403, 'Insufficient balance.')
+}
+
 export const fetchContractBetDataAndValidate = async (
   pgTrans: SupabaseTransaction | SupabaseDirectClient,
   body: {

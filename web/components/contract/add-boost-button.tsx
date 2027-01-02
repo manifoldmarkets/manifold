@@ -8,6 +8,7 @@ import { Modal } from '../layout/modal'
 import { Col } from '../layout/col'
 import { Row } from '../layout/row'
 import { Contract } from 'common/contract'
+import { useBoostStartTime } from 'web/hooks/use-boost-start-time'
 import { useUser } from 'web/hooks/use-user'
 import { api } from 'web/lib/api/api'
 import toast from 'react-hot-toast'
@@ -133,8 +134,9 @@ function BoostPurchaseModal(props: {
 }) {
   const { open, setOpen, contract } = props
   const [loading, setLoading] = useState<string>()
+  const { getStartTime, pickDay } = useBoostStartTime()
   const now = Date.now()
-  const [startTime, setStartTime] = useState(now)
+  const startTime = getStartTime()
   const user = useUser()
   const isAdminOrMod = useAdminOrMod()
 
@@ -148,7 +150,7 @@ function BoostPurchaseModal(props: {
     try {
       const result = (await api('purchase-boost', {
         contractId: contract.id,
-        startTime,
+        startTime: getStartTime(),
         method: paymentMethod,
       })) as { success: boolean; checkoutUrl?: string }
 
@@ -177,7 +179,7 @@ function BoostPurchaseModal(props: {
     try {
       const result = (await api('purchase-boost', {
         contractId: contract.id,
-        startTime,
+        startTime: getStartTime(),
         method: 'admin-free',
       })) as { success: boolean }
 
@@ -225,14 +227,7 @@ function BoostPurchaseModal(props: {
               type={'date'}
               className="dark:date-range-input-white"
               onClick={(e) => e.stopPropagation()}
-              onChange={(e) => {
-                const start = dayjs(e.target.value).startOf('day').valueOf()
-                if (start < Date.now()) {
-                  setStartTime(Date.now())
-                } else {
-                  setStartTime(start)
-                }
-              }}
+              onChange={(e) => pickDay(e.target.value)}
               min={dayjs().format('YYYY-MM-DD')}
               max="3000-12-31"
               disabled={!!loading}

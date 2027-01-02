@@ -109,9 +109,11 @@ export const revalidateStaticProps = async (
     if (!apiSecret)
       throw new Error('Revalidation failed because of missing API_SECRET.')
 
-    const queryStr = `?pathToRevalidate=${pathToRevalidate}&apiSecret=${apiSecret}`
+    const queryStr = `?pathToRevalidate=${pathToRevalidate}`
     const resp = await fetch(
-      `https://${ENV_CONFIG.domain}/api/v0/revalidate` + queryStr
+      `https://${ENV_CONFIG.domain}/api/v0/revalidate` + queryStr,
+      // Not in the address, which ends up in access logs.
+      { headers: { 'x-api-secret': apiSecret } }
     )
 
     if (resp.ok) {

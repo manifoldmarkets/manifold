@@ -1,3 +1,4 @@
+import { MarketShareMenu } from './replay/share-menu'
 import { LinkIcon } from '@heroicons/react/outline'
 import { ShareIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
@@ -20,7 +21,10 @@ import { Col } from '../layout/col'
 import { useUser } from 'web/hooks/use-user'
 import { LuShare } from 'react-icons/lu'
 
-export function CreatorSharePanel(props: { contract: Contract }) {
+export function CreatorSharePanel(props: {
+  contract: Contract
+  onReplay?: () => void
+}) {
   const { contract } = props
   return (
     <GradientContainer className="mt-4 flex w-full">
@@ -30,7 +34,11 @@ export function CreatorSharePanel(props: { contract: Contract }) {
             <AddBountyButton contract={contract} />
           )}
           <AddBoostButton contract={contract} />
-          <ShareLinkButton contract={contract} preferLink={true} />
+          <ShareLinkButton
+            onReplay={props.onReplay}
+            contract={contract}
+            preferLink={true}
+          />
           <TweetButton
             tweetText={
               'I created a question. ' +
@@ -62,6 +70,7 @@ export function CreatorSharePanel(props: { contract: Contract }) {
 }
 
 export function NonCreatorSharePanel(props: {
+  onReplay?: () => void
   contract: Contract
   children?: React.ReactNode
 }) {
@@ -74,7 +83,7 @@ export function NonCreatorSharePanel(props: {
       )}
       <AddBoostButton contract={contract} />
       {children}
-      <ShareLinkButton contract={contract} />
+      <ShareLinkButton onReplay={props.onReplay} contract={contract} />
       <TweetButton
         tweetText={getShareUrl(contract, contract.creatorUsername)}
         className="hidden sm:flex"
@@ -84,6 +93,7 @@ export function NonCreatorSharePanel(props: {
 }
 
 const ShareLinkButton = (props: {
+  onReplay?: () => void
   contract: Contract
   preferLink?: boolean
   className?: string
@@ -92,6 +102,9 @@ const ShareLinkButton = (props: {
   const { isNative, isIOS } = useNativeInfo()
   const user = useUser()
   const url = getShareUrl(contract, user?.username)
+
+  if (props.onReplay)
+    return <MarketShareMenu contract={contract} onReplay={props.onReplay} />
 
   const onClick = () => {
     if (!url) return
