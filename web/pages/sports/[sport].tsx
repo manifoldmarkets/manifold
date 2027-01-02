@@ -127,12 +127,13 @@ export default function SportPage(props: { seo: SportSeo | null }) {
   const selectedLeague = isSportsBdlEnabled()
     ? sportsLeague(router.query.league)
     : undefined
-  const { schedule, rail, loading, loadMore, hasMore } = useSportsSchedule(
-    key ?? 'all',
-    ready,
-    undefined,
-    selectedLeague ?? undefined
-  )
+  const { schedule, rail, loading, refreshing, loadMore, hasMore } =
+    useSportsSchedule(
+      key ?? 'all',
+      ready,
+      undefined,
+      selectedLeague ?? undefined
+    )
   const sports = rail?.sports ?? CURATED_SPORTS
   const sportsByKey = useMemo(() => keyBy(sports, 'key'), [sports])
   // Maps, so a URL like /sports/constructor finds no sport rather than an
@@ -169,6 +170,7 @@ export default function SportPage(props: { seo: SportSeo | null }) {
     loaded: schedule?.games.length ?? 0,
     hasMore,
     loadMore,
+    busy: refreshing,
   })
   // Only judge once this sport's own response is in.
   // In the browser only: the server HTML can't know (its router isn't ready).
@@ -264,6 +266,7 @@ export default function SportPage(props: { seo: SportSeo | null }) {
           loading: loading || !schedule || lookingPastBlocked,
           hasMore,
           loadMore,
+          refreshing,
           showLeague,
           featureNext: isF1,
           fullRaceHero: isF1,

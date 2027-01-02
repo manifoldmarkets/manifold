@@ -195,6 +195,7 @@ export default function SportsPage({
           loading: loading || !schedule || lookingPastBlocked,
           hasMore,
           loadMore,
+          refreshing,
           showLeague: true,
           esports: esportsControls
             ? { on: showEsports, setOn: setShowEsports }

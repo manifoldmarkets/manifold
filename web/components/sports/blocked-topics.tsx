@@ -76,10 +76,9 @@ export function useLoadPastBlocked(props: {
   loadMore: () => Promise<boolean>
   /**
    * The feed is being re-read (a refresh), and loadMore reads nothing until
-   * that's done: wait for it, then look again. For a page whose filter the
-   * visitor can change while it's open (All sports' Esports switch).
+   * that's done: wait for it, then look again.
    */
-  busy?: boolean
+  busy: boolean
 }) {
   const { feed, shown, loaded, hasMore, loadMore, busy } = props
   // Where loading failed in this feed: don't retry until more has loaded
