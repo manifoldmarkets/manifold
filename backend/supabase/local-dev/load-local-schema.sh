@@ -129,6 +129,7 @@ declare -A loaded=(
   [seed.sql]=1
   [seed-local-data.sql]=1
   [functions.sql]=1
+  [private_user_seen_message_channels.sql]=1
   [users.sql]=1
   [private_users.sql]=1
   [contracts.sql]=1
@@ -151,6 +152,9 @@ done
 echo ""
 echo "Phase 5: Functions (pass 3 — table-dependent)"
 run_functions "pass 3 — table-dependent"
+
+# These policies need can_access_private_messages, which depends on the members table.
+run_sql_file "$SCHEMA_DIR/private_user_seen_message_channels.sql"
 
 # Phase 5b: Re-run table files to pick up triggers.
 # Each table .sql file contains CREATE TABLE, then CREATE TRIGGER, then

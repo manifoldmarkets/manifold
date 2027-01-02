@@ -1,4 +1,5 @@
 import { APIError, APIHandler } from 'api/helpers/endpoint'
+import { onlyUsersWhoCanPerformAction } from 'api/helpers/rate-limit'
 import { PendingClarification } from 'common/pending-clarification'
 import { tsToMillis } from 'common/supabase/utils'
 import { applyClarificationToContract } from 'shared/apply-clarification'
@@ -30,7 +31,7 @@ export const getPendingClarifications: APIHandler<
   })) as PendingClarification[]
 }
 
-export const applyPendingClarification: APIHandler<
+const applyPendingClarificationMain: APIHandler<
   'apply-pending-clarification'
 > = async (props, auth) => {
   const { clarificationId } = props
@@ -88,6 +89,11 @@ export const applyPendingClarification: APIHandler<
 
   return { success: true, alreadyApplied: !applied }
 }
+
+// Applying a clarification adds it to the market's description, which is an
+// edit to the market, as in update-market.
+export const applyPendingClarification: APIHandler<'apply-pending-clarification'> =
+  onlyUsersWhoCanPerformAction('updateMarket', applyPendingClarificationMain)
 
 export const cancelPendingClarification: APIHandler<
   'cancel-pending-clarification'

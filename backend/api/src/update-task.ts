@@ -6,6 +6,7 @@ import { createSupabaseDirectClient, pgp } from 'shared/supabase/init'
 import { transactWithRetries } from 'shared/transact-with-retries'
 import { log } from 'shared/utils'
 import { APIError, APIHandler } from './helpers/endpoint'
+import { throwIfBannedFromAction } from './helpers/rate-limit'
 import {
   assertCanUseTaskCategory,
   canUseTaskCategory,
@@ -39,6 +40,13 @@ export const updateTask: APIHandler<'update-task'> = async (props, auth) => {
         [id, auth.uid]
       )
       if (!task) throw new APIError(404, 'Task not found or unauthorized')
+
+      // Changing text or assignment is a message if someone else will see it.
+      if (text !== undefined || assignee_id !== undefined) {
+        const assignee = assignee_id ?? task.assignee_id
+        if (task.creator_id !== auth.uid || assignee !== auth.uid)
+          await throwIfBannedFromAction(auth.uid, 'message', tx)
+      }
 
       let fields = updates
       if (category_id !== undefined) {

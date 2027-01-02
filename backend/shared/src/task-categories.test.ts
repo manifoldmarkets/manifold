@@ -7,6 +7,10 @@ import { updateTask } from 'api/update-task'
 import { createSupabaseDirectClient, pgp } from './supabase/init'
 
 jest.mock('./utils', () => ({ log: jest.fn() }))
+// The message-ban check has its own suite; this database has no ban tables.
+jest.mock('api/helpers/rate-limit', () => ({
+  throwIfBannedFromAction: jest.fn(async () => undefined),
+}))
 jest.mock('./monitoring/log', () => ({
   log: Object.assign(jest.fn(), { warn: jest.fn(), error: jest.fn() }),
 }))

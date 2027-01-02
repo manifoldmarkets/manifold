@@ -70,6 +70,7 @@ export const getBestComments: APIHandler<'get-best-comments'> = rateLimitByUser(
               and cc.data ->> 'answerOutcome' is null
               and (c.close_time is null or c.close_time > now())
               and c.resolution_time is null
+              and c.visibility = 'public'
               and cc.user_id in (select follow_id
                                   from user_follows
                                   where user_id = $1)
@@ -108,6 +109,7 @@ export const getBestComments: APIHandler<'get-best-comments'> = rateLimitByUser(
               and cc.data ->> 'answerOutcome' is null
               and (c.close_time is null or c.close_time > now())
               and c.resolution_time is null
+              and c.visibility = 'public'
               and cc.likes > 0
               and ($3 is null or c.id not in ($3:list))
               and cc.comment_id not in (select comment_id
@@ -216,9 +218,11 @@ export const getBestComments: APIHandler<'get-best-comments'> = rateLimitByUser(
       pg
     )
 
+    const publicContracts = contracts.filter((c) => c.visibility === 'public')
+    const publicIds = new Set(publicContracts.map((c) => c.id))
     return {
-      comments,
-      contracts,
+      comments: comments.filter((c) => publicIds.has(c.contractId)),
+      contracts: publicContracts,
     }
   }
 )

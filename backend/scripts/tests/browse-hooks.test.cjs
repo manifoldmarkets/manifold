@@ -20,6 +20,7 @@ const useEvent = load('client-common/src/hooks/use-event.ts', {
   },
 })
 const json = load('common/src/util/json.ts', {})
+const valueStore = load('web/hooks/use-value-store.ts', { react: React })
 const persistent = load('web/hooks/use-persistent-local-state.ts', {
   react: React,
   'common/util/json': json,
@@ -708,6 +709,7 @@ test('Supabase auth can reset REST and realtime credentials after logout', () =>
     {
       'common/supabase/utils': { createClient: () => db },
       'common/envs/constants': { ENV_CONFIG: {} },
+      'web/hooks/use-value-store': valueStore,
     },
     { process: { env: {} } }
   )
@@ -731,6 +733,7 @@ async function authFixture() {
     {
       'common/supabase/utils': { createClient: () => db },
       'common/envs/constants': { ENV_CONFIG: {} },
+      'web/hooks/use-value-store': valueStore,
     },
     { process: { env: {} } }
   )

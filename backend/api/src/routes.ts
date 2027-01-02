@@ -306,6 +306,7 @@ import { createPost } from './create-post'
 import { createPostComment } from './create-post-comment'
 import { deleteSpamComments } from './delete-spam-comments'
 import { dismissUserReport } from './dismiss-user-report'
+import { getUserReports } from './get-user-reports'
 import { editPostComment, updatePostComment } from './edit-post-comment'
 import { followPost } from './follow-post'
 import {
@@ -650,6 +651,7 @@ export const handlers: { [k in APIPath]: APIHandler<k> } = {
   'mark-notification-read': markNotificationRead,
   'mark-notifications-read': markNotificationsRead,
   'dismiss-user-report': dismissUserReport,
+  'get-user-reports': getUserReports,
   'follow-post': followPost,
   'edit-post-comment': editPostComment,
   'user-comments': getUserComments,

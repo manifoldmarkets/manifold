@@ -17,6 +17,7 @@ import {
   isModId,
   isSweepstakesModId,
 } from 'common/envs/constants'
+import { describeTokenError } from 'shared/monitoring/redact'
 import {
   getUnbannedPrivateUserByKey,
   isApiKeyFresh,
@@ -100,6 +101,9 @@ const SIGNED_IN_SESSION_ONLY: ReadonlySet<APIPath> = new Set<APIPath>([
   'set-model-classification',
   'set-openrouter-lab-classification',
   'shop-reset-all',
+  // Reports name the reporter and carry mod notes.
+  'get-user-reports',
+  'get-mod-reports',
   // Mod report updates pay the mod from the bank.
   'update-mod-report',
 ])
@@ -160,9 +164,11 @@ export const parseCredentials = async (req: Request): Promise<Credentials> => {
       try {
         return { kind: 'jwt', data: await auth.verifyIdToken(payload) }
       } catch (err) {
-        // This is somewhat suspicious, so get it into the firebase console
-        // Don't log the token itself: logs must never hold credentials.
-        log.error('Error verifying Firebase JWT: ', { err, scheme })
+        // This is somewhat suspicious, so get it into the firebase console.
+        log.error('Error verifying Firebase JWT.', {
+          ...describeTokenError(err),
+          scheme,
+        })
         throw new APIError(500, 'Error validating token.')
       }
     case 'Key':

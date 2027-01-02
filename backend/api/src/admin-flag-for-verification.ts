@@ -1,7 +1,12 @@
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updateUser } from 'shared/supabase/users'
+import {
+  lockUserAdminNote,
+  writeUserAdminNote,
+} from 'shared/supabase/user-admin-notes'
 import { FieldVal } from 'shared/supabase/utils'
-import { getUser, log } from 'shared/utils'
+import { log } from 'shared/utils'
+import { broadcastUpdatedUser } from 'shared/websockets/helpers'
 import {
   APIError,
   APIHandler,
@@ -9,6 +14,11 @@ import {
 } from './helpers/endpoint'
 import { throwErrorIfNotAdmin } from 'shared/helpers/auth'
 import { isAdminId } from 'common/envs/constants'
+import {
+  getAdminNoteOnFlag,
+  getRestorableSnapshot,
+  hasUnrestorableSnapshot,
+} from 'common/user-admin-notes'
 
 // Dedicated admin endpoint for flipping a user into the 'requires_verification'
 // bonus state — separate from admin-set-bonus-eligibility because:
@@ -21,7 +31,14 @@ import { isAdminId } from 'common/envs/constants'
 // flag: true  → bonusEligibility = 'requires_verification', stores reason
 // flag: false → clears the flag and reason, restoring the eligibility the user
 //               had before the flag (unset if they had none — a default
-//               account with full bonuses)
+//               account with full bonuses). If already clear, nothing changes.
+//
+// The reason and the pre-flag snapshot are the user's admin note (see
+// shared/supabase/user-admin-notes.ts for where it is stored). The user's
+// current state and note are read under the user-row lock, in the transaction
+// that writes the result, so two admins acting on one user cannot overwrite
+// each other's snapshot or reason: the second to take the lock decides from
+// what the first one wrote.
 //
 // Important: this endpoint does not write prizeEligibility directly. Prize
 // access remains on its own field when an explicit override is set; when it is
@@ -41,48 +58,75 @@ export const adminFlagForVerification: APIHandler<
 
   const pg = createSupabaseDirectClient()
 
-  const user = await getUser(userId)
-  if (!user) {
-    throw new APIError(404, 'User not found')
+  const { userUpdate, restored } = await pg.tx(async (tx) => {
+    const locked = await lockUserAdminNote(tx, userId)
+    if (!locked) throw new APIError(404, 'User not found')
+    const { user, note, store } = locked
+
+    if (flag) {
+      // Snapshot the prior state so clearing the flag later restores it (see
+      // getAdminNoteOnFlag).
+      await writeUserAdminNote(
+        tx,
+        userId,
+        store,
+        getAdminNoteOnFlag(note, user.bonusEligibility, reason)
+      )
+      const userUpdate = await updateUser(
+        tx,
+        userId,
+        { bonusEligibility: 'requires_verification' },
+        { broadcast: false }
+      )
+      return { userUpdate, restored: undefined }
+    }
+
+    if (user.bonusEligibility !== 'requires_verification') {
+      return { userUpdate: null, restored: user.bonusEligibility }
+    }
+
+    // A snapshot that is not a state we can restore must not be read as "no
+    // snapshot": that would hand the user full default bonuses. Nothing is
+    // changed; the admin sets the state they want directly.
+    if (hasUnrestorableSnapshot(note)) {
+      throw new APIError(
+        409,
+        'The state saved when this user was flagged is not one that can be restored. Set their bonus eligibility directly instead.'
+      )
+    }
+    // Restore the pre-flag eligibility if we stashed one; otherwise revert to
+    // unset (the user had no eligibility before the flag).
+    const restored = getRestorableSnapshot(note)
+    await writeUserAdminNote(tx, userId, store, {})
+    const userUpdate = await updateUser(
+      tx,
+      userId,
+      { bonusEligibility: restored ?? FieldVal.delete() },
+      { broadcast: false }
+    )
+    return { userUpdate, restored }
+  })
+  if (!userUpdate) {
+    log(
+      `Admin ${auth.uid} found verification flag already clear for user ${userId}`
+    )
+    return { success: true, bonusEligibility: restored }
   }
+  // Only once the change has committed.
+  broadcastUpdatedUser(userUpdate)
 
   if (flag) {
-    const update: Record<string, unknown> = {
-      bonusEligibility: 'requires_verification',
-    }
-    if (reason !== undefined) {
-      update.verificationFlagReason = reason
-    }
-    // Snapshot the prior state so clearing the flag later restores it. Every
-    // non-flag value is restorable — including 'ineligible', which would
-    // otherwise come back unset (now full default bonuses). An unset prior
-    // state deletes any stale snapshot so it can't resurrect an older value.
-    // Re-flagging an already-flagged user keeps the existing snapshot.
-    if (user.bonusEligibility !== 'requires_verification') {
-      update.previousBonusEligibility =
-        user.bonusEligibility ?? FieldVal.delete()
-    }
-    await updateUser(pg, userId, update as any)
     log(
       `Admin ${auth.uid} flagged user ${userId} for verification${
         reason ? ` (reason: ${reason})` : ''
       }`
     )
     return { success: true, bonusEligibility: 'requires_verification' as const }
-  } else {
-    // Restore the pre-flag eligibility if we stashed one; otherwise revert to
-    // unset (the user had no eligibility before the flag).
-    const restored = user.previousBonusEligibility
-    await updateUser(pg, userId, {
-      bonusEligibility: (restored ?? FieldVal.delete()) as any,
-      previousBonusEligibility: FieldVal.delete() as any,
-      verificationFlagReason: FieldVal.delete() as any,
-    })
-    log(
-      `Admin ${auth.uid} cleared verification flag for user ${userId}${
-        restored ? ` (restored bonusEligibility: ${restored})` : ''
-      }`
-    )
-    return { success: true, bonusEligibility: restored }
   }
+  log(
+    `Admin ${auth.uid} cleared verification flag for user ${userId}${
+      restored ? ` (restored bonusEligibility: ${restored})` : ''
+    }`
+  )
+  return { success: true, bonusEligibility: restored }
 }

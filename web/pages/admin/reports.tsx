@@ -5,7 +5,8 @@ import { SocialText } from 'web/components/yap/social-text'
 import { SocialRichContent } from 'web/components/yap/social-rich-content'
 import { JSONContent } from '@tiptap/core'
 import { contractPath } from 'common/contract'
-import { Row, millisToTs, run, tsToMillis } from 'common/supabase/utils'
+import { UserReport } from 'common/report'
+import { millisToTs, run, tsToMillis } from 'common/supabase/utils'
 import { filterDefined } from 'common/util/array'
 import { groupBy } from 'lodash'
 import Link from 'next/link'
@@ -168,6 +169,8 @@ function ReportsContent() {
   )
 }
 
+// Where a page of reports ended: the last row's sort_time (createdTimeIso)
+// and id. The API takes the two together.
 export type ReportCursor = {
   createdTime?: number
   createdTimeIso?: string
@@ -180,42 +183,27 @@ export const getReportBatch = async (p: {
   after?: ReportCursor
   ascending?: boolean
 }) => {
-  const ascending = p.ascending ?? false
-  const q = db
-    .from('reports')
-    .select()
-    .is('dismissed_by_user_id', null)
-    .order('created_time', { ascending })
-    .order('id', { ascending })
-
   const cursorTime =
     p.after?.createdTimeIso ??
     (p.after?.createdTime != null ? millisToTs(p.after.createdTime) : undefined)
-  if (cursorTime) {
-    const op = ascending ? 'gt' : 'lt'
-    if (p.after?.id) {
-      q.or(
-        `created_time.${op}.${cursorTime},and(created_time.eq.${cursorTime},id.${op}.${JSON.stringify(
-          p.after.id
-        )})`
-      )
-    } else if (ascending) q.gt('created_time', cursorTime)
-    else q.lt('created_time', cursorTime)
-    q.limit(p.limit)
-  } else {
-    const offset = p.offset ?? 0
-    q.range(offset, offset + p.limit - 1)
-  }
-
-  const { data } = await run(q)
+  // The reports table is not readable from the browser: the API checks that
+  // the caller is a mod or admin.
+  const { reports: data } = await api('get-user-reports', {
+    limit: p.limit,
+    order: p.ascending ? 'asc' : 'desc',
+    ...(cursorTime && p.after?.id
+      ? { cursorTime, cursorId: p.after.id }
+      : { offset: p.offset ?? 0 }),
+  })
   const last = data.at(-1)
   return {
     reports: await convertReports(data),
     // Advance using raw rows, including reports whose content has been deleted.
-    // Preserve timestamp precision and use the ID to break timestamp ties.
+    // sort_time keeps the timestamp's precision (and stands in for a missing
+    // time); the ID breaks timestamp ties.
     nextCursor:
-      data.length === p.limit && last?.created_time
-        ? { createdTimeIso: last.created_time, id: last.id }
+      data.length === p.limit && last
+        ? { createdTimeIso: last.sort_time, id: last.id }
         : undefined,
   }
 }
@@ -239,9 +227,7 @@ export type LiteReport = {
   createdTimeIso?: string
 }
 
-const convertReports = async (
-  rows: Row<'reports'>[]
-): Promise<LiteReport[]> => {
+const convertReports = async (rows: UserReport[]): Promise<LiteReport[]> => {
   if (rows.length === 0) return []
   const userIds = [
     ...new Set(
@@ -329,6 +315,7 @@ const convertReports = async (
         parent_id: parentId,
         user_id: userId,
         created_time: createdTime,
+        sort_time: sortTime,
         id,
         description,
       } = report
@@ -384,8 +371,10 @@ const convertReports = async (
             contentType,
             contentId,
             id,
-            createdTime: tsToMillis(createdTime),
-            createdTimeIso: createdTime ?? undefined,
+            // A report with no time shows none.
+            createdTime: createdTime ? tsToMillis(createdTime) : undefined,
+            // The paging cursor, not a display time.
+            createdTimeIso: sortTime,
           }
         : null
     })

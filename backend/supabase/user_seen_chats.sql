@@ -21,7 +21,10 @@ drop policy if exists "user can insert" on user_seen_chats;
 
 create policy "user can insert" on user_seen_chats for insert
 with
-  check (true);
+  check (
+    firebase_uid () is not null
+    and user_id = firebase_uid ()
+  );
 
 -- Indexes
 drop index if exists user_seen_chats_created_time_desc_idx;

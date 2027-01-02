@@ -28,38 +28,61 @@ export function AddContractToGroupModal(props: {
   className?: string
 }) {
   const { group, open, user, setOpen, className } = props
-  const { role: userRole, topicRole } = useGroupRoleInfo(group.id, user)
-  const isCreator = group.creatorId == user.id
+  const { topicRole, isSiteMod } = useGroupRoleInfo(group.id, user)
   const addPermission = getAddContractToGroupPermission(
-    group.privacyStatus,
-    userRole,
-    isCreator
+    group,
+    topicRole,
+    isSiteMod
   )
   // What the user could do without site mod powers
   const nonModPermission = getAddContractToGroupPermission(
-    group.privacyStatus,
+    group,
     topicRole,
-    isCreator
+    false
   )
   async function onSubmit(contracts: Contract[]) {
-    await Promise.all(
+    // Each question is added on its own, so report each failure: the API may
+    // refuse some and accept others.
+    const results = await Promise.allSettled(
       contracts.map((contract) =>
         api('market/:contractId/group', {
           groupId: group.id,
           contractId: contract.id,
-        }).catch((e) => console.log(e))
+        })
       )
     )
-      .then(() =>
-        toast('Successfully added questions!', {
-          icon: <CheckCircleIcon className={'h-5 w-5 text-green-500'} />,
-        })
-      )
-      .catch(() =>
-        toast('Error adding questions. Try again?', {
+    const failures = results.flatMap((result, i) =>
+      result.status === 'rejected'
+        ? [
+            {
+              question: contracts[i].question,
+              reason:
+                result.reason instanceof Error
+                  ? result.reason.message
+                  : String(result.reason),
+            },
+          ]
+        : []
+    )
+    const added = contracts.length - failures.length
+    if (added > 0) {
+      toast(`Added ${added} question${added === 1 ? '' : 's'}`, {
+        icon: <CheckCircleIcon className={'h-5 w-5 text-green-500'} />,
+      })
+    }
+    if (failures.length > 0) {
+      const [first, ...rest] = failures
+      console.error('Questions not added to topic', failures)
+      toast(
+        `Could not add "${first.question}"${
+          rest.length ? ` and ${rest.length} more` : ''
+        }: ${first.reason}`,
+        {
           icon: <XCircleIcon className={'text-error h-5 w-5'} />,
-        })
+          duration: 8000,
+        }
       )
+    }
   }
   if (user) {
     return (
@@ -84,19 +107,15 @@ export const AddContractToGroupButton = (props: { groupSlug: string }) => {
   const group = useGroupFromSlug(groupSlug)
   const [open, setOpen] = useState(false)
   const user = useUser()
-  const { role: userRole, topicRole } = useGroupRoleInfo(group?.id ?? '_', user)
+  const { topicRole, isSiteMod } = useGroupRoleInfo(group?.id ?? '_', user)
   if (!group) return <></>
   const addPermission = getAddContractToGroupPermission(
-    group.privacyStatus,
-    userRole,
-    group.creatorId == user?.id
+    group,
+    topicRole,
+    isSiteMod
   )
   const modAction =
-    getAddContractToGroupPermission(
-      group.privacyStatus,
-      topicRole,
-      group.creatorId == user?.id
-    ) === 'none'
+    getAddContractToGroupPermission(group, topicRole, false) === 'none'
   return (
     <>
       {addPermission !== 'none' && (
