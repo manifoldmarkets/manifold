@@ -1,8 +1,9 @@
 // Query parameters that describe how the *current* visitor arrived, not what
 // they are looking at. A shared link should not pass them on: an incoming
 // referral would credit someone else's sign-ups, and campaign tags would
-// misattribute the sharer's traffic.
-const ARRIVAL_PARAMS = ['r', 'referrer', 'fbclid', 'gclid', 'twclid']
+// misattribute the sharer's traffic. `c` and `cr` are our own campaign names
+// (see useSaveCampaign).
+const ARRIVAL_PARAMS = ['r', 'referrer', 'fbclid', 'gclid', 'twclid', 'c', 'cr']
 const isArrivalParam = (key: string) =>
   ARRIVAL_PARAMS.includes(key) || key.startsWith('utm_')
 
