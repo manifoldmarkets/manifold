@@ -499,8 +499,7 @@ function PreviewVolume({
             aria-valuetext={level + '%'}
             onPointerDown={remember}
             onKeyDown={(e) => {
-              // Repeated small decrements shouldn't set a near-silent restore point.
-              if (!e.repeat && (level >= 10 || e.key === 'Home')) remember()
+              if (!e.repeat) remember()
             }}
             onChange={(e) => change(e.currentTarget.valueAsNumber)}
             className="accent-primary-600 h-9 w-0 min-w-0 flex-1 cursor-pointer"
