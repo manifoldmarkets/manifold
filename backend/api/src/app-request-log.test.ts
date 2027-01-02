@@ -45,6 +45,7 @@ it.each([
     '/v0/request-otp?phoneNumber=%2B15555550100',
     '/v0/request-otp?phoneNumber=<redacted>',
   ],
+  ['/v0/me?apiKey=abc123', '/v0/me?apiKey=<redacted>'],
   ['/v0/bets?username=ada&limit=5', '/v0/bets?username=ada&limit=5'],
 ])('logs %s as %s', async (path, shown) => {
   const { port } = server.address() as AddressInfo
