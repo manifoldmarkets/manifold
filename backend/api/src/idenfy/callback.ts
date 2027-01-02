@@ -2,21 +2,10 @@ import { Request, Response } from 'express'
 import * as crypto from 'crypto'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { updateUser } from 'shared/supabase/users'
-import { FieldVal } from 'shared/supabase/utils'
-import { getUser, log, getContractSupabase } from 'shared/utils'
+import { getUser, log } from 'shared/utils'
 import { broadcastUpdatedPrivateUser } from 'shared/websockets/helpers'
-import { runTxnFromBank } from 'shared/txn/run-txn'
-import { runTransactionWithRetries } from 'shared/transact-with-retries'
-import {
-  LEGACY_REFERRAL_VERIFY_BONUS,
-  LEGACY_VERIFIED_SIGNUP_TOP_UP,
-  VERIFIED_SIGNUP_BONUS_DESCRIPTION,
-} from 'common/economy'
-import { SignupBonusTxn } from 'common/txn'
 import { isUnderageDenial } from 'common/idenfy-helpers'
-import { paysLegacyReferralHalves } from 'common/user'
-import { createReferralNotification } from 'shared/create-notification'
-import { payReferralBonus } from 'shared/referral-bonus'
+import { applyIdenfyApproval } from './approval'
 
 // iDenfy webhook callback payload structure (comprehensive type based on their schema)
 type IdenfyCallbackPayload = {
@@ -172,9 +161,6 @@ function verifySignature(
   )
 }
 
-const markOutdated = (reason: string) =>
-  reason.endsWith(' (outdated)') ? reason : `${reason} (outdated)`
-
 export const idenfyCallback = async (req: Request, res: Response) => {
   const callbackSecret = process.env.IDENFY_CALLBACK_SECRET
 
@@ -275,139 +261,10 @@ export const idenfyCallback = async (req: Request, res: Response) => {
     ]
   )
 
-  // On approval: mark the user verified (unlocks prize drawings and commenting
-  // early, and clears an admin flag). Verification pays nothing for accounts
-  // created since signup started paying the full bonus up front; accounts
-  // created before that still get the top-up and referral half they were
-  // promised. Only set to 'verified' on approval - don't overwrite
-  // grandfathered status on failure.
+  // On approval: see applyIdenfyApproval. Only set to 'verified' on approval -
+  // don't overwrite grandfathered status on failure.
   if (internalStatus === 'approved') {
-    const user = await getUser(userId)
-    if (user) {
-      // An admin/superban bonus block survives approval — current, or the
-      // snapshot under an admin flag. Such an account earns neither legacy
-      // payout below.
-      const keepsBonusBlock =
-        user.bonusEligibility === 'ineligible' ||
-        (user.bonusEligibility === 'requires_verification' &&
-          user.previousBonusEligibility === 'ineligible')
-
-      // Legacy accounts were created with signupBonusPaid 0 (or, much older,
-      // undefined) and promised the top-up on verification. Topped-up accounts
-      // hold LEGACY_VERIFIED_SIGNUP_TOP_UP; accounts created since hold the
-      // full STARTING_BALANCE paid at signup.
-      const owesLegacyTopUp = !keepsBonusBlock && !user.signupBonusPaid
-
-      // Only referrals recorded before signup-time payouts have a legacy
-      // verify half left to pay; skip the lookups for everyone else.
-      const referrerId = user.referredByUserId
-      const owesLegacyReferralHalf =
-        !keepsBonusBlock &&
-        !!referrerId &&
-        referrerId !== userId &&
-        paysLegacyReferralHalves(user)
-      const referrer =
-        owesLegacyReferralHalf && referrerId ? await getUser(referrerId) : null
-      const referredByContract =
-        referrer && user.referredByContractId
-          ? await getContractSupabase(user.referredByContractId)
-          : undefined
-
-      // SERIALIZABLE isolation + retry: protects the signup-bonus and
-      // referral-verify dedupe SELECTs against concurrent iDenfy webhook
-      // retries (timeouts trigger retries, and the same scanRef can arrive
-      // multiple times). Without this, two concurrent callbacks could both
-      // miss the dedup and double-pay.
-      const referralBonusAmount = await runTransactionWithRetries(
-        async (tx) => {
-          // Mark verified and pin prize eligibility. Pinning 'eligible'
-          // (rather than leaving it unset to fall back through
-          // isIdentityVerified) means an admin who later flags the user
-          // bonus-ineligible doesn't accidentally also cut prize access —
-          // the two axes stay decoupled once iDenfy has approved.
-          //
-          // An admin/superban bonus block ('ineligible') survives approval,
-          // whether it's current or the snapshot under an admin flag:
-          // iDenfy no longer writes it, so passing KYC must not clear it.
-          // (An admin flag, 'requires_verification', is what verification
-          // is meant to clear.) A blocked account's prize state is left
-          // alone too — the sweepstakes endpoints gate on prize eligibility
-          // alone, so pinning 'eligible' would let a superbanned account
-          // that passes KYC buy tickets and claim cash. With it unset, the
-          // isIdentityVerified fallback stays false for 'ineligible'.
-          // Approval resolves any flag, so its snapshot is spent either way.
-          await updateUser(tx, userId, {
-            bonusEligibility: keepsBonusBlock ? 'ineligible' : 'verified',
-            ...(keepsBonusBlock ? {} : { prizeEligibility: 'eligible' }),
-            previousBonusEligibility: FieldVal.delete() as any,
-            ...(user.verificationFlagReason
-              ? {
-                  verificationFlagReason: markOutdated(
-                    user.verificationFlagReason
-                  ),
-                }
-              : {}),
-          })
-
-          // Pay the legacy top-up if not already paid. Match on description,
-          // not category alone: the next-day signup bonus shares the
-          // SIGNUP_BONUS category, and a category-only check skipped this
-          // payment for any user whose next-day bonus landed before iDenfy
-          // approval.
-          if (owesLegacyTopUp) {
-            const existingSignupTxn = await tx.oneOrNone(
-              `SELECT 1 FROM txns WHERE to_id = $1
-             AND category = 'SIGNUP_BONUS'
-             AND data->>'description' = $2`,
-              [userId, VERIFIED_SIGNUP_BONUS_DESCRIPTION]
-            )
-            if (!existingSignupTxn) {
-              const signupBonusTxn: Omit<
-                SignupBonusTxn,
-                'id' | 'createdTime' | 'fromId'
-              > = {
-                fromType: 'BANK',
-                toId: userId,
-                toType: 'USER',
-                amount: LEGACY_VERIFIED_SIGNUP_TOP_UP,
-                token: 'M$',
-                category: 'SIGNUP_BONUS',
-                description: VERIFIED_SIGNUP_BONUS_DESCRIPTION,
-              }
-              await runTxnFromBank(tx, signupBonusTxn)
-              await updateUser(tx, userId, {
-                signupBonusPaid: LEGACY_VERIFIED_SIGNUP_TOP_UP,
-              })
-              log(
-                `Paid legacy signup top-up of ${LEGACY_VERIFIED_SIGNUP_TOP_UP} to user ${userId} after identity verification`
-              )
-            }
-          }
-
-          // Pay the legacy verify half of a pre-signup-payout referral,
-          // matching the legacy first-bet half in on-create-bet.ts.
-          if (!referrer) return null
-          return await payReferralBonus(tx, {
-            referrer,
-            referredUserId: userId,
-            referredContractId: referredByContract?.id,
-            bonusType: 'verify',
-            baseAmount: LEGACY_REFERRAL_VERIFY_BONUS,
-          })
-        }
-      )
-
-      // Send referral notification outside transaction
-      if (referralBonusAmount && referrer) {
-        await createReferralNotification(
-          referrer.id,
-          user,
-          referralBonusAmount.toString(),
-          referredByContract ?? undefined,
-          'verify'
-        )
-      }
-    }
+    await applyIdenfyApproval(userId)
   }
 
   // Handle denial / suspicion: block prize drawings only. Leave

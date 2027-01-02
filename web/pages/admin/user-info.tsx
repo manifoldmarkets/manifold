@@ -24,6 +24,11 @@ import { getActiveBlockingBans } from 'common/ban-utils'
 import { ConfirmActionModal } from 'web/components/admin/ConfirmActionModal'
 import { useRouter } from 'next/router'
 
+// The user being inspected plus the admin-only flag reason. The reason is not
+// part of the public user object: it comes from the admin-gated get-user-info
+// call and is merged in below.
+type AdminViewedUser = FullUser & { verificationFlagReason?: string }
+
 export default function AdminUserInfoPage() {
   useRedirectIfSignedOut()
   const isAdmin = useAdmin()
@@ -34,7 +39,7 @@ export default function AdminUserInfoPage() {
     Array<DisplayUser & { matchedEmail?: string; matchedOnOldEmail?: boolean }>
   >([])
   const [isSearching, setIsSearching] = useState(false)
-  const [selectedUser, setSelectedUser] = useState<FullUser | null>(null)
+  const [selectedUser, setSelectedUser] = useState<AdminViewedUser | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [userInfo, setUserInfo] = useState<{
     supabaseEmail?: string
@@ -165,8 +170,8 @@ export default function AdminUserInfoPage() {
     }
   }, [selectedUser])
 
-  // verificationFlagReason is stripped from the public User response, so
-  // re-hydrate it onto selectedUser from the admin-gated get-user-info result.
+  // verificationFlagReason is never on the public User response, so merge it
+  // onto selectedUser from the admin-gated get-user-info result.
   // Keyed on userInfo (not selectedUser) + value-guarded so it doesn't loop.
   useEffect(() => {
     if (!userInfo || !selectedUser) return
@@ -1029,8 +1034,8 @@ function BonusEligibilitySection({
   user,
   onUpdate,
 }: {
-  user: FullUser
-  onUpdate: (user: FullUser) => void
+  user: AdminViewedUser
+  onUpdate: (user: AdminViewedUser) => void
 }) {
   const [isUpdating, setIsUpdating] = useState(false)
   // 'requires_verification' isn't selectable in this control — that path goes
@@ -1151,9 +1156,9 @@ function BonusEligibilitySection({
         </div>
 
         <div className="mt-3 space-y-2">
-          <label className="text-ink-700 block text-sm font-medium">
+          <div className="text-ink-700 block text-sm font-medium">
             Change Eligibility:
-          </label>
+          </div>
           <Row className="flex-wrap gap-2">
             {eligibilityOptions.map((option) => (
               <button
@@ -1233,8 +1238,8 @@ function PrizeEligibilitySection({
   user,
   onUpdate,
 }: {
-  user: FullUser
-  onUpdate: (user: FullUser) => void
+  user: AdminViewedUser
+  onUpdate: (user: AdminViewedUser) => void
 }) {
   const [isUpdating, setIsUpdating] = useState(false)
   const [selectedEligibility, setSelectedEligibility] = useState<
@@ -1333,9 +1338,9 @@ function PrizeEligibilitySection({
         </div>
 
         <div className="mt-3 space-y-2">
-          <label className="text-ink-700 block text-sm font-medium">
+          <div className="text-ink-700 block text-sm font-medium">
             Change Eligibility:
-          </label>
+          </div>
           <Row className="flex-wrap gap-2">
             {eligibilityOptions.map((option) => (
               <button
@@ -1356,10 +1361,14 @@ function PrizeEligibilitySection({
         {selectedEligibility === 'ineligible' && (
           <div className="mt-2 space-y-2">
             <div>
-              <label className="text-ink-700 mb-1 block text-sm font-medium">
+              <label
+                htmlFor="prize-eligibility-void-reason"
+                className="text-ink-700 mb-1 block text-sm font-medium"
+              >
                 Reason (optional, stamped onto voided entry rows):
               </label>
               <input
+                id="prize-eligibility-void-reason"
                 type="text"
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
@@ -1445,8 +1454,8 @@ function FlagForVerificationSection({
   user,
   onUpdate,
 }: {
-  user: FullUser
-  onUpdate: (user: FullUser) => void
+  user: AdminViewedUser
+  onUpdate: (user: AdminViewedUser) => void
 }) {
   const [isUpdating, setIsUpdating] = useState(false)
   const [reason, setReason] = useState('')
@@ -1544,10 +1553,14 @@ function FlagForVerificationSection({
         </div>
       ) : (
         <div className="space-y-2">
-          <label className="text-ink-700 block text-sm font-medium">
+          <label
+            htmlFor="verification-flag-reason"
+            className="text-ink-700 block text-sm font-medium"
+          >
             Reason (optional, shown to other admins):
           </label>
           <input
+            id="verification-flag-reason"
             type="text"
             value={reason}
             onChange={(e) => setReason(e.target.value)}
