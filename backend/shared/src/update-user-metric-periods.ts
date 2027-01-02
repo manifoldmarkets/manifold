@@ -18,7 +18,6 @@ import {
 import { contractColumnsToSelect, isProd, log } from 'shared/utils'
 import { calculatePerpPeriodMetricUpdates } from './perps/user-contract-metric-periods'
 import { bulkUpdateDataQuery, bulkUpdateQuery } from './supabase/utils'
-import { MULTI_CPMM_MECHANISMS_SQL } from 'common/contract'
 
 const CHUNK_SIZE = isProd() ? 400 : 10
 export async function updateUserMetricPeriods(
@@ -498,13 +497,20 @@ const getUnresolvedOrRecentlyResolvedBets = async (
   // filled. They add nothing to any metric computed from these bets
   // (calculateTotalSpentAndShares already skips them; see
   // common/src/calculate-metrics-empty-bets.test.ts). They did give an answer
-  // holding only such rows an all-zero metric, which hid its stored metric:
-  // e.g. a multiple choice holding from redemptions, which this query leaves
-  // out. That stored metric now stands, as it does without such an order.
+  // holding only such rows an all-zero metric, which hid its stored metric.
+  // That stored metric now stands, as it does without such an order.
   // Null amounts or shares are kept, as update-league does. A market-making
   // bot's rows are mostly unfilled orders (1.69M of the 1.72M this query
   // loaded for one account), and converting them blocked an API read worker
   // for about a minute per call (2026-11-30).
+  //
+  // Redemption rows that carry shares are kept, on every mechanism. A trader
+  // who holds YES and NO in one answer has the pairs redeemed for mana, and a
+  // sum-to-one market moves shares between answers the same way; those rows
+  // are the only record of it. This query used to drop them on multiple
+  // choice markets, so a position rebuilt from the rest still held every
+  // redeemed share, and the home page's net worth counted each redeemed pair
+  // as M1 the trader had already been paid.
   const bets = await pg.map(
     `
     select cb.amount, cb.shares, cb.outcome, cb.loan_amount, cb.user_id, cb.answer_id, cb.contract_id, cb.created_time, cb.is_redemption
@@ -515,7 +521,6 @@ const getUnresolvedOrRecentlyResolvedBets = async (
       cb.user_id in ($1:list)
       and cb.contract_id in ($3:list)
       and (cb.amount is distinct from 0 or cb.shares is distinct from 0)
-      and (c.mechanism not in ${MULTI_CPMM_MECHANISMS_SQL} or not cb.is_redemption)
       and (c.resolution_time is null or c.resolution_time > $2)
       and (a is null or a.resolution_time is null or a.resolution_time > $2)
     `,
