@@ -130,6 +130,20 @@ export function RaceSessionCard(props: {
   const top = topRaceMarket(session)
   const host = relatedHost(event)
   const bet = useDriverBet(`sports f1 ${variant}`)
+  // A finished session can reach Results while only its podium has settled.
+  // Never offer the other market there, even if it still has prices.
+  const betFor = (market: RaceMarketRef) => {
+    if (
+      market.isResolved ||
+      event.status === 'finished' ||
+      !(event.closeTime > Date.now())
+    )
+      return undefined
+    return (answerId: string) => {
+      // The schedule can still be on screen when the session closes.
+      if (event.closeTime > Date.now()) bet.open(market.id, answerId)
+    }
+  }
   const title = sessionTitle(event)
   const like =
     likeFor && top
@@ -159,7 +173,7 @@ export function RaceSessionCard(props: {
             key={l.answerId}
             market={main}
             leader={l}
-            onBet={bet.open}
+            onBet={betFor(main)}
           />
         ))}
       </div>
@@ -168,7 +182,7 @@ export function RaceSessionCard(props: {
           key={m.id}
           market={m}
           leaders={m.leaders.slice(0, RACE_CARD_LEADERS)}
-          onBet={bet.open}
+          onBet={betFor(m)}
         />
       ))}
     </>
@@ -221,7 +235,7 @@ export function RaceSessionCard(props: {
                       key={l.answerId}
                       market={main}
                       leader={l}
-                      onBet={bet.open}
+                      onBet={betFor(main)}
                     />
                   ))}
                 </div>
@@ -230,7 +244,7 @@ export function RaceSessionCard(props: {
                     key={m.id}
                     market={m}
                     leaders={m.leaders.slice(0, RACE_CARD_LEADERS)}
-                    onBet={bet.open}
+                    onBet={betFor(m)}
                   />
                 ))}
               </div>
@@ -471,7 +485,7 @@ function SessionWhen(props: {
 function DriverLine(props: {
   market: RaceMarketRef
   leader: RaceMarketRef['leaders'][number]
-  onBet: OnBet
+  onBet?: (answerId: string) => void
 }) {
   const { market, leader, onBet } = props
   const pct = Math.round(leader.prob * 100)
@@ -504,7 +518,7 @@ function DriverLine(props: {
         <span className="sm:hidden">{leader.shortName ?? leader.name}</span>
         <span className="hidden sm:inline">{leader.name}</span>
       </span>
-      {market.isResolved ? (
+      {!onBet ? (
         <span className="text-ink-500 w-16 text-right text-xs tabular-nums sm:w-20">
           {leader.won ? (
             <span className="font-semibold text-teal-700">✓ Won</span>
@@ -516,7 +530,7 @@ function DriverLine(props: {
         <PriceChip
           stretch
           prob={leader.prob}
-          onClick={() => onBet(market.id, leader.answerId)}
+          onClick={() => onBet(leader.answerId)}
           label={`Bet on ${leader.name}, ${market.label.toLowerCase()}`}
         />
       )}
@@ -531,7 +545,7 @@ function DriverLine(props: {
 function DriverCell(props: {
   market: RaceMarketRef
   leader: RaceMarketRef['leaders'][number]
-  onBet: OnBet
+  onBet?: (answerId: string) => void
 }) {
   const { market, leader, onBet } = props
   const color = leader.other ? null : leader.color
@@ -563,7 +577,7 @@ function DriverCell(props: {
       >
         {leader.shortName ?? leader.name}
       </span>
-      {market.isResolved ? (
+      {!onBet ? (
         <span className="text-ink-500 ml-auto w-12 shrink-0 text-right text-xs tabular-nums">
           {leader.won ? (
             <span className="font-semibold text-teal-700">✓ Won</span>
@@ -577,7 +591,7 @@ function DriverCell(props: {
           prob={leader.prob}
           size="sm"
           className="ml-auto"
-          onClick={() => onBet(market.id, leader.answerId)}
+          onClick={() => onBet(leader.answerId)}
           label={`Bet on ${leader.name}, ${market.label.toLowerCase()}`}
         />
       )}
@@ -592,7 +606,7 @@ function DriverCell(props: {
 function MarketLine(props: {
   market: RaceMarketRef
   leaders: RaceMarketRef['leaders']
-  onBet: OnBet
+  onBet?: (answerId: string) => void
 }) {
   const { market, leaders, onBet } = props
   return (
@@ -609,12 +623,12 @@ function MarketLine(props: {
           <button
             key={l.answerId}
             type="button"
-            disabled={market.isResolved}
-            onClick={() => onBet(market.id, l.answerId)}
+            disabled={!onBet}
+            onClick={() => onBet?.(l.answerId)}
             aria-label={
               l.won
                 ? `${l.name}: won`
-                : `Bet on ${
+                : `${onBet ? 'Bet on ' : ''}${
                     l.name
                   }, ${market.label.toLowerCase()} (${Math.round(
                     l.prob * 100

@@ -487,20 +487,34 @@ function GameCard(props: GameRowProps) {
                     ))}
                   </ul>
                 )}
-                <div className="@[22rem]/scoreboard:gap-x-14 grid grid-cols-2 items-center gap-x-8 gap-y-2 text-center">
+                <div
+                  className={clsx(
+                    'grid grid-cols-2 items-center gap-y-2 text-center',
+                    // Keep a clear lane for Draw/NC even when the team's
+                    // price uses the full width of its column.
+                    game.draw
+                      ? 'gap-x-20'
+                      : '@[22rem]/scoreboard:gap-x-14 gap-x-8'
+                  )}
+                >
                   {displayTeams.map(({ team, outcome }, index) => {
                     const held = backsOutcome(stakeOn(team.answerId))
                     return (
                       <div
                         key={team.answerId}
                         className={clsx(
-                          'row-span-3 row-start-1 -my-2 grid min-w-0 grid-rows-[subgrid] justify-items-center rounded-xl py-2 transition-colors',
+                          'row-span-3 row-start-1 -my-2 grid min-w-0 grid-cols-1 grid-rows-[subgrid] justify-items-center rounded-xl py-2 transition-colors',
                           '[&:has(button:enabled:active)]:bg-teal-500/20 [&:has(button:enabled:hover)]:bg-teal-500/10 [&:has(button:focus-visible)]:bg-teal-500/10',
                           index === 0 ? 'col-start-1' : 'col-start-2'
                         )}
                       >
                         <TeamBadge team={team} featured />
-                        <h3 className="text-ink-1000 @[18rem]/scoreboard:text-base @[22rem]/scoreboard:text-lg flex min-h-[2.75rem] items-center justify-center text-sm font-bold leading-tight [text-wrap:balance]">
+                        <h3
+                          className={clsx(
+                            'text-ink-1000 @[18rem]/scoreboard:text-base @[22rem]/scoreboard:text-lg flex min-h-[2.75rem] min-w-0 items-center justify-center text-sm font-bold leading-tight [overflow-wrap:anywhere] [text-wrap:balance]',
+                            game.draw && '@[22rem]/scoreboard:mx-0 -mx-3'
+                          )}
+                        >
                           {team.name}
                         </h3>
                         <PriceChip
@@ -568,7 +582,7 @@ function GameCard(props: GameRowProps) {
                           : ''
                       }`}
                       className={clsx(
-                        'focus-visible:ring-primary-500 relative col-span-2 col-start-1 row-start-3 min-h-[40px] justify-self-center rounded-lg px-2 text-xs font-semibold text-teal-700 transition-colors focus-visible:bg-teal-500/10 focus-visible:ring-2 enabled:hover:bg-teal-500/20 enabled:active:bg-teal-500/30 disabled:opacity-60',
+                        'focus-visible:ring-primary-500 relative col-span-2 col-start-1 row-start-3 min-h-[40px] w-[4.5rem] justify-self-center rounded-lg px-1 text-xs font-semibold text-teal-700 transition-colors [overflow-wrap:anywhere] focus-visible:bg-teal-500/10 focus-visible:ring-2 enabled:hover:bg-teal-500/20 enabled:active:bg-teal-500/30 disabled:opacity-60',
                         backsOutcome(stakeOn(game.draw.answerId)) &&
                           '!bg-teal-500 !text-white hover:!bg-teal-600'
                       )}
@@ -917,7 +931,7 @@ function GameListRow(props: GameRowProps) {
             LIST_ROW.body,
             '@[36rem]/row:gap-2 grid gap-1',
             draw
-              ? '@[36rem]/row:grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,1fr)] grid-cols-[minmax(0,1fr)_24%_minmax(0,1fr)]'
+              ? '@[36rem]/row:grid-cols-[minmax(0,1fr)_7.5rem_minmax(0,1fr)] grid-cols-[minmax(0,1fr)_minmax(4rem,24%)_minmax(0,1fr)]'
               : 'grid-cols-2'
           )}
         >
@@ -1181,7 +1195,7 @@ function ListOutcome(props: {
   const flash = useProbFlash(Math.round(prob * 100))
   const selected = finished ? won : held
   const className = clsx(
-    'flex h-full min-h-[44px] w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border px-1 py-1 transition-colors',
+    'flex h-full min-h-[44px] w-full min-w-0 flex-wrap items-center gap-x-1 gap-y-1 rounded-xl border px-1 py-1 transition-colors @[6rem]/choice:gap-x-2',
     team
       ? 'content-start justify-center @[12rem]/choice:flex-nowrap @[12rem]/choice:gap-2 @[12rem]/choice:px-3'
       : 'flex-col @[6rem]/choice:flex-row @[6rem]/choice:justify-center',
@@ -1201,7 +1215,7 @@ function ListOutcome(props: {
           'flex min-w-0 items-center justify-center gap-1 text-xs font-medium',
           team
             ? '@[12rem]/choice:order-none @[12rem]/choice:w-auto @[12rem]/choice:flex-1 @[12rem]/choice:justify-start @[12rem]/choice:text-sm order-last w-full'
-            : 'text-ink-600 @[6rem]/choice:order-none @[6rem]/choice:text-sm order-last',
+            : 'text-ink-600 @[6rem]/choice:order-none @[6rem]/choice:text-sm order-last [overflow-wrap:anywhere]',
           selected && 'font-semibold'
         )}
       >
@@ -1234,7 +1248,7 @@ function ListOutcome(props: {
       </span>
       <span
         className={clsx(
-          'shrink-0 rounded-md text-base font-bold tabular-nums leading-7',
+          '@[5rem]/choice:text-base shrink-0 rounded-md text-sm font-bold tabular-nums leading-7',
           finished && !won
             ? 'text-ink-500'
             : selected
@@ -1289,7 +1303,7 @@ export function TeamBadge({
     : small
     ? 'h-5 w-5'
     : list
-    ? 'h-7 w-7'
+    ? 'h-6 w-6 @[5rem]/choice:h-7 @[5rem]/choice:w-7'
     : 'h-8 w-8'
   if (team.imageUrl && !failed) {
     return (
