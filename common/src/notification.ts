@@ -666,7 +666,8 @@ export function getSourceUrl(notification: Notification) {
       sourceId ?? '',
       sourceType
     )
-    return linkComponent ? `${slug}#${linkComponent}` : slug
+    // Older post comment notifications already included the ID in sourceSlug.
+    return linkComponent ? `${slug.split('#')[0]}#${linkComponent}` : slug
   }
   return ''
 }

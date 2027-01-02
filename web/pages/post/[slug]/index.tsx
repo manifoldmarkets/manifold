@@ -22,10 +22,7 @@ import { Row } from 'web/components/layout/row'
 import { Spacer } from 'web/components/layout/spacer'
 import { JsonLd } from 'web/components/JsonLd'
 import { SEO } from 'web/components/SEO'
-import {
-  PostCommentsActivity,
-  useNewPostComments,
-} from 'web/components/top-level-posts/post-comments'
+import { PostCommentsActivity } from 'web/components/top-level-posts/post-comments'
 import DropdownMenu from 'web/components/widgets/dropdown-menu'
 import {
   Content,
@@ -35,6 +32,7 @@ import {
 import { ExpandingInput } from 'web/components/widgets/expanding-input'
 import { UserAvatarAndBadge } from 'web/components/widgets/user-link'
 import { useAdminOrMod } from 'web/hooks/use-admin'
+import { usePostComments } from 'web/hooks/use-post-comments'
 import { useSaveReferral } from 'web/hooks/use-save-referral'
 import { useUser } from 'web/hooks/use-user'
 import { api, report as reportContent } from 'web/lib/api/api'
@@ -86,8 +84,10 @@ export default function PostPage(props: {
   skipped?: string[] //user ids
 }) {
   const { creator } = props
-  const { comments: newComments } = useNewPostComments(props.post?.id ?? '_')
-  const comments = [...newComments, ...props.comments]
+  const { comments, highlightedCommentId } = usePostComments(
+    props.post?.id,
+    props.comments
+  )
   const [post, setPost] = useState(props.post)
   const isAdminOrMod = useAdminOrMod()
   const [editing, setEditing] = useState(false)
@@ -376,7 +376,11 @@ export default function PostPage(props: {
           </div>
         </div>
         <Spacer h={4} />
-        <PostCommentsActivity post={post} comments={comments} />
+        <PostCommentsActivity
+          post={post}
+          comments={comments}
+          highlightedCommentId={highlightedCommentId}
+        />
       </Col>
     </Page>
   )

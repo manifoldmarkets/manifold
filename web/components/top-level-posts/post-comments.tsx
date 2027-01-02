@@ -7,15 +7,13 @@ import {
   ReplyIcon,
 } from '@heroicons/react/outline'
 import { Editor, JSONContent } from '@tiptap/core'
-import { useApiSubscription } from 'client-common/hooks/use-api-subscription'
 import clsx from 'clsx'
 import { APIError } from 'common/api/utils'
 import { MAX_COMMENT_LENGTH, PostComment } from 'common/comment'
 import { getPostCommentShareUrl, TopLevelPost } from 'common/top-level-post'
 import { User } from 'common/user'
 import { buildArray } from 'common/util/array'
-import { Dictionary, groupBy, sortBy } from 'lodash'
-import { useRouter } from 'next/router'
+import { groupBy, sortBy } from 'lodash'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'react-hot-toast'
 import { IconButton } from 'web/components/buttons/button'
@@ -43,7 +41,6 @@ import { useDisplayUserById } from 'web/hooks/use-user-supabase'
 import { api } from 'web/lib/api/api'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { track } from 'web/lib/service/analytics'
-import { getCommentsOnPost } from 'web/lib/supabase/comments'
 import { copyToClipboard } from 'web/lib/util/copy'
 import { safeLocalStorage } from 'web/lib/util/local'
 import { scrollIntoViewCentered } from 'web/lib/util/scroll'
@@ -53,9 +50,9 @@ const roundThreadColor = 'border-ink-100 dark:border-ink-200'
 export function PostCommentsActivity(props: {
   post: TopLevelPost
   comments: PostComment[]
+  highlightedCommentId?: string
 }) {
-  const { post, comments } = props
-  const commentsByUserId = groupBy(comments, (c) => c.userId)
+  const { post, comments, highlightedCommentId } = props
   const commentsByParentId = groupBy(comments, (c) => c.replyToCommentId ?? '_')
   const topLevelComments = sortBy(commentsByParentId['_'] ?? [], (c) =>
     c.hidden ? 0 : -c.createdTime
@@ -73,7 +70,7 @@ export function PostCommentsActivity(props: {
             commentsByParentId[parent.id] ?? [],
             (c) => c.createdTime
           )}
-          commentsByUserId={commentsByUserId}
+          highlightedCommentId={highlightedCommentId}
         />
       ))}
     </Col>
@@ -84,7 +81,7 @@ export function PostCommentThread(props: {
   post: TopLevelPost
   threadComments: PostComment[]
   parentComment: PostComment
-  commentsByUserId: Dictionary<PostComment[]>
+  highlightedCommentId?: string
 }) {
   const { post, threadComments, parentComment } = props
   const [showReply, setShowReply] = useState(false)
@@ -107,6 +104,7 @@ export function PostCommentThread(props: {
           indent={commentIdx != 0}
           post={post}
           comment={comment}
+          highlighted={comment.id === props.highlightedCommentId}
           onReplyClick={scrollAndOpenReplyInput}
         />
       ))}
@@ -188,18 +186,17 @@ export function PostCommentInput(props: {
 export function PostCommentItem(props: {
   post: TopLevelPost
   comment: PostComment
+  highlighted?: boolean
   indent?: boolean
   probAtCreatedTime?: number
   onReplyClick?: (comment: PostComment) => void
 }) {
-  const { post, comment, indent, onReplyClick } = props
+  const { post, comment, highlighted, indent, onReplyClick } = props
   const { userId, userUsername, userName, userAvatarUrl, createdTime } = comment
   const user = useUser()
   const displayUser = useDisplayUserById(userId)
   const isAdminOrMod = useAdminOrMod()
   const commentRef = useRef<HTMLDivElement>(null)
-  const [highlighted, setHighlighted] = useState(false)
-  const router = useRouter()
   const [optimisticallyHidden, setOptimisticallyHidden] = useState(
     comment.hidden ?? false
   )
@@ -207,16 +204,10 @@ export function PostCommentItem(props: {
   const [commentState, setCommentState] = useState(comment)
 
   useEffect(() => {
-    if (router.asPath.endsWith(`#${comment.id}`)) {
-      setHighlighted(true)
-    }
-  }, [comment.id, router.asPath])
-
-  useEffect(() => {
     if (highlighted && commentRef.current) {
-      scrollIntoViewCentered(commentRef.current)
+      return scrollIntoViewCentered(commentRef.current)
     }
-  }, [highlighted, commentRef.current?.id])
+  }, [highlighted])
 
   const isParent = !indent
 
@@ -405,30 +396,6 @@ function HideableContent(props: {
   ) : (
     <Content size="sm" className="mt-1 grow" content={content} />
   )
-}
-
-export const useNewPostComments = (postId: string) => {
-  const [comments, setComments] = useState<PostComment[]>([])
-
-  useApiSubscription({
-    topics: [`post/${postId}/new-comment`],
-    onBroadcast: (data) =>
-      setComments((c) => [...c, data.data.comment as PostComment]),
-  })
-
-  return { comments }
-}
-
-export const usePostComments = (postId: string, afterTime?: string) => {
-  const [comments, setComments] = useState<PostComment[]>([])
-
-  useEffect(() => {
-    getCommentsOnPost(postId, afterTime).then((comments) => {
-      setComments(comments)
-    })
-  }, [postId, afterTime])
-
-  return { comments }
 }
 
 function EditPostCommentModal(props: {

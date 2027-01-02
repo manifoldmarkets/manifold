@@ -435,7 +435,7 @@ export const createCommentOnPostNotification = async (
       sourceUserUsername: commentCreator.username,
       sourceUserAvatarUrl: commentCreator.avatarUrl,
       sourceText: commentText,
-      sourceSlug: `post/${post.slug}#${comment.id}`,
+      sourceSlug: `post/${post.slug}`,
       sourceTitle: postTitle,
       data: removeUndefinedProps({
         isReply: !!repliedUserId,

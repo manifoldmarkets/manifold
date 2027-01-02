@@ -1,6 +1,6 @@
 import { PostComment } from 'common/comment'
 import { convertContractComment } from 'common/supabase/comments'
-import { run } from 'common/supabase/utils'
+import { Row, run } from 'common/supabase/utils'
 import { filterDefined } from 'common/util/array'
 import { chunk } from 'lodash'
 import { db } from './db'
@@ -156,14 +156,25 @@ export async function getPostCommentRows(postId: string, afterTime?: string) {
   return data
 }
 
+const convertPostComment = (row: Row<'old_post_comments'>): PostComment => ({
+  ...(row.data as PostComment),
+  id: row.comment_id,
+  postId: row.post_id,
+  createdTime: row.created_time ? Date.parse(row.created_time) : 0,
+})
+
 export async function getCommentsOnPost(postId: string, afterTime?: string) {
   const rows = await getPostCommentRows(postId, afterTime)
-  return rows.map(
-    (c) =>
-      ({
-        ...(c.data as any),
-        id: c.comment_id,
-        createdTime: c.created_time && Date.parse(c.created_time),
-      } as PostComment)
+  return rows.map(convertPostComment)
+}
+
+export async function getPostComment(postId: string, commentId: string) {
+  const { data } = await run(
+    db
+      .from('old_post_comments')
+      .select()
+      .eq('post_id', postId)
+      .eq('comment_id', commentId)
   )
+  return data[0] ? convertPostComment(data[0]) : null
 }
