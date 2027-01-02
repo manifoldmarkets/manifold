@@ -28,3 +28,18 @@ export const TILE_SPANS: Record<TileKind, Record<BoardColumns, number>> = {
 
 export const tileSpan = (kind: TileKind, columns: BoardColumns) =>
   TILE_SPANS[kind][columns]
+
+/** The scoreboard and event picker must both fit the available board. */
+export function highlightLayout(width: number, highlights: number) {
+  const wide = width >= 760
+  return { wide, showPicker: wide && highlights > 1 }
+}
+
+/** With only two events, both sides would point at the same event. */
+export function spotlightNeighbors(count: number, current: number) {
+  if (count < 3) return
+  return {
+    previous: (current + count - 1) % count,
+    next: (current + 1) % count,
+  }
+}

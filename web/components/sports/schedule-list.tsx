@@ -1,6 +1,7 @@
+import { ArrowDownIcon, ArrowUpIcon } from '@heroicons/react/solid'
 import clsx from 'clsx'
 import dayjs from 'dayjs'
-import { ReactNode, useEffect, useState } from 'react'
+import { ReactNode, useEffect, useId, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   raceHeart,
@@ -9,6 +10,7 @@ import {
   raceSessionSearchText,
   RaceWeekend,
 } from 'common/race-weekends'
+import type { BdlLeagueKey } from 'common/bdl/leagues'
 import { ScheduleGame, SportInfo } from 'common/sports-schedule'
 import { selectSpotlight } from 'common/sports-spotlight'
 import { formatMoney } from 'common/util/format'
@@ -22,12 +24,14 @@ import {
 import { RaceWeekendHero } from 'web/components/sports/race-weekend-hero'
 import { SportsSpotlight } from 'web/components/sports/sports-spotlight'
 import { LoadMoreUntilNotVisible } from 'web/components/widgets/visibility-observer'
+import { useMeasureSize } from 'web/hooks/use-measure-size'
 import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { firebaseLogin } from 'web/lib/firebase/users'
 import { BoardGrid } from './board-grid'
-import { TileKind } from './board-layout'
+import { highlightLayout, TileKind } from './board-layout'
 import type { EsportsChoice } from './esports-switch'
 import { FeedFilter, GameFeedTools } from './game-feed-tools'
+import { SeasonFeature, SeasonMarkets } from './season-panel'
 import { SearchAllMarkets } from './sports-market-sections'
 import {
   countNoun,
@@ -90,7 +94,7 @@ export function GameFeed(props: {
   fullRaceHero?: boolean
   /**
    * Instead of one featured card, the spotlight: the most traded event of
-   * each of the three busiest sports, taking turns (the All sports page).
+   * each of the three busiest sports (the All sports page).
    */
   spotlight?: boolean
   /** Under the featured card while no filter is on: F1's title fight. */
@@ -107,6 +111,8 @@ export function GameFeed(props: {
    * market of. Left out, there's no such link.
    */
   searchScope?: SportInfo | 'all'
+  /** Sport and optional league, including the single-league URLs. */
+  seasonScope?: { sport: string; league?: BdlLeagueKey }
   /** What this page's events are called when there are none to go by. */
   noun?: EventNoun
   /** All sports' Esports choice, for the tools' button and Filters group. */
@@ -206,7 +212,9 @@ export function GameFeed(props: {
   useEffect(() => {
     if (spotlight) setSpotlightIds(selectedSpotlight.map((item) => item.id))
   }, [spotlightKey])
-  // What leads the board: the spotlight, or the one featured card.
+  const { elemRef, width = 0 } = useMeasureSize()
+  // Changing the width or refreshing market refs must not move a game with
+  // an open trade ticket between the day board and the featured section.
   const featuredItems: FeedItem[] =
     view === 'cards' && !hasFilters
       ? spotlight
@@ -263,7 +271,11 @@ export function GameFeed(props: {
   const days = groupScheduleDays(
     filtered.filter((g) => g.status === 'upcoming')
   ).map((day) => ({ ...day, listed: day.items.filter(listed) }))
+  const dayPrefix = useId()
+  const listedDays = days.filter((day) => day.listed.length > 0)
   const allDays = groupScheduleDays(everything)
+  const layout = highlightLayout(width, featuredItems.length)
+  const wideSchedule = layout.wide && props.navigationView === 'schedule'
   // A day picked from a shared link that isn't loaded yet keeps its chip.
   const dayChoices = allDays.map((day) => ({ key: day.key, label: day.label }))
   if (date !== 'all' && !dayChoices.some((day) => day.key === date))
@@ -389,6 +401,7 @@ export function GameFeed(props: {
       <GameRow
         key={item.id}
         variant="featured"
+        spotlight={wideSchedule}
         game={item}
         showLeague={showLeague}
         liked={likes.liked.has(item.id)}
@@ -414,14 +427,52 @@ export function GameFeed(props: {
   // nothing is left: the choice can be changed where the board is empty.
   const keepTools = !!props.esports
 
+  // The official F1 championship takes priority. Leave the weekend's timing
+  // tower at full width, and keep the scoreboard mounted during refreshes.
+  const season =
+    props.navigationView === 'schedule' &&
+    !spotlight &&
+    !hasFilters &&
+    view === 'cards' &&
+    props.seasonScope
+  // Only the route owns this wrapper. Filters, layout changes and F1 title
+  // updates can hide the winner without remounting unrelated rows.
+  const withMarkets = (board: ReactNode) =>
+    props.seasonScope ? (
+      <SeasonMarkets
+        {...props.seasonScope}
+        enabled={!!season && !belowFeatured}
+      >
+        {board}
+      </SeasonMarkets>
+    ) : (
+      board
+    )
+  const withSeason = (children: ReactNode) =>
+    season ? (
+      <SeasonFeature
+        key={featured?.id}
+        {...season}
+        games={active}
+        featuredId={featured?.id}
+        wide={wideSchedule && !fullRaceHero && !belowFeatured}
+      >
+        {children}
+      </SeasonFeature>
+    ) : (
+      children
+    )
+
   if (loading && games.length === 0 && sessions.length === 0) {
     return (
       <>
         {keepTools && slotTools}
-        <Col className="gap-2">
-          <SectionHeader label="Up next" />
-          <FeedSkeleton view={view} rows={4} />
-        </Col>
+        {withMarkets(
+          <Col className="gap-2">
+            <SectionHeader label="Up next" />
+            <FeedSkeleton view={view} rows={4} />
+          </Col>
+        )}
       </>
     )
   }
@@ -435,20 +486,22 @@ export function GameFeed(props: {
     return (
       <>
         {(normalized || keepTools) && slotTools}
-        {normalized ? (
-          <Col className="gap-3">
-            {inlineTools}
-            {searchScope && (
-              <SearchAllMarkets
-                query={query}
-                sport={searchScope}
-                className="px-1"
-              />
-            )}
-            {empty}
-          </Col>
-        ) : (
-          empty
+        {withMarkets(
+          normalized ? (
+            <Col className="gap-3">
+              {inlineTools}
+              {searchScope && (
+                <SearchAllMarkets
+                  query={query}
+                  sport={searchScope}
+                  className="px-1"
+                />
+              )}
+              {empty}
+            </Col>
+          ) : (
+            withSeason(empty)
+          )
         )}
       </>
     )
@@ -456,7 +509,7 @@ export function GameFeed(props: {
   const content = (
     <div className="min-w-0">
       <Col className="min-w-0 gap-5">
-        <div className="space-y-2">
+        <div className="space-y-2 empty:hidden">
           {inlineTools}
           {narrowed && (
             <div
@@ -507,14 +560,19 @@ export function GameFeed(props: {
             </p>
           )}
         </div>
-        {spotlight
-          ? featuredItems.length > 0 && (
+        {featured && (
+          <div ref={elemRef} className="min-w-0">
+            {spotlight ? (
               <SportsSpotlight
                 items={featuredItems}
+                showPicker={layout.showPicker}
                 renderHero={(item) => renderHero(item, true)}
               />
-            )
-          : featured && renderHero(featured)}
+            ) : (
+              withSeason(renderHero(featured, !!season && wideSchedule))
+            )}
+          </div>
+        )}
         {!hasFilters && belowFeatured}
         {filtered.length === 0 && (
           <div className="border-ink-200 rounded-xl border border-dashed px-5 py-8 text-center">
@@ -582,21 +640,58 @@ export function GameFeed(props: {
             {renderItems(live)}
           </Col>
         )}
-        {days.map(
-          (day) =>
-            day.listed.length > 0 && (
-              <Col key={day.key} className="gap-2">
-                <SectionHeader
-                  label={day.label}
-                  sublabel={dayjs(day.key).format('MMM D')}
-                  count={day.items.length}
-                  unit={sectionNoun(day.items)}
-                  plural={pluralNoun(sectionNoun(day.items))}
-                />
-                {renderItems(day.listed)}
-              </Col>
-            )
-        )}
+        {listedDays.map((day, index) => (
+          <Col key={day.key} className="gap-2">
+            {wideSchedule && featured && listedDays.length > 1 ? (
+              <div className="flex items-center gap-2 px-1">
+                <h2
+                  id={dayPrefix + day.key}
+                  tabIndex={-1}
+                  className="text-ink-900 scroll-mt-40 text-base font-semibold focus:outline-none"
+                >
+                  {day.label}, {dayjs(day.key).format('MMM D')}
+                </h2>
+                <span className="text-ink-600 text-xs">
+                  {countNoun(day.items.length, sectionNoun(day.items))}
+                </span>
+                <div className="bg-ink-100 mx-2 h-px flex-1" />
+                {[listedDays[index - 1], listedDays[index + 1]].map(
+                  (target, i) => {
+                    if (!target) return null
+                    const Icon = i ? ArrowDownIcon : ArrowUpIcon
+                    return (
+                      <button
+                        key={target.key}
+                        type="button"
+                        onClick={() => {
+                          const el = document.getElementById(
+                            dayPrefix + target.key
+                          )
+                          el?.focus({ preventScroll: true })
+                          el?.scrollIntoView({ block: 'start' })
+                        }}
+                        className="hover:bg-primary-50 text-primary-700 flex min-h-[32px] items-center gap-1 rounded-lg px-2 text-xs font-semibold"
+                      >
+                        <span className="sr-only">Jump to </span>
+                        {dayjs(target.key).format('ddd, MMM D')}
+                        <Icon aria-hidden className="h-3.5 w-3.5" />
+                      </button>
+                    )
+                  }
+                )}
+              </div>
+            ) : (
+              <SectionHeader
+                label={day.label}
+                sublabel={dayjs(day.key).format('MMM D')}
+                count={day.items.length}
+                unit={sectionNoun(day.items)}
+                plural={pluralNoun(sectionNoun(day.items))}
+              />
+            )}
+            {renderItems(day.listed)}
+          </Col>
+        ))}
         {hasMore && filter !== 'live' ? (
           <>
             {hasFilters ? (
@@ -628,7 +723,7 @@ export function GameFeed(props: {
   return (
     <>
       {slotTools}
-      {content}
+      {withMarkets(content)}
     </>
   )
 }
@@ -666,13 +761,10 @@ function MyBetsSummary(props: { stakes: GameStake[] }) {
   )
 }
 
-/**
- * The compact view's rows, in one box with a line between each. On a phone
- * it's edge to edge, with no box at the sides: the rows get the width.
- */
+/** Give each compact matchup its own outline, including results and F1. */
 export function GameList(props: { children: ReactNode }) {
   return (
-    <div className="bg-canvas-0 border-ink-200 divide-ink-200 -mx-3 min-w-0 divide-y border-y sm:mx-0 sm:rounded-xl sm:border">
+    <div className="[&>*]:bg-canvas-0 [&>*]:border-ink-200 flex min-w-0 flex-col gap-2 [&>*]:rounded-2xl [&>*]:border">
       {props.children}
     </div>
   )

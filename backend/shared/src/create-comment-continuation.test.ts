@@ -327,3 +327,36 @@ test('only admins and moderators can post a mod comment', async () => {
   })
   expect(pg.none).not.toHaveBeenCalled()
 })
+
+describe('replying to an answer', () => {
+  const multi = {
+    ...contract,
+    outcomeType: 'MULTIPLE_CHOICE',
+    mechanism: 'cpmm-multi-1',
+    siblingContractId: 'twin',
+  } as unknown as Contract
+  const reply = (replyToAnswerId: string) =>
+    createCommentOnContractInternal('market', auth, {
+      content,
+      replyToAnswerId,
+    })
+
+  test("an answer that isn't on the market is refused, and nothing is written", async () => {
+    jest.mocked(getContract).mockResolvedValue(multi)
+    pg.oneOrNone.mockResolvedValue(null)
+    await expect(reply('made-up')).rejects.toMatchObject({ code: 404 })
+    expect(pg.oneOrNone).toHaveBeenCalledWith(
+      expect.stringContaining('from answers'),
+      ['made-up', ['market', 'twin']]
+    )
+    expect(pg.none).not.toHaveBeenCalled()
+  })
+
+  test('an answer on the market is kept on the comment', async () => {
+    jest.mocked(getContract).mockResolvedValue(multi)
+    pg.oneOrNone.mockResolvedValue({ id: 'a1' })
+    const { result } = await reply('a1')
+    expect(result.answerOutcome).toBe('a1')
+    expect(pg.none).toHaveBeenCalledTimes(1)
+  })
+})
