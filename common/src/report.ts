@@ -1,3 +1,5 @@
+import { Row } from './supabase/utils'
+
 type Report = {
   id: string
   // Reporter user ID
@@ -23,3 +25,9 @@ export type ReportContentTypes =
   | 'social_post'
 
 export type ReportProps = Omit<Report, 'id' | 'createdTime' | 'userId'>
+
+// A report as get-user-reports returns it: the stored row, plus the time the
+// list is ordered by. created_time is null when the report has none; such a
+// report sorts as the oldest. sort_time and id together are the cursor for the
+// page after this row.
+export type UserReport = Row<'reports'> & { sort_time: string }

@@ -59,6 +59,7 @@ jest.mock('./update-group-contracts-internal', () => ({
 jest.mock('api/helpers/rate-limit', () => ({
   onlyUsersWhoCanPerformAction: (_action: string, run: unknown) => run,
   getActiveUserBans: async () => [],
+  throwIfBannedFromAction: async () => undefined,
 }))
 jest.mock('api/create-post-comment', () => ({ revalidatePost: jest.fn() }))
 jest.mock('./oracle-feeds', () => ({}))
@@ -369,6 +370,8 @@ it('limits topic tags even on a house-owned market', async () => {
   await expect(add(key)).rejects.toMatchObject(forbidden)
   expect(addGroupToContract).not.toHaveBeenCalled()
   await add(session)
+  // The market's creator, below the cap.
+  jest.mocked(getContract).mockResolvedValue(market as never)
   pg.one.mockResolvedValue({ count: 0 })
   await add(owner)
 })

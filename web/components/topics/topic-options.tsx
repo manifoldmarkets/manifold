@@ -1,4 +1,5 @@
 import { Group, GroupRole, PrivacyStatusType } from 'common/group'
+import { getMarketTopicErrorFromFacts } from 'common/topic-permissions'
 import { User } from 'common/user'
 import { useState } from 'react'
 import { useGroupRoleInfo } from 'web/hooks/use-group-supabase'
@@ -137,17 +138,25 @@ export function TopicOptions(props: {
   )
 }
 
+// What the user may add to a topic, by the rule the API applies
+// (common/topic-permissions). topicRole is their own role in the topic. Pass
+// isSiteStaff false to ask what they could do without site mod powers.
 export function getAddContractToGroupPermission(
-  privacyStatus: PrivacyStatusType,
-  userRole: GroupRole | null | undefined,
-  isCreator?: boolean
+  group: { id: string; privacyStatus: PrivacyStatusType },
+  topicRole: GroupRole | null | undefined,
+  isSiteStaff: boolean
 ): AddContractToGroupPermissionType {
-  if (userRole === 'admin' || userRole === 'moderator' || isCreator) {
-    return 'any'
-  }
-  if (privacyStatus == 'public') {
-    return 'new'
-  }
+  const canAdd = (isMarketCreator: boolean) =>
+    getMarketTopicErrorFromFacts({
+      action: 'add',
+      group: { id: group.id, privacy_status: group.privacyStatus },
+      role: topicRole,
+      isSiteStaff,
+      isMarketCreator,
+    }) === undefined
 
+  // Someone else's question, then a new one of their own.
+  if (canAdd(false)) return 'any'
+  if (canAdd(true)) return 'new'
   return 'none'
 }

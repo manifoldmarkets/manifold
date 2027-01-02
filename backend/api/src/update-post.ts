@@ -2,9 +2,9 @@ import { isAdminId, isModId } from 'common/envs/constants'
 import { convertPost, TopLevelPost } from 'common/top-level-post'
 import { removeUndefinedProps } from 'common/util/object'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
-import { sanitizeJsonContent } from 'shared/utils'
 import { getPost } from 'shared/supabase/posts'
 import { updateData } from 'shared/supabase/utils'
+import { sanitizeJsonContent } from 'shared/utils'
 import { revalidatePost } from './create-post-comment'
 import {
   APIError,

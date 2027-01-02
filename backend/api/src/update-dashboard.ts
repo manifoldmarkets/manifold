@@ -8,6 +8,7 @@ import {
   validate,
   hasModeratorSession,
 } from './helpers/endpoint'
+import { throwIfBannedFromAction } from './helpers/rate-limit'
 import { updateDashboardGroups } from 'shared/supabase/dashboard'
 import { MAX_DASHBOARD_TITLE_LENGTH } from 'common/dashboard'
 import { track } from 'shared/analytics'
@@ -29,6 +30,7 @@ export const updatedashboard = authEndpoint(async (req, auth) => {
   const isMod = hasModeratorSession(auth)
 
   const pg = createSupabaseDirectClient()
+  await throwIfBannedFromAction(auth.uid, 'post', pg)
 
   // Both steps are awaited inside the transaction: if either fails, neither is
   // kept and the error reaches the caller.

@@ -102,7 +102,7 @@ export const editPostComment: APIHandler<'edit-post-comment'> =
     }
   })
 
-export const updatePostComment: APIHandler<'update-post-comment'> = async (
+const updatePostCommentMain: APIHandler<'update-post-comment'> = async (
   props,
   auth
 ) => {
@@ -122,3 +122,7 @@ export const updatePostComment: APIHandler<'update-post-comment'> = async (
     },
   }
 }
+
+// Hiding a comment on a post is the same act as hiding one on a market.
+export const updatePostComment: APIHandler<'update-post-comment'> =
+  onlyUsersWhoCanPerformAction('hideComment', updatePostCommentMain)

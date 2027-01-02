@@ -5,11 +5,12 @@ import {
   type APIHandler,
   requireSignedInSession,
 } from './helpers/endpoint'
+import { onlyUsersWhoCanPerformAction } from './helpers/rate-limit'
 import { createSupabaseDirectClient } from 'shared/supabase/init'
 import { getComment } from 'shared/supabase/contract-comments'
 import { updateData } from 'shared/supabase/utils'
 
-export const pinComment: APIHandler<'pin-comment'> = async (
+const pinCommentMain: APIHandler<'pin-comment'> = async (
   { commentPath },
   auth
 ) => {
@@ -50,3 +51,8 @@ export const pinComment: APIHandler<'pin-comment'> = async (
 
   await revalidateContractStaticProps(contract)
 }
+
+// Pinning is the creator's and the mods' say over a market's comments, as
+// hiding is.
+export const pinComment: APIHandler<'pin-comment'> =
+  onlyUsersWhoCanPerformAction('pinComment', pinCommentMain)

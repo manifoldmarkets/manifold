@@ -1249,7 +1249,7 @@ Parameters:
 
 - `closeTime`: Optional. When the market will close. Defaults to 7 days from now.
 - `visibility`: Optional. `public` (default) or `unlisted`. Controls whether the market can be shown on homepage and in search results.
-- `groupIds`: Optional. An array of topics to tag this market with.
+- `groupIds`: Optional. An array of topics to tag this market with. A curated topic is added only if you are one of its admins or moderators, or a Manifold mod or admin on a signed-in session; otherwise the market is created without it. Unranked and Unsubsidized are the exception: you can add them to your own market.
 - `extraLiquidity`: Optional.
 
 For binary markets, you must also provide:

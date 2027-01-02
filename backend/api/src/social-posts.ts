@@ -430,7 +430,7 @@ async function syncSocialComment(
     throw new APIError(409, 'The linked market comment is unavailable')
   if (editorId !== comment.userId && !isAdminId(editorId))
     throw new APIError(403, 'Only the comment author or an admin may edit')
-  await throwIfBannedFromAction(tx, editorId, 'comment')
+  await throwIfBannedFromAction(editorId, 'comment', tx)
   // An edit made here replaces the market comment with what Yap's editor
   // holds. A comment with formatting Yap cannot hold is edited on its market.
   if (!isCommentYapRepresentable(comment.content))
@@ -612,7 +612,7 @@ async function removeLockedPost(
   if (post.user_id !== actorId || isCard)
     requireSignedInSession(auth, 'remove posts as a moderator')
   if (post.deleted_time) return undefined
-  if (removesComment) await throwIfBannedFromAction(tx, actorId, 'hideComment')
+  if (removesComment) await throwIfBannedFromAction(actorId, 'hideComment', tx)
   await withdrawLockedPost(tx, post, actorId)
   if (!post.market_comment_id) return null
   if (removesComment)

@@ -139,9 +139,10 @@ export const setChannelLastSeenTime: APIHandler<
   const pg = createSupabaseDirectClient()
   const { channelId } = props
   await pg.none(
-    `insert into private_user_seen_message_channels (user_id, channel_id) 
-            values ($1, $2)
-      `,
+    `insert into private_user_seen_message_channels (user_id, channel_id)
+     select user_id, channel_id
+     from private_user_message_channel_members
+     where user_id = $1 and channel_id = $2 and status != 'left'`,
     [auth.uid, channelId]
   )
 }

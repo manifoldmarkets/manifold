@@ -1,4 +1,5 @@
 import { SupabaseDirectClient } from './init'
+import type { Row } from 'common/supabase/utils'
 import {
   convertPost,
   POST_TIPPED_AMOUNT_FIELD,
@@ -9,14 +10,13 @@ export async function getPost(
   postId: string,
   forUpdate = false
 ): Promise<TopLevelPost | null> {
-  const row = await pg.oneOrNone(
-    `SELECT data, importance_score, boosted FROM old_posts WHERE id = $1 ${
-      forUpdate ? 'for update' : ''
-    }`,
+  const query =
+    'select data, importance_score, boosted from old_posts where id = $1'
+  return pg.oneOrNone(
+    forUpdate ? query + ' for update' : query,
     [postId],
-    convertPost
+    (row: Row<'old_posts'> | null) => (row ? convertPost(row) : null)
   )
-  return row
 }
 
 export async function incrementPostTippedAmount(

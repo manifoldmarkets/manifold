@@ -10,10 +10,7 @@ import {
 import { z } from 'zod'
 import type { ReportProps } from 'common/src/report'
 import { APIError, authEndpoint, validate } from './helpers/endpoint'
-import {
-  createSupabaseClient,
-  createSupabaseDirectClient,
-} from 'shared/supabase/init'
+import { createSupabaseDirectClient } from 'shared/supabase/init'
 
 const schema: z.ZodSchema<ReportProps> = z
   .object({
@@ -38,9 +35,10 @@ export const report = authEndpoint(async (req, auth) => {
     parentType,
   } = validate(schema, req.body)
 
+  const pg = createSupabaseDirectClient()
+
   if (contentType === 'social_post') {
     await socialAuthor(auth.uid)
-    const pg = createSupabaseDirectClient()
     await pg.tx(async (tx) => {
       // A reported comment that is on Yap without a post of its own gets one,
       // so the report names something that stays put for whoever reviews it.
@@ -60,21 +58,21 @@ export const report = authEndpoint(async (req, auth) => {
     return { success: true }
   }
 
-  const db = createSupabaseClient()
-
-  const result = await db.from('reports').insert({
-    user_id: auth.uid,
-    content_owner_id: contentOwnerId,
-    content_type: contentType,
-    content_id: contentId,
-    description,
-    parent_id: parentId,
-    parent_type: parentType,
-  })
-
-  if (result.error) {
-    throw new APIError(500, 'Failed to create report: ' + result.error.message)
-  }
+  // Written with the direct client: reports is closed to the REST roles. The
+  // id and created_time are always the database defaults.
+  await pg.none(
+    `insert into reports (user_id, content_owner_id, content_type, content_id, description, parent_id, parent_type)
+    values ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      auth.uid,
+      contentOwnerId,
+      contentType,
+      contentId,
+      description ?? null,
+      parentId ?? null,
+      parentType ?? null,
+    ]
+  )
 
   return { success: true }
 })

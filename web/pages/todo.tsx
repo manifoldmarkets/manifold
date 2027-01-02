@@ -1,10 +1,9 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useReducer, useRef } from 'react'
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd'
 import { Modal } from 'web/components/layout/modal'
 import { Page } from 'web/components/layout/page'
 import { Input } from 'web/components/widgets/input'
 import { Checkbox } from 'web/components/widgets/checkbox'
-import { Task } from 'common/src/todo'
 import {
   ArchiveIcon,
   MenuIcon,
@@ -12,16 +11,13 @@ import {
   ScaleIcon,
   UserIcon,
 } from '@heroicons/react/solid'
-import { uniqBy } from 'lodash'
 
 import clsx from 'clsx'
 import { Col } from 'web/components/layout/col'
 import { Row } from 'web/components/layout/row'
 import { api } from 'web/lib/api/api'
-import { usePersistentLocalState } from 'web/hooks/use-persistent-local-state'
 import { Button } from 'web/components/buttons/button'
 import { CirclePicker } from 'react-color'
-import { useAPIGetter } from 'web/hooks/use-api-getter'
 import { EditInPlaceInput } from 'web/components/widgets/edit-in-place'
 import DropdownMenu from 'web/components/widgets/dropdown-menu'
 import DotsVerticalIcon from '@heroicons/react/outline/DotsVerticalIcon'
@@ -29,9 +25,9 @@ import { DAY_MS } from 'common/util/time'
 import { useRouter } from 'next/router'
 import toast from 'react-hot-toast'
 import { AssignUserModal } from 'web/components/tasks/assign-user-modal'
+import { useTodos } from 'web/components/tasks/use-todos'
 import { UserAvatar } from 'web/components/widgets/user-link'
-import { useUser } from 'web/hooks/use-user'
-import { ValidatedAPIParams } from 'common/api/schema'
+import { useIsAuthorized, useUser } from 'web/hooks/use-user'
 import { useIsMobile } from 'web/hooks/use-is-mobile'
 import { isAdminId } from 'common/envs/constants'
 import { buildArray } from 'common/util/array'
@@ -39,6 +35,18 @@ const chachingSound =
   typeof window !== 'undefined' ? new Audio('/sounds/droplet3.m4a') : null
 
 export default function TodoPage() {
+  const user = useUser()
+  const authorized = useIsAuthorized()
+  // Drafts, open modals and the selected task belong to one account. The
+  // layout stays mounted, so its own state survives sign-in.
+  return (
+    <Page trackPageView="todo">
+      <TodoPageContent key={authorized ? user?.id : undefined} />
+    </Page>
+  )
+}
+
+function TodoPageContent() {
   const TASK_PRIORITIES = {
     URGENT: 3,
     HIGH: 2,
@@ -60,89 +68,47 @@ export default function TodoPage() {
   const [showCompletedTasks, setShowCompletedTasks] = useState(false)
   const [newCategoryName, setNewCategoryName] = useState('')
   const [newCategoryColor, setNewCategoryColor] = useState('')
-  // Persist todos and categories in local storage
-  const [tasks, setTasks] = usePersistentLocalState<Task[]>([], 'todos-5')
-  const { data: categoriesData, refresh: refreshCategories } = useAPIGetter(
-    'get-categories',
-    {}
-  )
+  const {
+    tasks,
+    categories,
+    refreshCategories,
+    selectedCategoryId,
+    setSelectedCategoryId,
+    canCreate,
+    createTodo,
+    updateTask,
+  } = useTodos()
   const user = useUser()
   const isAdmin = isAdminId(user?.id ?? '')
-  const categories = categoriesData?.categories ?? []
   const [newTodoText, setNewTodoText] = useState('')
-  const [selectedCategoryId, setSelectedCategoryId] = useState<number>(-1)
+  // Reset on save even if React batches the edit and rollback together.
+  const [editorKeys, resetEditor] = useReducer(
+    (keys: Record<number, number>, id: number) => ({
+      ...keys,
+      [id]: (keys[id] ?? 0) + 1,
+    }),
+    {}
+  )
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const router = useRouter()
   const sidebarRef = useRef<HTMLDivElement>(null)
   const isMobile = useIsMobile()
 
-  // Only fetch tasks once on initial load
-  useEffect(() => {
-    const loadTasks = async () => {
-      try {
-        const result = await api('get-tasks', {})
-        setTasks(uniqBy([...tasks, ...result.tasks], 'id'))
-      } catch (error) {
-        console.error('Failed to load tasks:', error)
-      }
-    }
-    loadTasks()
-  }, [])
-
-  const createTodo = async (text: string) => {
-    try {
-      // First create remotely
-      const newTask = await api('create-task', {
-        text,
-        category_id: selectedCategoryId ?? -1,
-        priority: TASK_PRIORITIES.NONE,
-      })
-
-      setTasks([...tasks, newTask])
-      setNewTodoText('')
-    } catch (error) {
-      console.error('Failed to create todo:', error)
-    }
-  }
-
-  const updateTask = async (params: ValidatedAPIParams<'update-task'>) => {
-    const { id, ...updates } = params
-    try {
-      // First update locally
-      const newTasks = tasks.map((task) =>
-        task.id === id ? { ...task, ...updates } : task
-      )
-      setTasks(newTasks)
-
-      // Then update remotely
-      await api('update-task', params)
-    } catch (error) {
-      console.error('Failed to update todo:', error)
-      // Revert on error
-      setTasks(tasks)
-    }
-  }
-
-  const addTodo = () => {
+  const addTodo = async () => {
     if (!newTodoText.trim()) return
-    createTodo(newTodoText)
+    if (await createTodo(newTodoText, TASK_PRIORITIES.NONE)) setNewTodoText('')
   }
 
   const toggleTodo = async (taskId: number) => {
     const task = tasks.find((t) => t.id === taskId)
     if (task) {
       const newCompleted = !task.completed
-      try {
-        if (newCompleted) {
-          // Play sound and show toast only on completion
-          chachingSound?.play()
-          toast.success('Task completed! 🎉', {
-            duration: 2000,
-          })
-        }
-        await updateTask({ id: taskId, completed: newCompleted })
-      } catch (error) {
-        toast.error('Failed to toggle todo: ' + error)
+      const saved = await updateTask({ id: taskId, completed: newCompleted })
+      if (saved && newCompleted) {
+        chachingSound?.play()
+        toast.success('Task completed! 🎉', {
+          duration: 2000,
+        })
       }
     }
   }
@@ -199,7 +165,7 @@ export default function TodoPage() {
   }, [isSidebarOpen, isMobile])
 
   return (
-    <Page trackPageView="todo">
+    <>
       <DragDropContext
         onDragEnd={async (result) => {
           console.log('Drag ended:', result)
@@ -267,6 +233,7 @@ export default function TodoPage() {
               <Input
                 type="text"
                 value={newTodoText}
+                disabled={!canCreate}
                 onChange={(e) => setNewTodoText(e.target.value)}
                 onKeyPress={(e) => e.key === 'Enter' && addTodo()}
                 placeholder="Add a new task..."
@@ -274,6 +241,7 @@ export default function TodoPage() {
               />
               <button
                 onClick={addTodo}
+                disabled={!canCreate}
                 className="bg-primary-500 hover:bg-primary-600 rounded-full p-2 text-white"
               >
                 <PlusIcon className="h-5 w-5" />
@@ -324,11 +292,13 @@ export default function TodoPage() {
                                 }
                               />
                               <EditInPlaceInput
+                                key={`${task.text}:${editorKeys[task.id] ?? 0}`}
                                 className="w-full"
                                 initialValue={task.text}
-                                onSave={(text) =>
+                                onSave={(text) => {
+                                  resetEditor(task.id)
                                   updateTask({ id: task.id, text })
-                                }
+                                }}
                               >
                                 {(value) => <span>{value}</span>}
                               </EditInPlaceInput>
@@ -348,7 +318,7 @@ export default function TodoPage() {
                                 {
                                   name: '🔴 Set urgent',
                                   onClick: () =>
-                                    updateTask({
+                                    void updateTask({
                                       id: task.id,
                                       priority: TASK_PRIORITIES.URGENT,
                                     }),
@@ -356,7 +326,7 @@ export default function TodoPage() {
                                 {
                                   name: '🟠 Set high',
                                   onClick: () =>
-                                    updateTask({
+                                    void updateTask({
                                       id: task.id,
                                       priority: TASK_PRIORITIES.HIGH,
                                     }),
@@ -364,7 +334,7 @@ export default function TodoPage() {
                                 {
                                   name: '🟡 Set medium',
                                   onClick: () =>
-                                    updateTask({
+                                    void updateTask({
                                       id: task.id,
                                       priority: TASK_PRIORITIES.MEDIUM,
                                     }),
@@ -372,7 +342,7 @@ export default function TodoPage() {
                                 {
                                   name: '🔵 Set low',
                                   onClick: () =>
-                                    updateTask({
+                                    void updateTask({
                                       id: task.id,
                                       priority: TASK_PRIORITIES.LOW,
                                     }),
@@ -380,7 +350,7 @@ export default function TodoPage() {
                                 {
                                   name: '⚫️ Set None',
                                   onClick: () =>
-                                    updateTask({
+                                    void updateTask({
                                       id: task.id,
                                       priority: TASK_PRIORITIES.NONE,
                                     }),
@@ -663,7 +633,7 @@ export default function TodoPage() {
               placeholder="Category name"
             />
             <div>
-              <label className="mb-2 block text-sm">Color</label>
+              <div className="mb-2 text-sm">Color</div>
               <CirclePicker
                 color={newCategoryColor}
                 onChange={(color) => setNewCategoryColor(color.hex)}
@@ -707,6 +677,6 @@ export default function TodoPage() {
           />
         )}
       </DragDropContext>
-    </Page>
+    </>
   )
 }
